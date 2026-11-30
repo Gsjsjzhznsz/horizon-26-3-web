@@ -342,14 +342,18 @@ async function defaultChinese(glue, root) {
     }
 }
 
-// 官方字体配置(unifont 中文,与官方演示站逐字节一致)。游戏读
+// 官方字体配置 + 中文字形页(原版 legacy_unicode 格式)。游戏读
 // `资源根/assets/minecraft/font/default.json`,boot.tar.gz 自带官方版,且
-// 其中的 unifont.zip 已还原为官方原件(之前被换成残缺版,unihex 加载后字
-// 形残缺,中文只能落到低分辨率兜底字体,不像 MC 原版)。旧版曾把带 bitmap
-// 字形页(unicode_page / unicode_zh)的覆盖配置当"玩家文件"存进浏览器存
-// 储:那些字形页后来删了,而 loadSaved 会把它在 tar 之后装回,把官方配置
-// 覆盖掉 → 中文变方框。这里必须在 loadSaved 之后装官方配置,并把浏览器
-// 存储里的残留一并修掉(幂等,老用户自动痊愈)。
+// 其中的 unifont.zip 已还原为官方原件。实测本 wasm 构建的 unihex 通道在
+// 部分设备上不出字形(中文=方框),而 bitmap 字形页通道(v6 时代实测可用,
+// ascii.png 同路)稳定 —— 这里在官方提供器(space/include/default/unifont)
+// 之后追加 131 页 unicode_page_XX.png(官方 unifont.zip 的 .hex 逐像素生成,
+// height=8, ascent=7,度量与 unihex 完全一致):unihex 可用则原样走它,不可用
+// 则字形页兜底,中文必定出字。页面经 fs/font-unicode.tar.gz 一次拉齐
+// (manifest 给每页标 pack,与官方 worldgen 包同机制)。
+// 旧版曾把带 bitmap 字形页的覆盖配置当"玩家文件"存进浏览器存储:loadSaved
+// 会把它在 tar 之后装回盖掉官方配置 → 中文变方框。这里必须在 loadSaved
+// 之后装官方配置,并把浏览器存储里的残留一并中和(幂等,老用户自动痊愈)。
 const FONT_PATH = `${ROOT}/assets/minecraft/font/default.json`;
 
 async function healFont(glue, root) {
@@ -380,8 +384,10 @@ async function walkHealFont(glue, root, dir, prefix, bytes) {
                     const file = await handle.getFile();
                     const text = new TextDecoder().decode(await file.arrayBuffer());
                     if (text.includes("unicode_page_") || text.includes("unicode_zh")) {
-                        glue.horizon_install_saved_file(at, bytes, Date.now());
-                        await apply(root, at, "file", bytes);
+                        // 中和成"无提供器":不再引用已删除的旧字形页。
+                        const empty = new TextEncoder().encode('{"providers":[]}');
+                        glue.horizon_install_saved_file(at, empty, Date.now());
+                        await apply(root, at, "file", empty);
                         console.log(`Horizon: healed stale font override ${at}`);
                     }
                 } catch (e) {}

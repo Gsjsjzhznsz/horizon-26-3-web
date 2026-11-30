@@ -29,6 +29,17 @@ Horizon（Rust 重写的 Minecraft Java 26.3）的浏览器版，像 Eaglercraft
 
 ## 主要修复（相对官方演示站）
 
+0. **中文必出字（v8）**：实测本 wasm 构建的 unihex 字体通道在部分真机上不出字形
+   （中文=方框）。本版在官方提供器之后追加 131 页 `unicode_page_XX.png` 字形页
+   （由官方 unifont.zip 的 .hex 逐像素生成，原版 legacy_unicode 格式，
+   `height=8, ascent=7`，显示度量与 unihex 完全一致）：unihex 可用走 unihex，
+   不可用则字形页兜底——两条通道殊途同归，中文必定出字，且观感与 MC 原版
+   unifont 一致。字形页打包为 `fs/font-unicode.tar.gz`（manifest 按官方
+   worldgen 包同机制标 pack，首读一次拉齐）。
+   同修：官方站把 worldgen.tar.gz / biome-parameters.tar.gz 放在 `fs/`
+   （引擎按 `fs/res/../` 取），此前镜像错放 `fs/res/` 导致 404，进世界缺
+   世界生成数据——已归位。
+
 1. **默认简体中文**（语言升级逻辑：老存档 en_us 自动升 zh_cn）。
 2. **声音可听**：官方演示站的松散资源只带语言/缓存十几个文件，声音整体缺失
    导致完全无声；本仓库按官方 manifest 逐字节镜像了全部 4961 个声音文件；
