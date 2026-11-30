@@ -1,6 +1,10 @@
 Horizon 26.3 浏览器版 · 中文 + MCPE 触屏版(v7)
 ================================================
 
+在线游玩(GitHub Pages,推荐): https://gsjsjzhznsz.github.io/horizon-26-3-web/
+仓库: https://github.com/Gsjsjzhznsz/horizon-26-3-web
+(本目录与线上逐字节一致;本地 server.py 仅作局域网备用。)
+
 在社区移植 nobuildersnotools/horizon-web(基于 horizon-rust/horizon)的
 官方演示站逐字节镜像之上,新增简体中文默认语言与 MCPE(基岩版)风格触屏
 操控。65 MB 的游戏 wasm 本体保持原哈希,全部改动都在页面/资源层。
