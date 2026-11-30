@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Horizon · 中文网页版</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden;
+    touch-action: none; overscroll-behavior: none; }
+  /* 画布钉满可视区:不用 100vw/100vh(手机上它是含工具栏的大视口,会把
+     画面底边/刘海一侧推出屏幕外,游戏 HUD 边缘被吞);fixed+inset:0 跟随
+     布局视口,下面的脚本再用 visualViewport 把尺寸钉到实际可视像素。 */
+  body > canvas { display: block; position: fixed; inset: 0;
+    width: 100% !important; height: 100% !important; outline: none; }
+  #status {
+    position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    color: #ddd; font: 16px/1.5 system-ui, sans-serif; text-align: center; padding: 16px;
+    pointer-events: none; white-space: pre-line; z-index: 40;
+  }
+  #status:empty { display: none; }
+</style>
+</head>
+<body>
+<div id="status">正在启动…</div>
+<script>
+// 1) file:// 兜底:浏览器禁止 file 页面用模块脚本与 fetch,直接给出启动指引。
+(function () {
+    var isFile = location.protocol === "file:";
+    var status = document.getElementById("status");
+    function fail(msg) { status.textContent = msg; status.style.display = "flex"; }
+    if (isFile) {
+        fail("直接双击打开是不行的:浏览器禁止 file:// 页面加载游戏模块。\n\n" +
+            "请用本目录自带的启动器:\n" +
+            "  Windows: 双击 start.bat\n" +
+            "  macOS: 双击 start.command\n" +
+            "  Linux: 运行 ./start.sh\n" +
+            "(或任意静态服务器,要求发送 COOP/COEP 跨源隔离响应头)");
+        return;
+    }
+    // 2) 全局错误捕获:启动失败的原因显示在页面上,而不是无声黑屏。
+    window.addEventListener("error", function (e) {
+        if (e && e.message && /WebAssembly|fetch|module|import|wasm/i.test(e.message)) {
+            fail("启动出错: " + e.message);
+        }
+    });
+    window.addEventListener("unhandledrejection", function (e) {
+        var m = String(e && e.reason || "");
+        if (/fetch|module|import|wasm|isolat/i.test(m)) fail("启动出错: " + m);
+    });
+    // 4) 画布尺寸跟随可视视口(手机浏览器的工具栏收展、键盘、旋转都会改变
+    //    可视区,visualViewport 是唯一精确信号;这里把画布 CSS 尺寸钉到它,
+    //    winit 读到的 client 尺寸就是实际可视像素,HUD 不再被裁边)。
+    var vv = window.visualViewport;
+    function fitCanvas() {
+        var c = document.querySelector("canvas");
+        if (!c) return;
+        var w = Math.round(vv ? vv.width : window.innerWidth);
+        var h = Math.round(vv ? vv.height : window.innerHeight);
+        if (Math.abs(c.clientWidth - w) <= 1 && Math.abs(c.clientHeight - h) <= 1) return;
+        c.style.setProperty("width", w + "px", "important");
+        c.style.setProperty("height", h + "px", "important");
+    }
+    if (vv) vv.addEventListener("resize", fitCanvas);
+    window.addEventListener("resize", fitCanvas);
+    window.addEventListener("orientationchange", fitCanvas);
+    setInterval(fitCanvas, 600);
+    // 5) 看门狗:15 秒后仍无游戏画面,逐项体检告诉玩家卡在哪一步。
+    setTimeout(function () {
+        var s = (status.textContent || "").trim();
+        var hasCanvas = !!document.querySelector("canvas");
+        if (hasCanvas || s === "") return;
+        var lines = ["启动时间较长,当前状态: " + (s || "无"), ""];
+        if (!navigator.gpu && !window.isSecureContext) {
+            lines.push("WebGPU: 浏览器支持,但当前页面不是安全上下文(http://)。iOS/Safari " +
+                "只在 https:// 或 localhost 下提供 WebGPU 与多线程;请用自带的 " +
+                "server.py 加 --tls 参数以 HTTPS 启动,再访问。");
+        } else {
+            lines.push(navigator.gpu ? "WebGPU: 支持" : "WebGPU: 不支持(需要 Chrome/Edge 113+、Firefox 141+ 或 Safari 26)");
+        }
+        lines.push(window.crossOriginIsolated ? "跨源隔离: 正常" :
+            "跨源隔离: 缺失(服务器必须发送 COOP/COEP 响应头,请用自带 server.py 启动)");
+        lines.push(window.isSecureContext ? "安全上下文: 正常" : "安全上下文: 不安全(手机用 http://IP 访问时无法启用多线程)");
+        fail(lines.join("\n"));
+    }, 15000);
+})();
+</script>
+<script type="module">
+// main.js 按内容哈希(build.json)加载:缓存的旧版会和这版游戏配错对。
+const files = await fetch("build.json", { cache: "no-store" }).then((r) => r.json()).catch(() => ({}));
+await import(files["main.js"] ? `./main.js?v=${files["main.js"]}` : "./main.js");
+</script>
+</body>
+</html>
