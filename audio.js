@@ -21,6 +21,11 @@
 //     时会退回 webkit 前缀类,包装后同样被捕获和解锁。
 //   - 悬浮喇叭按钮:进入世界 8 秒后若所有上下文仍 suspended(或一个都还没建),
 //     显示"开启声音";点按本身就是手势,当场 resume+起播静音缓冲。
+//   - v5(iOS 无声根治):cpal 的 webaudio 宿主硬编码请求
+//     new AudioContext({sampleRate: 44100});Safari 只认硬件采样率(iPhone
+//     48 kHz),直接 NotSupportedError → 流构建失败 → 无声。包装类的构造
+//     捕获后去掉选项重试,上下文落到硬件采样率,cpal 的 44100 缓冲由
+//     WebAudio 逐缓冲重采样,音调不变。
 //   - v4(真机无声加强):
 //     · 悬浮按钮点按后若一个上下文都还没建(cpal 流没开起来),当场在手势里
 //       new AudioContext() 兜底一个并做解锁仪式,把 iOS 的音频会话热起来;
@@ -34,7 +39,16 @@ const primed = new Set();   // 已做过"静音缓冲起播"仪式的上下文
 const hush = (p) => { try { if (p && p.catch) p.catch(() => {}); } catch (e) {} return p; };
 const wrap = (BrowserAudioContext) => class extends BrowserAudioContext {
     constructor(...args) {
-        super(...args);
+        try {
+            super(...args);
+        } catch (e) {
+            // v5(Safari/iOS 无声的根治):cpal 的 webaudio 宿主硬编码请求
+            // new AudioContext({sampleRate: 44100}),而 Safari 只接受硬件采样
+            // 率(Chrome 会重采样;iPhone 是 48 kHz)——NotSupportedError → 流构建
+            // 失败 → 全程无声。这里去掉选项重试:上下文用硬件自己的采样率,
+            // cpal 的缓冲仍按 44100 生成,WebAudio 逐缓冲重采样,音调与节拍不变。
+            super();
+        }
         contexts.push(this);
         // 用户已经交互过时新建的上下文:当场尝试解锁(手势后不久创建的场景)。
         try {

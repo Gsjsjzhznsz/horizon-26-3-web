@@ -20,8 +20,8 @@ Horizon（Rust 重写的 Minecraft Java 26.3）的浏览器版，像 Eaglercraft
 | 内容 | 说明 |
 |---|---|
 | `index.html` / `main.js` | 中文启动流程、视口钉正（防裁边）、双指缩放拦截、iOS WebGPU 诊断、图形设备丢失自救、默认 zh_cn |
-| `touch.js` | MCPE 风格触屏 v8：虚拟指针锁（手势状态机在触摸设备上真正生效）、MCPE 手势（拖=视角/点=放置/长按=挖掘）、左半屏动态摇杆、快捷栏滑动换槽、跳跃/潜行/挖掘/放置/疾跑/丢弃/视角/背包/暂停/聊天/全屏/设置面板（大小/透明度/左手/灵敏度）；winit 触摸桥接 |
-| `audio.js` | WebAudio 手势解锁 v3（iOS resume 语义 + interrupted 状态 + 静音缓冲仪式 + 接住 cpal 丢弃的 Promise 拒绝 + “开启声音”悬浮按钮） |
+| `touch.js` | MCPE 风格触屏 v12：死闭包免疫与守卫自愈（removeEventListener 对称包装）、虚拟指针锁、MCPE 手势（拖=视角/点=放置/长按=挖掘）、左半屏动态摇杆、快捷栏滑动换槽、跳跃/潜行/挖掘/放置/疾跑/丢弃/视角/背包/暂停/聊天/全屏/设置面板；winit 触摸桥接 |
+| `audio.js` | WebAudio 手势解锁 v5：iOS 采样率被拒自动去选项重试（cpal 硬编码 44.1k vs iPhone 硬件 48k）、iOS resume 语义 + interrupted 状态 + 静音缓冲仪式 + “开启声音”悬浮按钮 |
 | `sw.js` / `worker.js` | 资源缓存 + 跨源隔离响应头（静态主机可用） |
 | `fs/` | 官方资源：boot.tar.gz（原哈希 `bd0de3ef16aa8826`）、manifest、全部声音/语言/纹理松散文件（与官方 manifest 逐字节对账） |
 | `pkg/` | 官方 wasm（未改动，原哈希）与胶水代码（仅 `setPointerCapture` 导入加防御） |
@@ -130,6 +130,37 @@ v9/v10 的手势在真机上"依旧失败"的根源终于找到：线上胶水�
   "没声音"最常见的原因，页面无法关闭它，只能提醒。
 - **audio/touch 版本化加载**：main.js 按 build.json 内容哈希带 `?v=` 动态
   import，浏览器/Service Worker 的旧 JS 缓存不再可能让修复到不了真机。
+
+### v12 · 死闭包免疫（"按键/点屏报错重启"根治）+ iOS 无声根治
+
+沙箱里完整复现了真机的"报错重启"链路：游戏拆除窗口/事件循环时（设备丢失
+自救失败、加载失败等），winit 会逐个 `removeEventListener` 卸载监听器——
+但 v9–v11 只包装了 `addEventListener`：**DOM 里挂的是我们的 wrapped 函数，
+winit 卸载时带的是原始函数，匹配不上，永远摘不掉**。闭包被 Rust 侧 drop
+后，这些 wrapped 监听器仍挂在 window/画布上，此后任何真实触摸/鼠标事件、
+以及桥直调的任何合成事件都会抛
+`closure invoked recursively or after being dropped` → 全局错误处理判它
+wasm 崩溃 →"游戏遇到内部错误,正在自动重启"＝真机上"按一下按键就报错
+重启、点一下屏幕（触发右键）也报错"的全部根源。v12 四路同修 + 守卫扩展：
+
+- **removeEventListener 对称包装**：原始函数→wrapped 翻译后再真正从 DOM
+  摘除，并从桥的注册表同步摘除——引擎怎么拆都拆得干；
+- **守卫全覆盖**：游戏注册的全部事件类型（指针 + keydown/touchstart/
+  wheel/focus…）都套上守卫：真实事件（浏览器原生派发，外部拦不住异常）
+  打中死闭包时，守卫把该监听器从 DOM 和注册表永久自我摘除，页面不再陪葬；
+- **桥直调与键盘派发自愈**：合成事件打到死闭包 → 从注册表剔除该监听器；
+  键盘派发路径同样吞掉死闭包（其余真错误照常冒给全局崩溃处理）；
+- **trap() 鉴别**：死闭包错误不计数、不触发自动重启（它从不是游戏崩溃）；
+  `canvasEl()` 改取 DOM 最后一个画布（引擎重建窗口后不再打向死画布）。
+- **audio.js v5（iOS 无声根治）**：cpal 的 webaudio 宿主硬编码请求
+  `new AudioContext({sampleRate: 44100})`，而 Safari 只接受硬件采样率
+  （iPhone 是 48 kHz；Chrome 会重采样）→ `NotSupportedError` → 流构建
+  失败 → 全程无声。包装类构造捕获后去掉选项重试，上下文落到硬件采样率；
+  cpal 的 44100 缓冲由 WebAudio 逐缓冲重采样，音调与节拍不变。
+
+沙箱实测：游戏拆除监听器后，真实鼠标/触摸、桥直调（左键/右键/视角增量）、
+键盘派发全部 0 错误、不再自动重启；13+ 个残留死监听器被守卫自动修剪；
+AudioContext 采样率被拒→重试成功。wasm 本体哈希不变（`046b554bde911342`）。
 
 ## 本地运行（可选）
 

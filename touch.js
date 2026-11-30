@@ -1,4 +1,24 @@
-// MCPE(基岩版)像素复古触屏操控层 v11(接引擎虚拟锁)。
+// MCPE(基岩版)像素复古触屏操控层 v12(监听器生命周期对齐引擎)。
+//
+// ============ v12 核心:死闭包免疫(“按键/点屏报错重启”的根治) ============
+// 沙箱真机复现:游戏拆除窗口/事件循环时,winit 逐个 removeEventListener。
+// 但 v9-11 只包装了 addEventListener:DOM 里挂的是我们的 wrapped 函数,
+// winit 卸载时带的是原始函数 → 匹配不上 → 永远摘不掉。闭包被 Rust 侧 drop
+// 后,这些 wrapped 监听器仍挂在 window/画布上——此后任何真实触摸/鼠标
+// 事件、以及桥直调的任何合成事件,都会抛
+//   "closure invoked recursively or after being dropped"
+// → 全局错误处理判定 wasm 崩溃 → “游戏遇到内部错误,正在自动重启”
+// = 按键一摁就报错重启、点击屏幕触发右键也报错的全部根源。
+// v12 四路同修:
+//   1) removeEventListener 对称包装:原始函数→wrapped 翻译后再从 DOM 摘除,
+//      并从桥的注册表同步摘除(引擎怎么拆都拆得掉);
+//   2) wrapped 自愈:真触摸事件路径打到死闭包时把自己从 DOM 和注册表里
+//      永久摘除,不再让页面崩溃;
+//   3) 桥直调自愈:合成事件打到死闭包时从注册表永久剔除该监听器;
+//   4) trap() 鉴别:死闭包错误不计数、不触发自动重启(它从不是游戏崩溃);
+//      键盘派发路径同样吞掉死闭包、其余真错误照常冒给全局处理。
+// 另:canvasEl() 改取 DOM 里最后一个画布(引擎重建窗口后旧画布残留时,
+// 键盘/聚焦/快捷栏几何不再打向死画布)。
 //
 // ============ v11 核心:手势状态机的"游戏内"信号改读引擎自己 ============
 // 对过线上部署的胶水 snippet(pkg/snippets/.../inline1.js)发现:触屏模式下
@@ -74,11 +94,42 @@
     // ================= 桥接层(始终安装,enabled 才转换) =================
     var RAW_ADD = EventTarget.prototype.addEventListener;
     var BRIDGE_TYPES = { pointerdown: 1, pointerup: 1, pointermove: 1, pointerover: 1, pointerout: 1 };
+    // 其余游戏会注册的事件类型:不做触摸转换,但同样套一层守卫——引擎拆掉
+    // 闭包却没走到 remove 时,真实事件(原生派发,外部拦不住异常)打中死闭包
+    // 也会把页面炸崩;守卫内自我摘除,页面与输入都不再陪葬。
+    var GUARD_TYPES = { keydown: 1, keyup: 1, touchstart: 1, touchmove: 1, touchend: 1,
+        wheel: 1, blur: 1, focus: 1, contextmenu: 1, pointercancel: 1, click: 1,
+        dblclick: 1, visibilitychange: 1, pageshow: 1, pagehide: 1, mousedown: 1,
+        mouseup: 1, mousemove: 1, gesturestart: 1, gesturechange: 1, gestureend: 1 };
     var listeners = { pointerdown: [], pointerup: [], pointermove: [], pointerover: [], pointerout: [] };
     var tracked = {};   // pointerId → {x, y} 自跟踪增量兜底
     var trapTimes = []; // 桥内 wasm 陷阱时刻(限流自动重启)
 
-    function canvasEl() { return document.querySelector("canvas"); }
+    // 原始监听器 → 桥的 wrapped 函数(removeEventListener 翻译用)。
+    var wrappedByFn = new WeakMap();
+    // 死闭包:wasm 侧 Closure 已 drop(引擎重建窗口/拆除事件循环后)。
+    function isDeadClosure(err) {
+        return /closure invoked recursively or after being dropped/i
+            .test(String((err && err.message) || err));
+    }
+    // 从桥的注册表里删掉一个监听器(所有目标)。
+    function dropListener(type, fn) {
+        var ls = listeners[type];
+        if (!ls) return;
+        for (var i = ls.length - 1; i >= 0; i--) {
+            if (ls[i].fn === fn) ls.splice(i, 1);
+        }
+    }
+
+    // v12:canvasEl 取 DOM 里最后一个画布——引擎重建窗口后旧画布会残留,
+    // 键盘/聚焦/快捷栏几何不能打向死画布(死监听器一碰就抛)。
+    function canvasEl() {
+        try {
+            var all = document.querySelectorAll("canvas");
+            if (all.length) return all[all.length - 1];
+        } catch (e) {}
+        return document.querySelector("canvas");
+    }
     function canvasRect() {
         var c = canvasEl();
         return (c && c.getBoundingClientRect()) || { left: 0, top: 0 };
@@ -152,6 +203,12 @@
     // index.html 的运行期崩溃处理(自动重启/错误面板)。
     function trap(where, err) {
         try {
+            // 死闭包从不是游戏崩溃:不计数、不触发自动重启
+            // (它只意味着一个已被引擎拆除的监听器被调用了)。
+            if (isDeadClosure(err)) {
+                console.warn("Horizon touch bridge " + where + " (stale listener):", err);
+                return;
+            }
             api.debug.traps++;
             var now = Date.now();
             trapTimes = trapTimes.filter(function (t) { return now - t < 10000; });
@@ -198,26 +255,70 @@
         return fake;
     }
 
+    // 引擎拆除监听器时(winit 逐个 removeEventListener)带的是原始函数;
+    // DOM 里挂的是我们的 wrapped——不翻译就永远摘不掉,闭包死后仍挂在
+    // window/画布上,真实事件一来就抛死闭包错误把页面带崩(v12 核心修复)。
+    EventTarget.prototype.removeEventListener = function (type, fn, opts) {
+        var target = fn;
+        if (fn && typeof fn === "function") {
+            if (fn.__hzOrig) {
+                // 带的是我们的 wrapped:DOM 可直接匹配,只同步注册表。
+                dropListener(type, fn.__hzOrig);
+                wrappedByFn.delete(fn.__hzOrig);
+            } else {
+                var w = wrappedByFn.get(fn);
+                if (w) {
+                    target = w;         // 原始函数 → wrapped,真正从 DOM 摘除
+                    dropListener(type, fn);
+                    wrappedByFn.delete(fn);
+                }
+            }
+        }
+        return RAW_REM.call(this, type, target, opts);
+    };
+
     EventTarget.prototype.addEventListener = function (type, fn, opts) {
-        if (BRIDGE_TYPES[type] && typeof fn === "function" && !fn.__hzOwn) {
-            var wrapped = function (e) {
-                if (e && e.pointerType === "touch" && api.enabled) {
+        var convert = !!BRIDGE_TYPES[type];
+        if ((convert || GUARD_TYPES[type]) && typeof fn === "function" && !fn.__hzOwn) {
+            var self = this;
+            var pruned = false;
+            var wrapped = null;
+            function prune() {
+                if (pruned) return;
+                pruned = true;
+                try { RAW_REM.call(self, type, wrapped, opts); } catch (e2) {}
+                dropListener(type, fn);
+                wrappedByFn.delete(fn);
+                try { console.warn("Horizon touch bridge: pruned a stale " + type + " listener"); } catch (e2) {}
+            }
+            wrapped = function (e) {
+                if (convert && e && e.pointerType === "touch" && api.enabled) {
                     try { api.debug.bridges++; } catch (err) {}
                     var fake;
                     try { fake = makeFake(e, false); } catch (err) { return; }
                     try {
                         return fn.call(this, fake);
                     } catch (err) {
-                        // 游戏监听器内的 wasm 陷阱:吞掉并限流上报,页面不死。
+                        // 游戏监听器内的 wasm 陷阱:吞掉并限流上报,页面不死;
+                        // 死闭包则自我摘除,不再重试这个监听器。
+                        if (isDeadClosure(err)) { prune(); return; }
                         trap(type, err);
                     }
                     return;
                 }
-                return fn.call(this, e);
+                try {
+                    return fn.call(this, e);
+                } catch (err) {
+                    // 真实事件路径也会打到死闭包(拆除不干净的残留):
+                    // 自我摘除;其余错误照常冒给全局处理(游戏自身崩溃仍可见)。
+                    if (isDeadClosure(err)) { prune(); return; }
+                    throw err;
+                }
             };
             wrapped.__hzOrig = fn;
+            wrappedByFn.set(fn, wrapped);
             RAW_ADD.call(this, type, wrapped, opts);
-            if (listeners[type]) listeners[type].push({ target: this, fn: fn });
+            if (convert && listeners[type]) listeners[type].push({ target: this, fn: fn });
             return;
         }
         return RAW_ADD.call(this, type, fn, opts);
@@ -236,7 +337,10 @@
                 movementX: dx || 0, movementY: dy || 0 }, true);
             for (var i = 0; i < ls.length; i++) {
                 try { ls[i].fn.call(ls[i].target, fake); n++; }
-                catch (err) { trap("move", err); }
+                catch (err) {
+                    if (isDeadClosure(err)) { ls.splice(i, 1); i--; continue; }
+                    trap("move", err);
+                }
             }
             api.debug.taps++;
             return n;
@@ -248,7 +352,10 @@
                 movementX: 0, movementY: 0 }, true);
             for (var i = 0; i < ls.length; i++) {
                 try { ls[i].fn.call(ls[i].target, fake); }
-                catch (err) { trap(type, err); }
+                catch (err) {
+                    if (isDeadClosure(err)) { ls.splice(i, 1); i--; continue; }
+                    trap(type, err);
+                }
             }
             api.debug.taps++;
         },
@@ -293,10 +400,17 @@
     function key(code, down) {
         var c = canvasEl();
         if (!c) return;
-        c.dispatchEvent(new KeyboardEvent(down ? "keydown" : "keyup", {
-            key: codeToKey(code), code: code, keyCode: KEYCODE[code] || 0, which: KEYCODE[code] || 0,
-            bubbles: true, cancelable: true,
-        }));
+        try {
+            c.dispatchEvent(new KeyboardEvent(down ? "keydown" : "keyup", {
+                key: codeToKey(code), code: code, keyCode: KEYCODE[code] || 0, which: KEYCODE[code] || 0,
+                bubbles: true, cancelable: true,
+            }));
+        } catch (err) {
+            // 死监听器在冒泡路径上抛出(引擎拆除后的残留):吞掉,
+            // 键盘事件不再把页面带崩;其余真错误照常冒给全局崩溃处理。
+            if (isDeadClosure(err)) return;
+            throw err;
+        }
         if (down) held[code] = 1; else delete held[code];
         api.debug.keys++;
     }
@@ -743,8 +857,13 @@
     // 取消则发 Escape 关掉游戏聊天屏。
     var chatOpen = false;
     function typeKey(c, key, code, kc) {
-        c.dispatchEvent(new KeyboardEvent("keydown", { key: key, code: code, keyCode: kc, which: kc, bubbles: true, cancelable: true }));
-        c.dispatchEvent(new KeyboardEvent("keyup", { key: key, code: code, keyCode: kc, which: kc, bubbles: true, cancelable: true }));
+        try {
+            c.dispatchEvent(new KeyboardEvent("keydown", { key: key, code: code, keyCode: kc, which: kc, bubbles: true, cancelable: true }));
+            c.dispatchEvent(new KeyboardEvent("keyup", { key: key, code: code, keyCode: kc, which: kc, bubbles: true, cancelable: true }));
+        } catch (err) {
+            if (isDeadClosure(err)) return;
+            throw err;
+        }
     }
     function chatSend() {
         var inp = document.getElementById("hz-chatinput");
