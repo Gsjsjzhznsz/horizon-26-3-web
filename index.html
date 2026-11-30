@@ -27,7 +27,42 @@
 (function () {
     var isFile = location.protocol === "file:";
     var status = document.getElementById("status");
-    function fail(msg) { status.textContent = msg; status.style.display = "flex"; }
+    function fail(msg, withActions) {
+        status.textContent = msg;
+        status.style.display = "flex";
+        // 恢复面板附带动作用的按钮(#status 本身 pointer-events:none,
+        // 按钮单独开启;点按发生在真实手势里,重启/复制都可用)。
+        var old = document.getElementById("hz-failbar");
+        if (old) old.remove();
+        if (!withActions) return;
+        var bar = document.createElement("div");
+        bar.id = "hz-failbar";
+        bar.style.cssText = "position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom));" +
+            "transform:translateX(-50%);display:flex;gap:10px;z-index:41;pointer-events:auto";
+        var mk = function (label, fn) {
+            var b = document.createElement("button");
+            b.type = "button";
+            b.textContent = label;
+            b.style.cssText = "padding:10px 18px;background:rgba(24,24,26,.85);color:#fff;" +
+                "border:2px solid rgba(255,255,255,.7);font:600 14px/1 system-ui,sans-serif;" +
+                "-webkit-tap-highlight-color:rgba(0,0,0,0)";
+            b.addEventListener("click", fn);
+            return b;
+        };
+        bar.appendChild(mk("重新启动", function () {
+            sessionStorage.removeItem("horizon-crash");
+            location.reload();
+        }));
+        bar.appendChild(mk("复制错误", function (ev) {
+            var text = (status.textContent || "") + "\n" + (window.__hzLastPanic || "");
+            var btn = ev.currentTarget || ev.target;
+            var done = function () { btn.textContent = "已复制"; };
+            try {
+                navigator.clipboard.writeText(text).then(done, done);
+            } catch (e) { done(); }
+        }));
+        document.body.appendChild(bar);
+    }
     if (isFile) {
         fail("直接双击打开是不行的:浏览器禁止 file:// 页面加载游戏模块。\n\n" +
             "请用本目录自带的启动器:\n" +
@@ -37,15 +72,73 @@
             "(或任意静态服务器,要求发送 COOP/COEP 跨源隔离响应头)");
         return;
     }
-    // 2) 全局错误捕获:启动失败的原因显示在页面上,而不是无声黑屏。
-    window.addEventListener("error", function (e) {
-        if (e && e.message && /WebAssembly|fetch|module|import|wasm/i.test(e.message)) {
-            fail("启动出错: " + e.message);
+    // 2) 全局错误捕获,分两个阶段:
+    //    启动阶段(还没有画布):加载/隔离/WebAssembly 装配失败 → 写在页面上;
+    //    运行阶段(已有画布):游戏内部的 wasm 陷阱(Rust panic → "Unreachable
+    //    code should not be executed")不再冒充"启动出错",而是自动重启
+    //    (限 2 次,20 秒稳定后计数清零),仍失败才给出可复制错误的恢复面板。
+    var booted = false;
+    setInterval(function () {
+        if (!booted && document.querySelector("canvas")) {
+            setTimeout(function () { booted = true; }, 2000);
+            booted = "pending";
         }
+    }, 500);
+    function isRuntimeTrap(text) {
+        return /Unreachable code|RuntimeError|Aborted|unreachable/i.test(text);
+    }
+    var crashes = Number(sessionStorage.getItem("horizon-crash") || 0);
+    var crashTimer = null, crashShown = false;
+    function runtimeCrash(text) {
+        if (crashShown) return;
+        text = String(text || "未知错误") + (window.__hzLastPanic ? "\n" + window.__hzLastPanic : "");
+        // 跑稳 20 秒后计数清零(在别处重置):连续崩才算顽疾。
+        if (crashes < 2) {
+            crashes += 1;
+            sessionStorage.setItem("horizon-crash", String(crashes));
+            status.textContent = "游戏遇到内部错误,正在自动重启(" + crashes + "/2)…\n" +
+                (text.split("\n")[0] || "");
+            status.style.display = "flex";
+            console.warn("Horizon: runtime crash, reloading:", text);
+            setTimeout(function () { location.reload(); }, 1200);
+        } else {
+            crashShown = true;
+            fail("游戏遇到内部错误,自动重启后仍复现。\n\n" + text.slice(0, 800) +
+                "\n\n可以尝试:刷新页面;若反复出现,请把上面的错误信息反馈给我们。", true);
+        }
+    }
+    // 20 秒无崩溃 → 计数清零,下次仍有完整两次自救。
+    function resetCrashes() {
+        clearTimeout(crashTimer);
+        crashTimer = setTimeout(function () {
+            crashes = 0;
+            sessionStorage.removeItem("horizon-crash");
+        }, 20000);
+    }
+    resetCrashes();
+    // 供 touch.js/main.js 的桥接层上报被吞掉的 wasm 陷阱。
+    window.__hzRuntimeCrash = function (detail) {
+        if (booted === true) runtimeCrash(detail);
+    };
+    window.addEventListener("error", function (e) {
+        var msg = String(e && e.message || "");
+        if (!booted) {
+            if (e && e.message && /WebAssembly|fetch|module|import|wasm/i.test(e.message)) {
+                fail("启动出错: " + e.message);
+            }
+            return;
+        }
+        if (isRuntimeTrap(msg)) runtimeCrash(msg + (e.filename ? "\n  at " + e.filename + ":" + (e.lineno || 0) : ""));
+        resetCrashes();
     });
     window.addEventListener("unhandledrejection", function (e) {
         var m = String(e && e.reason || "");
-        if (/fetch|module|import|wasm|isolat/i.test(m)) fail("启动出错: " + m);
+        if (!booted) {
+            if (/fetch|module|import|wasm|isolat/i.test(m)) fail("启动出错: " + m);
+            return;
+        }
+        if (isRuntimeTrap(m)) runtimeCrash(m);
+        resetCrashes();
     });
     // 4) 画布尺寸跟随可视视口(手机浏览器的工具栏收展、键盘、旋转都会改变
     //    可视区,visualViewport 是唯一精确信号;这里把画布 CSS 尺寸钉到它,

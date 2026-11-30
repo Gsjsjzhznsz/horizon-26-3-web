@@ -20,11 +20,11 @@ Horizon（Rust 重写的 Minecraft Java 26.3）的浏览器版，像 Eaglercraft
 | 内容 | 说明 |
 |---|---|
 | `index.html` / `main.js` | 中文启动流程、视口钉正（防裁边）、双指缩放拦截、iOS WebGPU 诊断、图形设备丢失自救、默认 zh_cn |
-| `touch.js` | MCPE 风格触屏：左下摇杆、右下跳跃/潜行/放置、快捷栏、背包/暂停/聊天；winit 触摸桥接（合成鼠标语义） |
-| `audio.js` | WebAudio 手势解锁（iOS resume 语义、webkit 兜底、低频重试） |
+| `touch.js` | MCPE 风格触屏 v7：MCPE 手势（拖=视角/点=放置/长按=挖掘）、左半屏动态摇杆、跳跃/潜行/挖掘/放置/疾跑/丢弃/视角/背包/暂停/聊天/全屏/设置面板；winit 触摸桥接 |
+| `audio.js` | WebAudio 手势解锁 v2（iOS resume 语义 + 静音缓冲仪式 + “开启声音”悬浮按钮） |
 | `sw.js` / `worker.js` | 资源缓存 + 跨源隔离响应头（静态主机可用） |
 | `fs/` | 官方资源：boot.tar.gz（原哈希 `bd0de3ef16aa8826`）、manifest、全部声音/语言/纹理松散文件（与官方 manifest 逐字节对账） |
-| `pkg/` | 官方 wasm 与胶水代码（未改动） |
+| `pkg/` | 官方 wasm（未改动，原哈希）与胶水代码（仅 `setPointerCapture` 导入加防御） |
 | `server.py` + `start.*` | 本地局域网游玩的备用启动器（支持 `--tls`，手机用 https 访问） |
 
 ## 主要修复（相对官方演示站）
@@ -39,6 +39,28 @@ Horizon（Rust 重写的 Minecraft Java 26.3）的浏览器版，像 Eaglercraft
    同修：官方站把 worldgen.tar.gz / biome-parameters.tar.gz 放在 `fs/`
    （引擎按 `fs/res/../` 取），此前镜像错放 `fs/res/` 导致 404，进世界缺
    世界生成数据——已归位。
+
+0.5 **v9 触屏与体验重做（本次）**：
+   - **MCPE 手势**（v6 的“手指在屏幕上就一直在左键挖”根源：拖动被翻译成
+     按住左键的鼠标拖动）。v7 手势状态机（游戏内=指针锁定后）：拖动=纯视角、
+     轻点=放置/交互、长按 280ms=挖掘（松手停，挖掘中仍可转视角）；
+     游戏内左半屏按下=动态原点摇杆（MCPE 式），推到外沿=疾跑。
+   - **新按键**：挖掘、疾跑开关、丢弃(Q)、视角(F5)、全屏、设置(齿轮)。
+   - **大屏适配**：全部控件尺寸乘 `--hzs`（按屏幕短边自动放大，iPad 上约
+     1.8×），设置面板可调大小(小/标准/大/特大)、不透明度、左手镜像布局，
+     存 localStorage。
+   - **快捷栏换槽修复**：v6 的锁定判定引用了不存在的 `__hzShim`（永远失效），
+     改为 `document.pointerLockElement`，游戏内点快捷栏直接换槽位。
+   - **声音（iPad/WebKit 加强）**：手势内 resume + 静音缓冲起播仪式；
+     进世界后若音频仍被系统挂起，顶部浮出“开启声音”按钮，点一下即在
+     手势处理器内解锁。
+   - **运行期崩溃自救**：游戏内 wasm 陷阱（Rust panic，页面报
+     “Unreachable code should not be executed”）不再冒充“启动出错”：
+     自动重启（限 2 次，20 秒稳定后计数清零），仍复现才给出“重新启动/复制
+     错误”面板；`panicked at ...` 位置会被捕获展示。
+   - **合成指针崩溃修复**：胶水的 `setPointerCapture` 导入加防御——触屏桥的
+     假 pointerId 捕获必然抛 NotFoundError，吞掉即可（对真实指针零影响，
+     wasm 本体哈希不变）。
 
 1. **默认简体中文**（语言升级逻辑：老存档 en_us 自动升 zh_cn）。
 2. **声音可听**：官方演示站的松散资源只带语言/缓存十几个文件，声音整体缺失

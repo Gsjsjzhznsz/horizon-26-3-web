@@ -1,35 +1,26 @@
-// MCPE(基岩版)像素复古触屏操控层 v6。
+// MCPE(基岩版)像素复古触屏操控层 v7。
 //
 // ============ 事件桥接(对过 winit 0.30.13 与 horizon 源码) ============
 // 游戏只消费鼠标/键盘语义的输入;手机触摸(pointerType=="touch")在 winit 里
 // 走 Touch 事件,horizon 的 game.rs 从不处理 → 触摸打过去没反应。
+// 桥 = 包装 EventTarget.addEventListener:winit 注册的每个 pointer 监听器,
+// 收到 pointerType=="touch" 的事件时,传给它一个 duck-typed 的"鼠标事件"
+// (offsetX/offsetY/movement/buttons/getCoalescedEvents 全部自带)→ 游戏原生消费。
+//   ⚠ v7 关键修复:虚拟鼠标事件的 buttons 位不再无条件给 1。v6 里拖动视角
+//   = 左键按住 = 挖个不停("只要手在屏幕上就一直左键")。v7 视角拖动一律
+//   buttons:0,左/右键只由手势状态机与实体按键经 bridge 显式按下/抬起。
 //
-// v5 及更早的桥是"拦截真实触摸 + 合成鼠标事件派发",有三处致命伤(实测):
-//   1) winit 对 pointermove 按浏览器 coalesced 事件列表逐个取坐标/增量
-//      (event.rs: pointer_move_event)。合成 PointerEvent 的列表是空的
-//      (现代 Chrome 的构造器也不收 coalescedEvents)→ 合成 move 既不产生
-//      CursorMoved 也不产生 MouseMotion → 游戏内部光标永远 (0,0),
-//      「点哪都没反应、单人游戏点不了」;转视角同样全灭。
-//   2) 沙箱与真机浏览器版本不同,老 Chromium 没有 getCoalescedEvents,
-//      winit 走"事件本身"兜底 → 本地测试全绿、真机全灭,差异被掩盖。
-//   3) 合成事件没有真实 pointerId/命中目标,setPointerCapture 等一路异常。
+// ============ MCPE 手势状态机(v7 新增,仅游戏内=指针锁定时) ============
+//   拖动      = 纯转视角(不按键)
+//   轻点      = 放置/交互(右键按下→抬起)
+//   长按≥280ms= 开始挖掘(左键按下),松手停止;挖掘中仍可拖动视角
+//   左半屏按下= 摇杆(动态原点,MCPE 式);右半屏 = 手势区
+// 菜单(未锁定)保持 v6 行为:先经桥把内部光标定位到指尖,再让真实触摸流入。
 //
-// v6 桥 = 包装 EventTarget.addEventListener(在 wasm/胶水加载前):
-//   winit 注册的每个 pointer 监听器,收到 pointerType=="touch" 的事件时,
-//   传给它一个 duck-typed 的"鼠标事件"对象——offsetX/offsetY(相对画布)、
-//   movementX/Y(真实触摸自带增量,缺失时自跟踪)、button/buttons、自引用
-//   的 getCoalescedEvents(无论 winit 的支持探测缓存了哪个分支,都迭代到
-//   本事件)→ 游戏原生消费,浏览器行为差异不再影响结果。
-//   桌面鼠标(pointerType=="mouse")原样放行,零影响。
-// 菜单点按:先经桥发一次 0 增量的定位 move(游戏按钮判定读内部光标,
-//   不先移动光标点哪都不中),再让真实触摸按下/抬起自然流入。
-// 转视角:锁定后真实触摸 move 的增量经桥成为 DeviceEvent::MouseMotion。
-// 键盘(摇杆/跳跃/潜行/背包等)合成 KeyboardEvent 派发到画布并冒泡:
-//   winit 的 WindowEvent 键盘监听在 canvas,DeviceEvent 在 window,都覆盖。
-//
-// 布局与样式 = MCPE 基岩版移动端:左下摇杆、右下跳跃/潜行/放置、快捷栏右端
-// 背包键、顶部暂停+聊天;深色半透明底、白像素描边、box-shadow 像素画图标。
-// 触屏设备自动启用;?touch=1 强制;?touchsens=1.4 调视角灵敏度。
+// ============ 大屏适配与扩展按键(v7) ============
+// 全部控件尺寸乘 --hzs(按屏幕对角自动放大,iPad 上约 1.8 倍,可在设置面板调);
+// 新增:挖掘键、疾跑开关、丢弃(Q)、视角(F5)、全屏、设置面板(大小/透明度/左手)。
+// 指针锁定判定:document.pointerLockElement(v6 的 __hzShim 是死引用,已删)。
 (function () {
     "use strict";
     if (window.__hzTouch) return;
@@ -39,7 +30,7 @@
         coarse = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
     } catch (e) {}
     var enabled = coarse || params.has("touch");
-    var api = { enabled: enabled, debug: { keys: 0, bridges: 0, taps: 0 } };
+    var api = { enabled: enabled, debug: { keys: 0, bridges: 0, taps: 0, traps: 0 } };
     window.__hzTouch = api;
 
     var sens = Number(params.get("touchsens")) || 1.0;
@@ -47,40 +38,60 @@
     // ================= 桥接层(始终安装,enabled 才转换) =================
     var RAW_ADD = EventTarget.prototype.addEventListener;
     var BRIDGE_TYPES = { pointerdown: 1, pointerup: 1, pointermove: 1, pointerover: 1, pointerout: 1 };
-    // winit 通过补丁后的 addEventListener 注册的监听器(按类型记录,供桥直驱)。
     var listeners = { pointerdown: [], pointerup: [], pointermove: [], pointerover: [], pointerout: [] };
     var tracked = {};   // pointerId → {x, y} 自跟踪增量兜底
+    var trapTimes = []; // 桥内 wasm 陷阱时刻(限流自动重启)
 
     function canvasEl() { return document.querySelector("canvas"); }
     function canvasRect() {
         var c = canvasEl();
         return (c && c.getBoundingClientRect()) || { left: 0, top: 0 };
     }
+    function isLocked() { return !!(canvasEl() && document.pointerLockElement); }
 
-    // duck-typed 鼠标事件:winit 只按属性读(offsetX/pointerType/buttons/…),
-    // 不 require isTrusted;getCoalescedEvents 自引用,两个迭代分支都命中本事件。
-    function makeFake(e, staticMove) {
+    // wasm 闭包在桥内崩溃的兜底:先吞掉(页面不死),短时间多次则交
+    // index.html 的运行期崩溃处理(自动重启/错误面板)。
+    function trap(where, err) {
+        try {
+            api.debug.traps++;
+            var now = Date.now();
+            trapTimes = trapTimes.filter(function (t) { return now - t < 10000; });
+            trapTimes.push(now);
+            console.warn("Horizon touch bridge " + where + ":", err);
+            if (trapTimes.length >= 4 && typeof window.__hzRuntimeCrash === "function") {
+                trapTimes = [];
+                window.__hzRuntimeCrash(String(err));
+            }
+        } catch (e) {}
+    }
+
+    // duck-typed 鼠标事件:winit 只按属性读,不 require isTrusted;
+    // getCoalescedEvents 自引用,两个迭代分支都命中本事件。
+    // v7:buttons/button 由调用方显式给出(拖动视角=0,不再默认按住左键)。
+    function makeFake(e, staticMove, over) {
         var rect = canvasRect();
         var id = typeof e.pointerId === "number" ? e.pointerId : 0;
         var mx = e.movementX || 0, my = e.movementY || 0;
         if (!staticMove && e.type === "pointermove" && !mx && !my) {
             var t = tracked[id];
-            if (t) { mx = e.clientX - t.x; my = e.clientY - t.y; }
+            if (t) { mx = (e.clientX - t.x) * sens; my = (e.clientY - t.y) * sens; }
         }
         tracked[id] = { x: e.clientX, y: e.clientY };
+        var type = e.type;
         var fake = {
+            type: type,
             pointerId: id, pointerType: "mouse", isPrimary: true,
             width: e.width || 1, height: e.height || 1,
-            pressure: typeof e.pressure === "number" && e.pressure > 0 ? e.pressure : (e.buttons ? 0.5 : 0),
-            button: typeof e.button === "number" ? e.button :
-                (e.type === "pointermove" || e.type === "pointerover" || e.type === "pointerout" ? -1 : 0),
-            buttons: typeof e.buttons === "number" ? e.buttons : (e.type === "pointermove" ? 1 : 0),
+            pressure: typeof e.pressure === "number" && e.pressure > 0 ? e.pressure : 0,
+            button: typeof e.button === "number" ? e.button : (type === "pointermove" || type === "pointerover" || type === "pointerout" ? -1 : 0),
+            buttons: typeof e.buttons === "number" ? e.buttons : (type === "pointermove" ? 0 : 0),
             offsetX: e.clientX - (rect.left || 0), offsetY: e.clientY - (rect.top || 0),
             clientX: e.clientX, clientY: e.clientY, screenX: e.screenX || 0, screenY: e.screenY || 0,
             movementX: mx, movementY: my,
             shiftKey: !!e.shiftKey, ctrlKey: !!e.ctrlKey, altKey: !!e.altKey, metaKey: !!e.metaKey,
             bubbles: true, cancelable: true, composed: true,
         };
+        if (over) { fake.buttons = over.buttons; fake.button = over.button; }
         fake.preventDefault = function () {};
         fake.stopPropagation = function () {};
         fake.stopImmediatePropagation = function () {};
@@ -93,7 +104,15 @@
             var wrapped = function (e) {
                 if (e && e.pointerType === "touch" && api.enabled) {
                     try { api.debug.bridges++; } catch (err) {}
-                    return fn.call(this, makeFake(e, false));
+                    var fake;
+                    try { fake = makeFake(e, false); } catch (err) { return; }
+                    try {
+                        return fn.call(this, fake);
+                    } catch (err) {
+                        // 游戏监听器内的 wasm 陷阱:吞掉并限流上报,页面不死。
+                        trap(type, err);
+                    }
+                    return;
                 }
                 return fn.call(this, e);
             };
@@ -106,29 +125,31 @@
     };
 
     // 直接驱动游戏的桥(不经 DOM 派发,无浏览器行为差异):
-    //   move(x, y):0 增量定位光标 → CursorMoved,菜单/列表用;
-    //   button(type, b, x, y):右键按下/抬起(放置/使用)等。
+    //   move(x, y, buttons, dx, dy):指定 buttons 的定位/视角事件,带增量
+    //     (dx/dy 是本次相对上次的位移,引擎的转视角只认 MouseMotion 增量);
+    //   button(type, b, x, y, id):左键 b=0 / 右键 b=2 的按下/抬起(放置/挖掘)。
     var bridge = {
-        move: function (x, y) {
+        move: function (x, y, buttons, dx, dy) {
             var ls = listeners.pointermove, n = 0;
             if (!ls.length) return;
             var fake = makeFake({ type: "pointermove", pointerId: 880001, pointerType: "touch",
-                clientX: x, clientY: y, button: -1, buttons: 0, movementX: 0, movementY: 0 }, true);
+                clientX: x, clientY: y, button: -1, buttons: buttons || 0,
+                movementX: dx || 0, movementY: dy || 0 }, true);
             for (var i = 0; i < ls.length; i++) {
                 try { ls[i].fn.call(ls[i].target, fake); n++; }
-                catch (err) { console.warn("Horizon touch bridge move:", err); }
+                catch (err) { trap("move", err); }
             }
             api.debug.taps++;
             return n;
         },
-        button: function (type, b, x, y) {
+        button: function (type, b, x, y, id) {
             var ls = listeners[type] || [];
-            var fake = makeFake({ type: type, pointerId: 880002, pointerType: "touch",
-                clientX: x, clientY: y, button: b, buttons: type === "pointerdown" ? b === 2 ? 2 : 1 : 0,
+            var fake = makeFake({ type: type, pointerId: id || 880010, pointerType: "touch",
+                clientX: x, clientY: y, button: b, buttons: type === "pointerdown" ? (b === 2 ? 2 : 1) : 0,
                 movementX: 0, movementY: 0 }, true);
             for (var i = 0; i < ls.length; i++) {
                 try { ls[i].fn.call(ls[i].target, fake); }
-                catch (err) { console.warn("Horizon touch bridge " + type + ":", err); }
+                catch (err) { trap(type, err); }
             }
             api.debug.taps++;
         },
@@ -156,12 +177,14 @@
     if (!enabled) return;
 
     // ================= MCPE 像素复古控件 =================
-    var TAP_MS = 220;
+    var TAP_MS = 260;      // 轻点判定上限
+    var HOLD_MS = 280;     // 长按开始挖掘
+    var MOVE_PX = 14;      // 判定"没怎么动"的半径
     function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
 
     var held = {};
-    var KEYTEXT = { KeyW: "w", KeyA: "a", KeyS: "s", KeyD: "d", ControlLeft: "Control", ShiftLeft: "Shift", Space: " ", KeyE: "e", KeyT: "t", Escape: "Escape", Digit1: "1", Digit2: "2", Digit3: "3", Digit4: "4", Digit5: "5", Digit6: "6", Digit7: "7", Digit8: "8", Digit9: "9" };
-    var KEYCODE = { KeyW: 87, KeyA: 65, KeyS: 83, KeyD: 68, ControlLeft: 17, ShiftLeft: 16, Space: 32, KeyE: 69, KeyT: 84, Escape: 27, Digit1: 49, Digit2: 50, Digit3: 51, Digit4: 52, Digit5: 53, Digit6: 54, Digit7: 55, Digit8: 56, Digit9: 57 };
+    var KEYTEXT = { KeyW: "w", KeyA: "a", KeyS: "s", KeyD: "d", ControlLeft: "Control", ShiftLeft: "Shift", Space: " ", KeyE: "e", KeyT: "t", KeyQ: "q", Escape: "Escape", F5: "F5", Digit1: "1", Digit2: "2", Digit3: "3", Digit4: "4", Digit5: "5", Digit6: "6", Digit7: "7", Digit8: "8", Digit9: "9" };
+    var KEYCODE = { KeyW: 87, KeyA: 65, KeyS: 83, KeyD: 68, ControlLeft: 17, ShiftLeft: 16, Space: 32, KeyE: 69, KeyT: 84, KeyQ: 81, Escape: 27, F5: 116, Digit1: 49, Digit2: 50, Digit3: 51, Digit4: 52, Digit5: 53, Digit6: 54, Digit7: 55, Digit8: 56, Digit9: 57 };
     function codeToKey(code) { return KEYTEXT[code] || ""; }
 
     // 键盘事件:派发到 canvas 且冒泡——winit 的 WindowEvent 键盘监听器挂在
@@ -178,7 +201,7 @@
     }
     function press(code) { if (!held[code]) key(code, true); }
     function release(code) { if (held[code]) key(code, false); }
-    function tap(code) { key(code, true); key(code, false); }
+    function tap(code) { key(code, true); setTimeout(function () { key(code, false); }, 40); }
 
     function focusGame() {
         var c = canvasEl();
@@ -237,6 +260,16 @@
             "...##...",
             "........",
         ],
+        break: [
+            ".####...",
+            "#....#..",
+            ".....#..",
+            "....#...",
+            "...#....",
+            "..#.....",
+            ".#......",
+            "##......",
+        ],
         inv: [
             "########",
             "#.#.#.#.",
@@ -267,35 +300,118 @@
             ".##..##.",
             "........",
         ],
+        drop: [
+            "..###...",
+            "...#....",
+            "...#....",
+            ".######.",
+            ".#....#.",
+            ".#....#.",
+            ".######.",
+            "........",
+        ],
+        view: [
+            "........",
+            "..####..",
+            ".#....#.",
+            "#..##..#",
+            "#..##..#",
+            ".#....#.",
+            "..####..",
+            "........",
+        ],
+        sprint: [
+            "........",
+            "..#..#..",
+            "...#..#.",
+            "....#..#",
+            "....#..#",
+            "...#..#.",
+            "..#..#..",
+            "........",
+        ],
+        gear: [
+            "..#..#..",
+            ".######.",
+            "...##...",
+            "#.####.#",
+            "#.####.#",
+            "...##...",
+            ".######.",
+            "..#..#..",
+        ],
+        full: [
+            "##....##",
+            "##....##",
+            "........",
+            "........",
+            "........",
+            "........",
+            "##....##",
+            "##....##",
+        ],
     };
     var css = [
-        "#hzui{position:fixed;inset:0;pointer-events:none;z-index:2147483000;",
+        "#hzui{--hzs:1;--hzop:.42;position:fixed;inset:0;pointer-events:none;z-index:2147483000;",
         "  -webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:rgba(0,0,0,0);",
         "  touch-action:none}",
         // 游戏画布禁用手势接管,否则拖动中浏览器会发 pointercancel 掐断输入。
         "canvas{touch-action:none}",
         ".hz-b{position:absolute;box-sizing:border-box;pointer-events:auto;",
-        "  background:rgba(16,16,16,.42);border:2px solid rgba(255,255,255,.62);",
+        "  background:rgba(16,16,16,var(--hzop));border:2px solid rgba(255,255,255,.62);",
         "  border-radius:0;box-shadow:0 0 0 2px rgba(0,0,0,.28) inset}",
         ".hz-b.hz-on,.hz-b:active{background:rgba(255,255,255,.38)}",
-        "#hz-stick{position:absolute;left:calc(14px + env(safe-area-inset-left));bottom:calc(14px + env(safe-area-inset-bottom));",
-        "  width:138px;height:138px;border-radius:50%;",
-        "  background:rgba(16,16,16,.30);border:2px solid rgba(255,255,255,.45);",
+        "#hz-stick{position:absolute;left:calc(18px*var(--hzs) + env(safe-area-inset-left));bottom:calc(18px*var(--hzs) + env(safe-area-inset-bottom));",
+        "  width:calc(150px*var(--hzs));height:calc(150px*var(--hzs));border-radius:50%;",
+        "  background:rgba(16,16,16,calc(var(--hzop)*.75));border:2px solid rgba(255,255,255,.45);",
         "  pointer-events:auto;touch-action:none}",
-        "#hz-knob{position:absolute;left:50%;top:50%;width:52px;height:52px;",
-        "  margin:-26px 0 0 -26px;background:rgba(255,255,255,.42);",
+        "#hz-knob{position:absolute;left:50%;top:50%;width:calc(56px*var(--hzs));height:calc(56px*var(--hzs));",
+        "  margin:calc(-28px*var(--hzs)) 0 0 calc(-28px*var(--hzs));background:rgba(255,255,255,.42);",
         "  border:2px solid rgba(255,255,255,.9);box-shadow:0 0 0 2px rgba(0,0,0,.30) inset;",
         "  transition:transform .04s linear}",
-        "#hz-jump{right:calc(14px + env(safe-area-inset-right));bottom:calc(64px + env(safe-area-inset-bottom));width:58px;height:58px}",
-        "#hz-sneak{right:calc(84px + env(safe-area-inset-right));bottom:calc(64px + env(safe-area-inset-bottom));width:50px;height:50px}",
-        "#hz-place{right:calc(14px + env(safe-area-inset-right));bottom:calc(134px + env(safe-area-inset-bottom));width:50px;height:50px}",
-        "#hz-inv{right:calc(84px + env(safe-area-inset-right));bottom:calc(12px + env(safe-area-inset-bottom));width:44px;height:44px}",
-        "#hz-pause{left:calc(8px + env(safe-area-inset-left));top:calc(8px + env(safe-area-inset-top));width:38px;height:38px}",
-        "#hz-chat{left:calc(54px + env(safe-area-inset-left));top:calc(8px + env(safe-area-inset-top));width:38px;height:38px}",
+        // 右下双列:跳/潜行,挖/放,丢弃/视角(全部随 --hzs 放大)。
+        "#hz-jump{right:calc(18px*var(--hzs) + env(safe-area-inset-right));bottom:calc(18px*var(--hzs) + env(safe-area-inset-bottom));width:calc(64px*var(--hzs));height:calc(64px*var(--hzs))}",
+        "#hz-sneak{right:calc(94px*var(--hzs) + env(safe-area-inset-right));bottom:calc(18px*var(--hzs) + env(safe-area-inset-bottom));width:calc(52px*var(--hzs));height:calc(52px*var(--hzs))}",
+        "#hz-break{right:calc(18px*var(--hzs) + env(safe-area-inset-right));bottom:calc(96px*var(--hzs) + env(safe-area-inset-bottom));width:calc(56px*var(--hzs));height:calc(56px*var(--hzs))}",
+        "#hz-place{right:calc(94px*var(--hzs) + env(safe-area-inset-right));bottom:calc(96px*var(--hzs) + env(safe-area-inset-bottom));width:calc(56px*var(--hzs));height:calc(56px*var(--hzs))}",
+        "#hz-drop{right:calc(162px*var(--hzs) + env(safe-area-inset-right));bottom:calc(18px*var(--hzs) + env(safe-area-inset-bottom));width:calc(46px*var(--hzs));height:calc(46px*var(--hzs))}",
+        "#hz-view{right:calc(162px*var(--hzs) + env(safe-area-inset-right));bottom:calc(78px*var(--hzs) + env(safe-area-inset-bottom));width:calc(46px*var(--hzs));height:calc(46px*var(--hzs))}",
+        // 背包:快捷栏上方居中(MCPE 在快捷栏右端,这里居中避免与右键簇相撞)。
+        "#hz-inv{left:50%;transform:translateX(-50%);bottom:calc(46px + env(safe-area-inset-bottom) + 7.5vh);width:calc(46px*var(--hzs));height:calc(46px*var(--hzs))}",
+        // 顶部:左上暂停+聊天;右上疾跑/全屏/设置。
+        "#hz-pause{left:calc(8px*var(--hzs) + env(safe-area-inset-left));top:calc(8px*var(--hzs) + env(safe-area-inset-top));width:calc(40px*var(--hzs));height:calc(40px*var(--hzs))}",
+        "#hz-chat{left:calc(64px*var(--hzs) + env(safe-area-inset-left));top:calc(8px*var(--hzs) + env(safe-area-inset-top));width:calc(40px*var(--hzs));height:calc(40px*var(--hzs))}",
+        "#hz-sprint{right:calc(8px*var(--hzs) + env(safe-area-inset-right));top:calc(64px*var(--hzs) + env(safe-area-inset-top));width:calc(44px*var(--hzs));height:calc(44px*var(--hzs))}",
+        "#hz-full{right:calc(8px*var(--hzs) + env(safe-area-inset-right));top:calc(8px*var(--hzs) + env(safe-area-inset-top));width:calc(40px*var(--hzs));height:calc(40px*var(--hzs))}",
+        "#hz-gear{right:calc(64px*var(--hzs) + env(safe-area-inset-right));top:calc(8px*var(--hzs) + env(safe-area-inset-top));width:calc(40px*var(--hzs));height:calc(40px*var(--hzs))}",
+        // 设置面板。
+        "#hz-panel{position:absolute;left:50%;top:calc(58px + env(safe-area-inset-top));transform:translateX(-50%);",
+        "  width:min(420px,86vw);background:rgba(12,12,14,.92);border:2px solid rgba(255,255,255,.6);",
+        "  box-shadow:0 0 0 2px rgba(0,0,0,.4);padding:10px 12px 12px;display:none;pointer-events:auto}",
+        "#hz-panel hz-row,#hz-panel .hz-row{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:8px 0}",
+        "#hz-panel .hz-lab{color:#eee;font:600 13px/1.4 system-ui,sans-serif;white-space:nowrap}",
+        "#hz-panel .hz-opts{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}",
+        "#hz-panel .hz-opt{pointer-events:auto;background:rgba(255,255,255,.08);border:2px solid rgba(255,255,255,.4);",
+        "  color:#fff;font:600 12px/1.3 system-ui,sans-serif;padding:6px 10px;min-width:44px;text-align:center}",
+        "#hz-panel .hz-opt.hz-on{background:rgba(255,255,255,.34)}",
+        // 左手模式:整体镜像。
+        "#hzui.hz-lefty #hz-stick{left:auto;right:calc(18px*var(--hzs) + env(safe-area-inset-right))}",
+        "#hzui.hz-lefty #hz-jump{right:auto;left:calc(18px*var(--hzs) + env(safe-area-inset-left))}",
+        "#hzui.hz-lefty #hz-sneak{right:auto;left:calc(94px*var(--hzs) + env(safe-area-inset-left))}",
+        "#hzui.hz-lefty #hz-break{right:auto;left:calc(18px*var(--hzs) + env(safe-area-inset-left))}",
+        "#hzui.hz-lefty #hz-place{right:auto;left:calc(94px*var(--hzs) + env(safe-area-inset-left))}",
+        "#hzui.hz-lefty #hz-drop{right:auto;left:calc(162px*var(--hzs) + env(safe-area-inset-left))}",
+        "#hzui.hz-lefty #hz-view{right:auto;left:calc(162px*var(--hzs) + env(safe-area-inset-left))}",
+        "#hzui.hz-lefty #hz-pause{left:auto;right:calc(8px*var(--hzs) + env(safe-area-inset-right));top:calc(8px*var(--hzs) + env(safe-area-inset-top))}",
+        "#hzui.hz-lefty #hz-chat{left:auto;right:calc(64px*var(--hzs) + env(safe-area-inset-right));top:calc(8px*var(--hzs) + env(safe-area-inset-top))}",
+        "#hzui.hz-lefty #hz-sprint{right:auto;left:calc(8px*var(--hzs) + env(safe-area-inset-left));top:calc(64px*var(--hzs) + env(safe-area-inset-top))}",
+        "#hzui.hz-lefty #hz-full{right:auto;left:calc(8px*var(--hzs) + env(safe-area-inset-left));top:calc(8px*var(--hzs) + env(safe-area-inset-top))}",
+        "#hzui.hz-lefty #hz-gear{right:auto;left:calc(64px*var(--hzs) + env(safe-area-inset-left));top:calc(8px*var(--hzs) + env(safe-area-inset-top))}",
         "@media (orientation:portrait){",
-        "  #hz-jump{bottom:calc(118px + env(safe-area-inset-bottom))}",
-        "  #hz-sneak{right:calc(14px + env(safe-area-inset-right));bottom:calc(186px + env(safe-area-inset-bottom))}",
-        "  #hz-place{right:calc(84px + env(safe-area-inset-right));bottom:calc(118px + env(safe-area-inset-bottom))}",
+        "  #hz-break{bottom:calc(170px*var(--hzs) + env(safe-area-inset-bottom))}",
+        "  #hz-place{right:calc(94px*var(--hzs) + env(safe-area-inset-right));bottom:calc(170px*var(--hzs) + env(safe-area-inset-bottom))}",
+        "  #hz-drop{bottom:calc(96px*var(--hzs) + env(safe-area-inset-bottom))}",
+        "  #hz-view{bottom:calc(160px*var(--hzs) + env(safe-area-inset-bottom))}",
         "}",
     ].join("");
     var ui = document.createElement("div");
@@ -305,23 +421,68 @@
         '<div id="hz-stick"><div id="hz-knob"></div></div>' +
         '<div id="hz-jump" class="hz-b"></div>' +
         '<div id="hz-sneak" class="hz-b"></div>' +
+        '<div id="hz-break" class="hz-b"></div>' +
         '<div id="hz-place" class="hz-b"></div>' +
+        '<div id="hz-drop" class="hz-b"></div>' +
+        '<div id="hz-view" class="hz-b"></div>' +
         '<div id="hz-inv" class="hz-b"></div>' +
         '<div id="hz-pause" class="hz-b"></div>' +
-        '<div id="hz-chat" class="hz-b"></div>';
+        '<div id="hz-chat" class="hz-b"></div>' +
+        '<div id="hz-sprint" class="hz-b"></div>' +
+        '<div id="hz-full" class="hz-b"></div>' +
+        '<div id="hz-gear" class="hz-b"></div>' +
+        '<div id="hz-panel">' +
+        '  <div class="hz-row"><span class="hz-lab">控件大小</span><span class="hz-opts" data-set="scale">' +
+        '    <span class="hz-opt" data-v="0.85">小</span><span class="hz-opt" data-v="1">标准</span>' +
+        '    <span class="hz-opt" data-v="1.2">大</span><span class="hz-opt" data-v="1.45">特大</span></span></div>' +
+        '  <div class="hz-row"><span class="hz-lab">控件不透明度</span><span class="hz-opts" data-set="opacity">' +
+        '    <span class="hz-opt" data-v="0.28">淡</span><span class="hz-opt" data-v="0.42">中</span>' +
+        '    <span class="hz-opt" data-v="0.58">浓</span></span></div>' +
+        '  <div class="hz-row"><span class="hz-lab">左手模式(镜像布局)</span><span class="hz-opts" data-set="lefty">' +
+        '    <span class="hz-opt" data-v="0">右手</span><span class="hz-opt" data-v="1">左手</span></span></div>' +
+        '</div>';
     var style = document.createElement("style");
     style.textContent = css;
     document.head.appendChild(style);
     (document.body || document.documentElement).appendChild(ui);
-    [["hz-jump", "jump"], ["hz-sneak", "sneak"], ["hz-place", "place"],
-     ["hz-inv", "inv"], ["hz-pause", "pause"], ["hz-chat", "chat"]].forEach(function (p) {
-        var el = document.getElementById(p[0]);
-        if (el) el.appendChild(pixIcon(ICONS[p[1]], 3));
-    });
+    [["hz-jump", "jump"], ["hz-sneak", "sneak"], ["hz-break", "break"], ["hz-place", "place"],
+     ["hz-drop", "drop"], ["hz-view", "view"], ["hz-inv", "inv"], ["hz-pause", "pause"],
+     ["hz-chat", "chat"], ["hz-sprint", "sprint"], ["hz-full", "full"], ["hz-gear", "gear"]]
+        .forEach(function (p) {
+            var el = document.getElementById(p[0]);
+            if (el) el.appendChild(pixIcon(ICONS[p[1]], 3));
+        });
     var showTimer = setInterval(function () {
-        if (canvasEl()) { ui.style.display = ""; clearInterval(showTimer); }
+        if (canvasEl()) { ui.style.display = ""; applyScale(); clearInterval(showTimer); }
     }, 500);
     setTimeout(function () { clearInterval(showTimer); }, 120000);
+
+    // ---------- 尺寸缩放(大屏适配核心) ----------
+    // --hzs = 屏幕短边基准 × 用户倍率:iPad 短边 ≥768 → 约 1.8 倍起步,
+    // 手机短边 ~390 → 1.0 倍。设置面板可再调,存 localStorage。
+    var userScale = Number(localStorage.getItem("hzUiScale")) || 1;
+    var opacity = Number(localStorage.getItem("hzOpacity")) || 0.42;
+    if (localStorage.getItem("hzLefty") === "1") ui.classList.add("hz-lefty");
+    ui.style.setProperty("--hzop", String(opacity));
+    function applyScale() {
+        var base = clamp(Math.min(innerWidth, innerHeight) / 420, 0.9, 2.4);
+        ui.style.setProperty("--hzs", String(Math.round(base * userScale * 100) / 100));
+        markOpts();
+    }
+    function markOpts() {
+        ui.querySelectorAll(".hz-opt").forEach(function (o) {
+            var set = o.parentElement.getAttribute("data-set");
+            var v = o.getAttribute("data-v");
+            var on = set === "scale" ? Number(v) === userScale
+                : set === "opacity" ? Number(v) === opacity
+                : (localStorage.getItem("hzLefty") === "1" ? Number(v) === 1 : Number(v) === 0);
+            o.classList[on ? "add" : "remove"]("hz-on");
+        });
+    }
+    window.addEventListener("resize", applyScale);
+    applyScale();
+    // 设置面板的选项点按在 onDown 的窗口捕获层统一处理(见上),这里不再
+    // 另挂监听:窗口层一旦 stopPropagation,元素层永远收不到。
 
     function rect(id) {
         var el = document.getElementById(id);
@@ -338,14 +499,28 @@
 
     // ---------- 手指路由 ----------
     // 固定按钮/摇杆/快捷栏:touch.js 独占(掐断传播,不进游戏)。
-    // 世界/菜单区域:不拦截,让真实触摸流入 winit,由桥接层翻译。
+    // 世界/菜单区域:v7 手势状态机(游戏内)或 v6 菜单透传(未锁定)。
     var fingers = {};
     var stickId = null;
+    var stickDyn = null;   // 动态摇杆原点(游戏内左半屏按下时生成)
     var sneakOn = false;
+    var sprintToggle = false, sprintStick = false, sprintOn = false;
+    var mining = false;    // 手势长按挖掘(左键)状态
 
-    function stickBase() { var r = rect("hz-stick"); return r ? { x: r.left + r.width / 2, y: r.top + r.height / 2, R: r.width / 2 } : null; }
+    function applySprint() {
+        var want = sprintToggle || sprintStick;
+        if (want && !sprintOn) { press("ControlLeft"); sprintOn = true; }
+        else if (!want && sprintOn) { release("ControlLeft"); sprintOn = false; }
+    }
+
+    // 摇杆原点:动态原点优先,否则固定基座中心。
+    function stickBase() {
+        if (stickDyn) return stickDyn;
+        var r = rect("hz-stick");
+        return r ? { x: r.left + r.width / 2, y: r.top + r.height / 2, R: r.width / 2 } : null;
+    }
     var knob = null;
-    var stickKeys = { KeyW: 0, KeyS: 0, KeyA: 0, KeyD: 0, ControlLeft: 0 };
+    var stickKeys = { KeyW: 0, KeyS: 0, KeyA: 0, KeyD: 0 };
     function stickMove(x, y) {
         var b = stickBase();
         if (!b) return;
@@ -357,18 +532,108 @@
         var TH = 0.34;
         var want = {
             KeyW: dy < -TH, KeyS: dy > TH, KeyA: dx < -TH, KeyD: dx > TH,
-            ControlLeft: len > 0.94,
         };
         for (var k in want) {
             if (want[k] && !stickKeys[k]) { press(k); stickKeys[k] = 1; }
             else if (!want[k] && stickKeys[k]) { release(k); stickKeys[k] = 0; }
         }
+        sprintStick = len > 0.94;   // 推到外沿 = 疾跑(MCPE 同款)
+        applySprint();
     }
     function stickEnd() {
         for (var k in stickKeys) {
             if (stickKeys[k]) { release(k); stickKeys[k] = 0; }
         }
+        sprintStick = false;
+        applySprint();
         if (knob) knob.style.transform = "";
+        if (stickDyn) {
+            stickDyn = null;
+            var el = document.getElementById("hz-stick");
+            if (el) { el.style.left = ""; el.style.top = ""; el.style.bottom = ""; el.classList.remove("hz-dyn"); }
+        }
+    }
+
+    // 长按挖掘:开始(左键按下)。
+    function startMine(x, y) {
+        if (mining) return;
+        mining = true;
+        if (bridge.ready()) bridge.button("pointerdown", 0, x, y, 880010);
+    }
+    function stopMine(x, y) {
+        if (!mining) return;
+        mining = false;
+        if (bridge.ready()) bridge.button("pointerup", 0, x, y, 880010);
+    }
+    // 轻点放置:右键按下→80ms 后抬起。
+    var placeTimers = [];
+    function tapPlace(x, y) {
+        if (!bridge.ready()) return;
+        bridge.button("pointerdown", 2, x, y, 880011);
+        placeTimers.push(setTimeout(function () {
+            bridge.button("pointerup", 2, x, y, 880011);
+        }, 80));
+    }
+
+    // 世界手势状态机的一个手指。
+    function worldDown(f, x, y) {
+        f.x0 = x; f.y0 = y; f.t0 = Date.now(); f.moved = false; f.mining = false;
+        // 游戏内:掐断真实触摸,一切经桥。左半屏 = 动态摇杆(MCPE)。
+        if (isLocked()) {
+            f.gesture = true;
+            if (x < innerWidth * (ui.classList.contains("hz-lefty") ? 0.55 : 0.45) && stickId === null) {
+                f.role = "stick";
+                stickId = f.id;
+                var s = Math.max(140, 150 * (Number(ui.style.getPropertyValue("--hzs")) || 1));
+                stickDyn = { x: x, y: y, R: s / 2 };
+                var el = document.getElementById("hz-stick");
+                if (el) {
+                    el.style.left = (x - s / 2) + "px";
+                    el.style.top = (y - s / 2) + "px";
+                    el.style.bottom = "auto";
+                    el.classList.add("hz-dyn");
+                }
+                stickMove(x, y);
+                return;
+            }
+            f.holdTimer = setTimeout(function () {
+                if (fingers[f.id] === f && !f.moved) {
+                    f.mining = true;
+                    startMine(f.lastX != null ? f.lastX : x, f.lastY != null ? f.lastY : y);
+                }
+            }, HOLD_MS);
+            return;
+        }
+        // 菜单:光标预定位 + 真实事件透传(v6 行为)。长按也能挖(进入游戏未
+        // 锁定的兜底),菜单里长按=原地按住,松开仍是一次点击,无害。
+        if (bridge.ready()) bridge.move(x, y, 0, 0, 0);
+        f.holdTimer = setTimeout(function () {
+            if (fingers[f.id] === f && !f.moved) {
+                f.mining = true;
+                startMine(f.lastX != null ? f.lastX : x, f.lastY != null ? f.lastY : y);
+            }
+        }, HOLD_MS);
+    }
+
+    function worldMove(f, x, y) {
+        f.lastX = x; f.lastY = y;
+        if (Math.abs(x - f.x0) > MOVE_PX || Math.abs(y - f.y0) > MOVE_PX) f.moved = true;
+        // 纯视角:buttons=0 + 真实增量(引擎只认 MouseMotion 的 movementX/Y)。
+        var dx = x - (f.moveX != null ? f.moveX : x), dy = y - (f.moveY != null ? f.moveY : y);
+        f.moveX = x; f.moveY = y;
+        if (f.gesture && bridge.ready()) bridge.move(x, y, 0, dx * sens, dy * sens);
+    }
+
+    function worldUp(f, x, y) {
+        if (f.holdTimer) { clearTimeout(f.holdTimer); f.holdTimer = null; }
+        var dt = Date.now() - f.t0;
+        if (f.mining) {
+            stopMine(x, y);
+        } else if (f.gesture) {
+            // 游戏内轻点 = 放置/交互;拖动 = 只转视角,松手无操作。
+            if (dt < TAP_MS && !f.moved) tapPlace(x, y);
+        }
+        // 菜单轻点:真实按下/抬起已透传,无需处理。
     }
 
     function fingerDown(f, x, y) {
@@ -380,31 +645,72 @@
                 if (el) el.classList.toggle("hz-on", sneakOn);
                 if (sneakOn) press("ShiftLeft"); else release("ShiftLeft");
                 break;
+            case "break":
+                fx("hz-break", true);
+                startMine(x, y);
+                break;
             case "place":
                 fx("hz-place", true);
-                if (bridge.ready()) {
-                    // 放置/使用 = 右键按下(十字准星处,坐标无关紧要)。
-                    bridge.button("pointerdown", 2, x, y);
-                }
+                if (bridge.ready()) bridge.button("pointerdown", 2, x, y, 880011);
                 break;
             case "inv": tap("KeyE"); break;
             case "chat": tap("KeyT"); break;
             case "pause": tap("Escape"); break;
+            case "drop": tap("KeyQ"); break;
+            case "view": tap("F5"); break;
+            case "sprint":
+                sprintToggle = !sprintToggle;
+                fx("hz-sprint", sprintToggle);
+                applySprint();
+                break;
+            case "full":
+                try {
+                    if (document.fullscreenElement) document.exitFullscreen();
+                    else (document.documentElement.requestFullscreen() ||
+                          document.documentElement.webkitRequestFullscreen());
+                } catch (e) {}
+                break;
+            case "gear": {
+                var p = document.getElementById("hz-panel");
+                if (p) p.style.display = p.style.display === "block" ? "none" : "block";
+                break;
+            }
         }
     }
 
     function onDown(e) {
         if (e.pointerType !== "touch") return;
         var x = e.clientX, y = e.clientY;
+        // 0) 设置面板:面板内的点按在这里直接处理(窗口捕获层不拦截就无法
+        //    再传给面板,选项点按必须同层吃掉);面板外的点按先关面板。
+        var panel = document.getElementById("hz-panel");
+        var panelOpen = panel && panel.style.display === "block";
+        if (panelOpen && inRect(rect("hz-panel"), x, y, 8)) {
+            e.preventDefault();
+            e.stopPropagation();
+            var t = e.target;
+            if (t && t.classList && t.classList.contains("hz-opt")) {
+                var set = t.parentElement.getAttribute("data-set");
+                var v = Number(t.getAttribute("data-v"));
+                if (set === "scale") { userScale = v; localStorage.setItem("hzUiScale", String(v)); applyScale(); }
+                else if (set === "opacity") { opacity = v; localStorage.setItem("hzOpacity", String(v)); ui.style.setProperty("--hzop", String(v)); }
+                else if (set === "lefty") { ui.classList[v === 1 ? "add" : "remove"]("hz-lefty"); localStorage.setItem("hzLefty", v === 1 ? "1" : "0"); }
+                markOpts();
+            }
+            return;
+        }
+        if (panelOpen) panel.style.display = "none";
         // 1) 固定按钮:独占处理,掐断传播(按钮在画布之上,事件本也到不了画布)。
-        var btn = [["hz-jump", "jump"], ["hz-sneak", "sneak"], ["hz-place", "place"],
-                   ["hz-inv", "inv"], ["hz-chat", "chat"], ["hz-pause", "pause"]];
+        var btn = [["hz-jump", "jump"], ["hz-sneak", "sneak"], ["hz-break", "break"],
+                   ["hz-place", "place"], ["hz-drop", "drop"], ["hz-view", "view"],
+                   ["hz-inv", "inv"], ["hz-chat", "chat"], ["hz-pause", "pause"],
+                   ["hz-sprint", "sprint"], ["hz-gear", "gear"], ["hz-full", "full"]];
         for (var i = 0; i < btn.length; i++) {
             if (inRect(rect(btn[i][0]), x, y, 12)) {
                 e.preventDefault();
                 e.stopPropagation();
                 focusGame();
-                var f = { role: btn[i][1] };
+                var f = { role: btn[i][1], id: e.pointerId };
                 fingers[e.pointerId] = f;
                 fingerDown(f, x, y);
                 return;
@@ -416,27 +722,30 @@
             e.stopPropagation();
             focusGame();
             stickId = e.pointerId;
-            fingers[e.pointerId] = { role: "stick" };
+            fingers[e.pointerId] = { role: "stick", id: e.pointerId };
             stickMove(x, y);
             return;
         }
-        // 3) 快捷栏(游戏自绘在底部中央):仅游戏内(锁定后)拦截,点按换槽位。
+        // 3) 快捷栏(游戏自绘在底部中央):仅游戏内(指针锁定后)拦截,点按换槽位。
         //    菜单里底部中央是游戏的按钮(如资料屏的 Done),必须放行给游戏。
-        var locked = !!(window.__hzShim && window.__hzShim.virt);
+        var locked = isLocked();
         var w = innerWidth, h = innerHeight;
-        if (locked && y > h - Math.max(28, h * 0.075) && x > w * 0.28 && x < w * 0.72) {
+        if (locked && y > h - Math.max(30, h * 0.075) && x > w * 0.26 && x < w * 0.74) {
             e.preventDefault();
             e.stopPropagation();
-            fingers[e.pointerId] = { role: "hotbar", x: x, y: y };
+            fingers[e.pointerId] = { role: "hotbar", x: x, y: y, id: e.pointerId };
             return;
         }
-        // 4) 世界 / 菜单:不拦截,真实触摸流入游戏(桥接层翻译)。
-        //    菜单(未锁定)先经桥把光标定位到指尖:游戏按钮判定读内部光标,
-        //    光标不到位,按下再抬起点哪都不中。
+        // 4) 世界 / 菜单:v7 手势状态机。游戏内(已锁定)掐断真实触摸——
+        //    它会被桥翻译成"按住左键的鼠标拖动",这正是 v6"一直左键"的
+        //    根源——一切经桥;菜单(未锁定)保持 v6 透传(菜单点按需要它)。
         e.preventDefault();
+        var gesture = isLocked();
+        if (gesture) e.stopPropagation();
         focusGame();
-        if (!locked) bridge.move(x, y);
-        fingers[e.pointerId] = { role: "world", t: Date.now() };
+        var wf = { role: "world", id: e.pointerId, gesture: gesture };
+        fingers[e.pointerId] = wf;
+        worldDown(wf, x, y);
     }
 
     function onMove(e) {
@@ -450,13 +759,15 @@
                 stickMove(e.clientX, e.clientY);
                 break;
             }
-            case "jump": case "sneak": case "place": case "inv": case "chat": case "pause": case "hotbar":
+            case "jump": case "sneak": case "break": case "place": case "inv": case "chat":
+            case "pause": case "drop": case "view": case "sprint": case "full": case "gear": case "hotbar":
                 e.preventDefault();
                 e.stopPropagation();
                 break;
             case "world":
-                // 菜单拖动/列表滚动与锁定后的转视角都交给游戏(真实事件流入)。
                 e.preventDefault();
+                if (f.gesture) e.stopPropagation();
+                worldMove(f, e.clientX, e.clientY);
                 break;
         }
     }
@@ -473,24 +784,34 @@
                 e.stopPropagation();
                 break;
             case "jump": release("Space"); fx("hz-jump", false); e.preventDefault(); e.stopPropagation(); break;
+            case "break":
+                stopMine(e.clientX, e.clientY);
+                fx("hz-break", false);
+                e.preventDefault();
+                e.stopPropagation();
+                break;
             case "place":
-                if (bridge.ready()) bridge.button("pointerup", 2, e.clientX, e.clientY);
+                if (bridge.ready()) bridge.button("pointerup", 2, e.clientX, e.clientY, 880011);
                 fx("hz-place", false);
                 e.preventDefault();
                 e.stopPropagation();
                 break;
             case "hotbar": {
                 var w = innerWidth;
-                var slot = clamp(Math.floor(((f.x - w * 0.28) / (w * 0.44)) * 9) + 1, 1, 9);
+                var slot = clamp(Math.floor(((f.x - w * 0.26) / (w * 0.48)) * 9) + 1, 1, 9);
                 tap("Digit" + slot);
                 e.preventDefault();
                 e.stopPropagation();
                 break;
             }
             case "world":
-                // 按下/抬起已经自然流入游戏,这里只收尾。
                 e.preventDefault();
+                if (f.gesture) e.stopPropagation();
+                worldUp(f, e.clientX, e.clientY);
                 break;
+            default:
+                e.preventDefault();
+                e.stopPropagation();
         }
     }
 
@@ -502,11 +823,17 @@
 
     // 切后台/失焦:松开全部按键,避免卡键。
     function releaseAll() {
+        stopMine(0, 0);
         for (var c in held) key(c, false);
         fingers = {}; stickId = null; stickEnd();
         sneakOn = false;
-        var el = document.getElementById("hz-sneak");
-        if (el) el.classList.remove("hz-on");
+        sprintToggle = false; sprintStick = false; applySprint();
+        fx("hz-sneak", false);
+        fx("hz-sprint", false);
+        placeTimers.forEach(function (t) { clearTimeout(t); });
+        placeTimers = [];
+        var panel = document.getElementById("hz-panel");
+        if (panel) panel.style.display = "none";
     }
     RAW_ADD.call(window, "blur", releaseAll);
     RAW_ADD.call(document, "visibilitychange", function () { if (document.hidden) releaseAll(); });

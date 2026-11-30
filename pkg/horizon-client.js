@@ -1295,7 +1295,11 @@ function __wbg_get_imports(memory) {
             arg0.setPipeline(arg1);
         },
         __wbg_setPointerCapture_a53e23b7bccef290: function() { return handleError(function (arg0, arg1) {
-            arg0.setPointerCapture(arg1);
+            // v9:触屏桥的合成鼠标事件带的是假 pointerId,捕获必然抛
+            // NotFoundError;winit 侧一旦把它当 Err unwrap 就是 wasm 陷阱
+            // (页面报 Unreachable executed)。捕获失败只影响指针出画布后的
+            // 跟踪,游戏输入不受影响 —— 这里直接吞掉,对真实指针零影响。
+            try { arg0.setPointerCapture(arg1); } catch (e) {}
         }, arguments); },
         __wbg_setProperty_097bc3d55ce44513: function() { return handleError(function (arg0, arg1, arg2, arg3, arg4) {
             arg0.setProperty(getStringFromWasm0(arg1, arg2), getStringFromWasm0(arg3, arg4));

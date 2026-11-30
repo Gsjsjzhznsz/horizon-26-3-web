@@ -14,6 +14,11 @@ let deviceReloads = Number(sessionStorage.getItem("horizon-device-lost") || 0);
     const origError = console.error.bind(console);
     console.error = (...args) => {
         const text = args.map(String).join(" ");
+        // wasm 内的 Rust panic 在陷阱前会把 "panicked at ..." 打到 console.error:
+        // 截留下来,崩溃面板(/"复制错误")就有真正的出错位置可看。
+        if (text.includes("panicked at")) {
+            window.__hzLastPanic = text.slice(0, 500);
+        }
         if (text.includes("the graphics device was lost") && deviceReloads < 2) {
             deviceReloads += 1;
             sessionStorage.setItem("horizon-device-lost", String(deviceReloads));
