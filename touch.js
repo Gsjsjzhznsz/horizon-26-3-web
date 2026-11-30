@@ -1,4 +1,4 @@
-// MCPE(基岩版)像素复古触屏操控层 v7。
+// MCPE(基岩版)像素复古触屏操控层 v8(虚拟指针锁)。
 //
 // ============ 事件桥接(对过 winit 0.30.13 与 horizon 源码) ============
 // 游戏只消费鼠标/键盘语义的输入;手机触摸(pointerType=="touch")在 winit 里
@@ -6,21 +6,41 @@
 // 桥 = 包装 EventTarget.addEventListener:winit 注册的每个 pointer 监听器,
 // 收到 pointerType=="touch" 的事件时,传给它一个 duck-typed 的"鼠标事件"
 // (offsetX/offsetY/movement/buttons/getCoalescedEvents 全部自带)→ 游戏原生消费。
-//   ⚠ v7 关键修复:虚拟鼠标事件的 buttons 位不再无条件给 1。v6 里拖动视角
-//   = 左键按住 = 挖个不停("只要手在屏幕上就一直左键")。v7 视角拖动一律
-//   buttons:0,左/右键只由手势状态机与实体按键经 bridge 显式按下/抬起。
+//   视角拖动一律 buttons:0,左/右键只由手势状态机与实体按键经 bridge 显式按下/抬起。
 //
-// ============ MCPE 手势状态机(v7 新增,仅游戏内=指针锁定时) ============
+// ============ v8 核心:虚拟指针锁 ============
+// 对过 horizon-os/src/web.rs 与 horizon-client/src/game/window_handler.rs 后确认,
+// wasm 上游戏的两个命门都挂在"浏览器真锁"上:
+//   1) 转视角:DeviceEvent::MouseMotion 只在 horizon_pointer_locked() 为真时被
+//      消费,而它= document.pointerLockElement === canvas;触摸设备上真锁
+//      永远锁不上 → 桥接的增量全被丢弃 → 手势转不了视角;
+//   2) 吞事件:游戏要锁时(horizon_pointer_lock(true)),window 捕获层的钩子把
+//      所有真实 pointerdown/up stopImmediatePropagation 掉(以为要拿去换锁)
+//      → 菜单/物品栏/快捷栏点一个都点不进去。
+// 加上 iOS Safari 根本没有 requestPointerLock / exitPointerLock:winit 的
+// set_cursor_grab(None) → document.exitPointerLock() 直接 TypeError → wasm
+// panic → "游戏遇到内部错误,正在自动重启(1/2、2/2)"(即"一按键就有 2 个报错")。
+// v8 因此在页面里装一套"虚拟锁":
+//   - 游戏(胶水)调 canvas.requestPointerLock() = 它要进游戏内 → 记 hzLock=true,
+//     派发合成 pointerlockchange → 引擎的 horizon_pointer_locked() 读到真;
+//   - 游戏调 document.exitPointerLock() = 它开了菜单 → hzLock=false → 派发
+//     pointerlockchange → 菜单透传恢复,物品栏可点;
+//   - pointerLockElement 改为 getter:hzLock 时回画布,否则原值;
+//   - 触摸设备永不发起真锁:没有拒绝 Promise,没有未处理的报错;
+//   - iOS 没有 exitPointerLock 时补一个定义,winit 不再炸。
+// 桌面(触摸层未启用)全部原样放行,真锁行为一点不变。
+//
+// ============ MCPE 手势状态机(游戏内=虚拟/真锁任一成立) ============
 //   拖动      = 纯转视角(不按键)
 //   轻点      = 放置/交互(右键按下→抬起)
 //   长按≥280ms= 开始挖掘(左键按下),松手停止;挖掘中仍可拖动视角
 //   左半屏按下= 摇杆(动态原点,MCPE 式);右半屏 = 手势区
-// 菜单(未锁定)保持 v6 行为:先经桥把内部光标定位到指尖,再让真实触摸流入。
+//   快捷栏    = 点按/滑动换槽位(按下即切,滑过即切,MCPE 同款)
+// 菜单(未锁定)为纯透传:真实触摸经桥转成鼠标事件点菜单,不再有长按挖掘。
 //
-// ============ 大屏适配与扩展按键(v7) ============
-// 全部控件尺寸乘 --hzs(按屏幕对角自动放大,iPad 上约 1.8 倍,可在设置面板调);
-// 新增:挖掘键、疾跑开关、丢弃(Q)、视角(F5)、全屏、设置面板(大小/透明度/左手)。
-// 指针锁定判定:document.pointerLockElement(v6 的 __hzShim 是死引用,已删)。
+// ============ 大屏适配与扩展按键 ============
+// 全部控件尺寸乘 --hzs(按屏幕短边自动放大,iPad 上约 1.8 倍);设置面板:
+// 大小/透明度/左手/灵敏度(0.5~2,存 localStorage)。
 (function () {
     "use strict";
     if (window.__hzTouch) return;
@@ -47,7 +67,64 @@
         var c = canvasEl();
         return (c && c.getBoundingClientRect()) || { left: 0, top: 0 };
     }
-    function isLocked() { return !!(canvasEl() && document.pointerLockElement); }
+
+    // ================= v8 虚拟指针锁 =================
+    // hzLock=true 的含义:游戏以为浏览器真锁成立("游戏内")。引擎侧
+    // horizon_pointer_locked() 由它监听的 pointerlockchange + pointerLockElement
+    // 共同决定,两处都被这里的 shim 覆盖。
+    var hzLock = false;
+    var realPLE = null;
+    try {
+        realPLE = Object.getOwnPropertyDescriptor(Document.prototype, "pointerLockElement") ||
+            Object.getOwnPropertyDescriptor(Document, "pointerLockElement");
+    } catch (e) { realPLE = null; }
+    function fireLockChange() {
+        try { document.dispatchEvent(new Event("pointerlockchange")); } catch (e) {}
+    }
+    (function installLockShim() {
+        if (Document.prototype.__hzLockShim) return;
+        Document.prototype.__hzLockShim = true;
+        try {
+            Object.defineProperty(Document.prototype, "pointerLockElement", {
+                configurable: true,
+                get: function () {
+                    if (hzLock) { var c = canvasEl(); if (c) return c; }
+                    try { return realPLE && realPLE.get ? realPLE.get.call(this) : null; }
+                    catch (e) { return null; }
+                },
+            });
+        } catch (e) {}
+        // 出口:游戏开菜单时必经这里(winit set_cursor_grab(None) → exitPointerLock)。
+        // iOS 本来没有这个函数——补上,winit 才不会 TypeError 炸穿 wasm。
+        var nativeExit = Document.prototype.exitPointerLock;
+        Document.prototype.exitPointerLock = function () {
+            var was = hzLock;
+            hzLock = false;
+            try { if (nativeExit) nativeExit.call(this); } catch (e) {}
+            if (was) fireLockChange();
+        };
+        var RESOLVED = (typeof Promise !== "undefined") ? Promise.resolve() : null;
+        var nativeReq = HTMLCanvasElement.prototype.requestPointerLock;
+        if (nativeReq) {
+            HTMLCanvasElement.prototype.requestPointerLock = function () {
+                if (!api.enabled) return nativeReq.apply(this, arguments); // 桌面原样
+                if (!hzLock) { hzLock = true; fireLockChange(); }
+                return RESOLVED; // 永不真锁:没有拒绝,没有报错
+            };
+        } else {
+            // iOS Safari:连 requestPointerLock 都没有。装假的:游戏要锁 = 进游戏内。
+            HTMLCanvasElement.prototype.requestPointerLock = function () {
+                if (api.enabled) { if (!hzLock) { hzLock = true; fireLockChange(); } }
+                return RESOLVED;
+            };
+        }
+    })();
+    // "游戏内"判定:虚拟锁(触摸设备常态)或真锁(桌面带触摸屏)任一成立。
+    function isGameplay() {
+        if (hzLock) return true;
+        var c = canvasEl();
+        return !!(c && document.pointerLockElement === c);
+    }
 
     // wasm 闭包在桥内崩溃的兜底:先吞掉(页面不死),短时间多次则交
     // index.html 的运行期崩溃处理(自动重启/错误面板)。
@@ -180,6 +257,7 @@
     var TAP_MS = 260;      // 轻点判定上限
     var HOLD_MS = 280;     // 长按开始挖掘
     var MOVE_PX = 14;      // 判定"没怎么动"的半径
+    try { sens = Number(localStorage.getItem("hzSens")) || sens; } catch (e) {}
     function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
 
     var held = {};
@@ -394,6 +472,7 @@
         "#hz-panel .hz-opt{pointer-events:auto;background:rgba(255,255,255,.08);border:2px solid rgba(255,255,255,.4);",
         "  color:#fff;font:600 12px/1.3 system-ui,sans-serif;padding:6px 10px;min-width:44px;text-align:center}",
         "#hz-panel .hz-opt.hz-on{background:rgba(255,255,255,.34)}",
+        "#hz-sens-ind{position:absolute;left:50%;top:calc(46px + env(safe-area-inset-top));transform:translateX(-50%);color:#fff;font:600 12px/1 system-ui,sans-serif;background:rgba(12,12,14,.7);border:2px solid rgba(255,255,255,.5);padding:4px 8px;display:none;pointer-events:none;z-index:2}",
         // 左手模式:整体镜像。
         "#hzui.hz-lefty #hz-stick{left:auto;right:calc(18px*var(--hzs) + env(safe-area-inset-right))}",
         "#hzui.hz-lefty #hz-jump{right:auto;left:calc(18px*var(--hzs) + env(safe-area-inset-left))}",
@@ -440,6 +519,9 @@
         '    <span class="hz-opt" data-v="0.58">浓</span></span></div>' +
         '  <div class="hz-row"><span class="hz-lab">左手模式(镜像布局)</span><span class="hz-opts" data-set="lefty">' +
         '    <span class="hz-opt" data-v="0">右手</span><span class="hz-opt" data-v="1">左手</span></span></div>' +
+        '  <div class="hz-row"><span class="hz-lab">视角灵敏度</span><span class="hz-opts" data-set="sens">' +
+        '    <span class="hz-opt" data-v="0.5">0.5×</span><span class="hz-opt" data-v="1">1×</span>' +
+        '    <span class="hz-opt" data-v="1.5">1.5×</span><span class="hz-opt" data-v="2">2×</span></span></div>' +
         '</div>';
     var style = document.createElement("style");
     style.textContent = css;
@@ -463,6 +545,15 @@
     var userScale = Number(localStorage.getItem("hzUiScale")) || 1;
     var opacity = Number(localStorage.getItem("hzOpacity")) || 0.42;
     if (localStorage.getItem("hzLefty") === "1") ui.classList.add("hz-lefty");
+    var sensIndTimer = null;
+    function showSensInd() {
+        var ind = document.getElementById("hz-sens-ind");
+        if (!ind) return;
+        ind.textContent = "灵敏度 " + sens + "×";
+        ind.style.display = "block";
+        clearTimeout(sensIndTimer);
+        sensIndTimer = setTimeout(function () { ind.style.display = "none"; }, 1400);
+    }
     ui.style.setProperty("--hzop", String(opacity));
     function applyScale() {
         var base = clamp(Math.min(innerWidth, innerHeight) / 420, 0.9, 2.4);
@@ -475,6 +566,7 @@
             var v = o.getAttribute("data-v");
             var on = set === "scale" ? Number(v) === userScale
                 : set === "opacity" ? Number(v) === opacity
+                : set === "sens" ? Number(v) === sens
                 : (localStorage.getItem("hzLefty") === "1" ? Number(v) === 1 : Number(v) === 0);
             o.classList[on ? "add" : "remove"]("hz-on");
         });
@@ -496,10 +588,16 @@
         return r && x >= r.left - (pad || 0) && x <= r.right + (pad || 0) &&
             y >= r.top - (pad || 0) && y <= r.bottom + (pad || 0);
     }
+    // 快捷栏槽位:游戏把 9 格画在屏宽 26%~74% 的底部中央。
+    function hotbarSlot(x) {
+        var w = innerWidth;
+        if (x <= w * 0.26 || x >= w * 0.74) return 0;
+        return clamp(Math.floor(((x - w * 0.26) / (w * 0.48)) * 9) + 1, 1, 9);
+    }
 
     // ---------- 手指路由 ----------
     // 固定按钮/摇杆/快捷栏:touch.js 独占(掐断传播,不进游戏)。
-    // 世界/菜单区域:v7 手势状态机(游戏内)或 v6 菜单透传(未锁定)。
+    // 世界/菜单区域:手势状态机(游戏内=虚拟/真锁)或菜单透传(其余)。
     var fingers = {};
     var stickId = null;
     var stickDyn = null;   // 动态摇杆原点(游戏内左半屏按下时生成)
@@ -579,7 +677,7 @@
     function worldDown(f, x, y) {
         f.x0 = x; f.y0 = y; f.t0 = Date.now(); f.moved = false; f.mining = false;
         // 游戏内:掐断真实触摸,一切经桥。左半屏 = 动态摇杆(MCPE)。
-        if (isLocked()) {
+        if (isGameplay()) {
             f.gesture = true;
             if (x < innerWidth * (ui.classList.contains("hz-lefty") ? 0.55 : 0.45) && stickId === null) {
                 f.role = "stick";
@@ -604,15 +702,9 @@
             }, HOLD_MS);
             return;
         }
-        // 菜单:光标预定位 + 真实事件透传(v6 行为)。长按也能挖(进入游戏未
-        // 锁定的兜底),菜单里长按=原地按住,松开仍是一次点击,无害。
+        // 菜单:光标预定位 + 真实事件透传。v8 不在菜单里长按挖掘了:游戏内
+        // 判定已经可靠(虚拟锁),菜单里的长按只会造成误点。
         if (bridge.ready()) bridge.move(x, y, 0, 0, 0);
-        f.holdTimer = setTimeout(function () {
-            if (fingers[f.id] === f && !f.moved) {
-                f.mining = true;
-                startMine(f.lastX != null ? f.lastX : x, f.lastY != null ? f.lastY : y);
-            }
-        }, HOLD_MS);
     }
 
     function worldMove(f, x, y) {
@@ -695,6 +787,7 @@
                 if (set === "scale") { userScale = v; localStorage.setItem("hzUiScale", String(v)); applyScale(); }
                 else if (set === "opacity") { opacity = v; localStorage.setItem("hzOpacity", String(v)); ui.style.setProperty("--hzop", String(v)); }
                 else if (set === "lefty") { ui.classList[v === 1 ? "add" : "remove"]("hz-lefty"); localStorage.setItem("hzLefty", v === 1 ? "1" : "0"); }
+                else if (set === "sens") { sens = v; try { localStorage.setItem("hzSens", String(v)); } catch (e) {} showSensInd(); }
                 markOpts();
             }
             return;
@@ -728,19 +821,21 @@
         }
         // 3) 快捷栏(游戏自绘在底部中央):仅游戏内(指针锁定后)拦截,点按换槽位。
         //    菜单里底部中央是游戏的按钮(如资料屏的 Done),必须放行给游戏。
-        var locked = isLocked();
+        var locked = isGameplay();
         var w = innerWidth, h = innerHeight;
         if (locked && y > h - Math.max(30, h * 0.075) && x > w * 0.26 && x < w * 0.74) {
             e.preventDefault();
             e.stopPropagation();
-            fingers[e.pointerId] = { role: "hotbar", x: x, y: y, id: e.pointerId };
+            var hf = { role: "hotbar", x: x, id: e.pointerId, slot: hotbarSlot(x) };
+            fingers[e.pointerId] = hf;
+            if (hf.slot) tap("Digit" + hf.slot);   // 按下即切槽(MCPE 同款)
             return;
         }
-        // 4) 世界 / 菜单:v7 手势状态机。游戏内(已锁定)掐断真实触摸——
-        //    它会被桥翻译成"按住左键的鼠标拖动",这正是 v6"一直左键"的
-        //    根源——一切经桥;菜单(未锁定)保持 v6 透传(菜单点按需要它)。
+        // 4) 世界 / 菜单:手势状态机。游戏内掐断真实触摸——它会被桥翻译成
+        //    "按住左键的鼠标拖动",这正是 v6"一直左键"的根源——一切经桥;
+        //    菜单保持透传(菜单点按需要它)。
         e.preventDefault();
-        var gesture = isLocked();
+        var gesture = isGameplay();
         if (gesture) e.stopPropagation();
         focusGame();
         var wf = { role: "world", id: e.pointerId, gesture: gesture };
@@ -760,10 +855,19 @@
                 break;
             }
             case "jump": case "sneak": case "break": case "place": case "inv": case "chat":
-            case "pause": case "drop": case "view": case "sprint": case "full": case "gear": case "hotbar":
+            case "pause": case "drop": case "view": case "sprint": case "full": case "gear":
                 e.preventDefault();
                 e.stopPropagation();
                 break;
+            case "hotbar": {
+                // 滑动换槽:滑过格子边界即切,跟手(MCPE 同款)。
+                e.preventDefault();
+                e.stopPropagation();
+                f.x = e.clientX;
+                var slot = hotbarSlot(f.x);
+                if (slot && slot !== f.slot) { f.slot = slot; tap("Digit" + slot); }
+                break;
+            }
             case "world":
                 e.preventDefault();
                 if (f.gesture) e.stopPropagation();
@@ -797,9 +901,7 @@
                 e.stopPropagation();
                 break;
             case "hotbar": {
-                var w = innerWidth;
-                var slot = clamp(Math.floor(((f.x - w * 0.26) / (w * 0.48)) * 9) + 1, 1, 9);
-                tap("Digit" + slot);
+                // 松手不再重复切:按下/滑动时已切到位。
                 e.preventDefault();
                 e.stopPropagation();
                 break;

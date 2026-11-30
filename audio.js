@@ -12,22 +12,36 @@
 //     若用户已交互过(userActivation.hasBeenActive)就立刻尝试 resume,再加
 //     一个低频重试循环兜底(Chrome/Android 的粘性激活下有效;iOS 上无效是
 //     预期内 —— resume 必须发生在手势处理器里,靠悬浮"开启声音"按钮补救);
+//   - iOS 17+ 多了 interrupted(被打断)状态:v3 起凡是"不是 running"都
+//     尝试 resume,不再只认 suspended;
+//   - v3:cpal(Stream::play)会直接丢弃 resume() 返回的 Promise:自动播放
+//     策略拒绝时控制台多一条"Uncaught (in promise) NotAllowedError"。包装
+//     类接管 resume/suspend/close,统一接住拒绝;close 时从上下文表摘除。
 //   - 老浏览器的 webkitAudioContext 也包一层:胶水代码找不到 AudioContext
 //     时会退回 webkit 前缀类,包装后同样被捕获和解锁。
 //   - 悬浮喇叭按钮:进入世界 8 秒后若所有上下文仍 suspended(或一个都还没建),
 //     显示"开启声音";点按本身就是手势,当场 resume+起播静音缓冲。
 const contexts = [];
 const primed = new Set();   // 已做过"静音缓冲起播"仪式的上下文
+// 接住 Promise 的拒绝(cpal 丢引用,不接会变成控制台报错)。
+const hush = (p) => { try { if (p && p.catch) p.catch(() => {}); } catch (e) {} return p; };
 const wrap = (BrowserAudioContext) => class extends BrowserAudioContext {
     constructor(...args) {
         super(...args);
         contexts.push(this);
         // 用户已经交互过时新建的上下文:当场尝试解锁(手势后不久创建的场景)。
         try {
-            if (this.state === "suspended" && navigator.userActivation?.hasBeenActive) {
-                this.resume().catch(() => {});
+            if (this.state !== "running" && navigator.userActivation?.hasBeenActive) {
+                hush(this.resume());
             }
         } catch (e) {}
+    }
+    resume(...args) { return hush(super.resume(...args)); }
+    suspend(...args) { return hush(super.suspend(...args)); }
+    close(...args) {
+        const i = contexts.indexOf(this);
+        if (i >= 0) contexts.splice(i, 1);
+        return hush(super.close(...args));
     }
 };
 if (globalThis.AudioContext) {
@@ -59,7 +73,7 @@ const unlock = () => {
     if (!contexts.length) return;
     for (const ctx of contexts) {
         try {
-            if (ctx.state === "suspended") {
+            if (ctx.state !== "running") {
                 ctx.resume().catch(() => {});
                 prime(ctx);   // 仪式与 resume 同一手势内
             } else if (!primed.has(ctx)) {
