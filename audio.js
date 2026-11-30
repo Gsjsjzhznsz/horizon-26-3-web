@@ -21,6 +21,13 @@
 //     时会退回 webkit 前缀类,包装后同样被捕获和解锁。
 //   - 悬浮喇叭按钮:进入世界 8 秒后若所有上下文仍 suspended(或一个都还没建),
 //     显示"开启声音";点按本身就是手势,当场 resume+起播静音缓冲。
+//   - v4(真机无声加强):
+//     · 悬浮按钮点按后若一个上下文都还没建(cpal 流没开起来),当场在手势里
+//       new AudioContext() 兜底一个并做解锁仪式,把 iOS 的音频会话热起来;
+//     · iPhone/iPad 上文案直接提示静音键:iOS 的硬件静音键开着时 WebAudio
+//       照样"running"但完全无声,这是网页游戏"没声音"最常见的原因;
+//     · 点按后 2 秒仍无任何 running 上下文 → 弹一条"检查静音键/媒体音量"
+//       的提示条(音频链路能自检的部分已全部自检完)。
 const contexts = [];
 const primed = new Set();   // 已做过"静音缓冲起播"仪式的上下文
 // 接住 Promise 的拒绝(cpal 丢引用,不接会变成控制台报错)。
@@ -110,6 +117,27 @@ globalThis.__hzAudio = {
 // 仍 suspended)且用户交互过且已进入 8 秒。点按 = 手势,当场解锁+起播。
 let chip = null;
 let chipDismissed = false;
+const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent || "") ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+// 提示条(点按后仍无声时的最后一步:静音键/音量检查)。
+function hint(text) {
+    let el = document.getElementById("hz-sndhint");
+    if (!el) {
+        el = document.createElement("div");
+        el.id = "hz-sndhint";
+        el.style.cssText =
+            "position:fixed;left:50%;top:calc(52px + env(safe-area-inset-top));transform:translateX(-50%);" +
+            "max-width:86vw;z-index:2147483100;pointer-events:none;padding:8px 12px;display:none;" +
+            "background:rgba(12,12,14,.88);border:2px solid rgba(255,255,255,.55);color:#fff;" +
+            "font:600 13px/1.5 system-ui,sans-serif;text-align:center;white-space:pre-line;" +
+            "-webkit-tap-highlight-color:rgba(0,0,0,0)";
+        (document.body || document.documentElement).appendChild(el);
+    }
+    el.textContent = text;
+    el.style.display = "block";
+    clearTimeout(hint.timer);
+    hint.timer = setTimeout(() => { el.style.display = "none"; }, 7000);
+}
 function audioStuck() {
     if (chipDismissed || document.hidden || !navigator.userActivation?.hasBeenActive) return false;
     if (!document.querySelector("canvas")) return false;
@@ -121,7 +149,7 @@ function ensureChip() {
     chip = document.createElement("button");
     chip.id = "hz-snd";
     chip.type = "button";
-    chip.textContent = "开启声音";
+    chip.textContent = isIOS ? "开启声音(iPhone/iPad)" : "开启声音";
     chip.style.cssText =
         "position:fixed;left:50%;top:calc(10px + env(safe-area-inset-top));transform:translateX(-50%);" +
         "z-index:2147483100;pointer-events:auto;padding:10px 18px;background:rgba(16,16,16,.55);" +
@@ -133,9 +161,26 @@ function ensureChip() {
         e.stopPropagation();
         unlock();
         for (const ctx of contexts) prime(ctx);
+        if (!contexts.length) {
+            // 游戏还没建任何音频上下文(cpal 流没开起来):手势里当场建一个
+            // 兜底上下文并做仪式,把 iOS 的音频会话热起来。
+            try {
+                const fb = new AudioContext();
+                prime(fb);
+            } catch (err) {}
+        }
         chipDismissed = true;
         chip.remove();
         chip = null;
+        // 2 秒后仍无 running 上下文:多半是 iPhone 静音键/媒体音量。
+        setTimeout(() => {
+            if (!contexts.some((c) => c.state === "running")) {
+                hint(isIOS
+                    ? "仍无声?请检查 iPhone/iPad 的静音键(侧边小开关)与媒体音量。\n再次点按屏幕任意处可重试解锁。"
+                    : "仍无声?请检查浏览器标签页是否被静音(右键标签页)与系统音量。\n再次点按屏幕任意处可重试解锁。");
+                chipDismissed = false;   // 让悬浮按钮还能再出现,用户可重试
+            }
+        }, 2000);
     });
     (document.body || document.documentElement).appendChild(chip);
 }

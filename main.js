@@ -1,7 +1,13 @@
 // 加载游戏,把准备好的资源与玩家的存档装进它的虚拟文件系统,然后启动,
 // 并把玩家文件保存在浏览器的存储(OPFS)里。Service Worker(sw.js)为大文件做缓存。
-import "./audio.js"; // 在游戏胶水之前,后者会保留找到的 AudioContext
-import "./touch.js"; // 触屏操控(触屏设备自动启用,桌面端无感)
+// audio/touch 按内容哈希(build.json)带 ?v= 加载:浏览器或 Service Worker
+// 缓存的旧版 JS 不会和新版页面配错对(触屏修复靠它真正到达玩家手里)。
+{
+    const files = await fetch("build.json", { cache: "no-store" }).then((r) => r.json()).catch(() => ({}));
+    const at = (path) => (files[path] ? `./${path}?v=${files[path]}` : `./${path}`);
+    await import(at("audio.js")); // 在游戏胶水之前,后者会保留找到的 AudioContext
+    await import(at("touch.js")); // 触屏操控(触屏设备自动启用,桌面端无感)
+}
 
 const ROOT = ".local/horizon-client/26.3";
 const status = document.getElementById("status");

@@ -101,6 +101,36 @@ Horizon（Rust 重写的 Minecraft Java 26.3）的浏览器版，像 Eaglercraft
 7. **触屏桥接**（v6 起）：winit 只消费鼠标/键盘语义，触摸直打无效；
    桥接层把触摸翻译为鼠标语义（含 coalesced 兼容），菜单点按先定位光标。
 
+### v11 · 手势真机修复（读引擎自己的虚拟锁）+ iOS 适配
+
+v9/v10 的手势在真机上"依旧失败"的根源终于找到：线上胶水的指针锁代码
+（pkg/snippets/horizon-os-*/inline1.js）在触屏模式下 `virtualLock = want`
+后直接 return——从不调用 `canvas.requestPointerLock()` /
+`document.exitPointerLock()`，而 v10 页面 shim 只靠这两个调用武装 `hzLock`，
+所以手势状态机从未激活，一切触摸退化成裸鼠标点击（＝"滑动就左键、
+点按长按都左键、物品栏点不动"的全部根源）。v11：
+
+- **手势状态机改读引擎自己的锁**：胶水把锁状态暴露在
+  `globalThis.__hzShim.virt`（游戏抓取＝真、开菜单＝假），touch.js 直接
+  读它 → 拖动＝纯转视角、轻点＝放置/交互、长按≥280ms＝挖掘、左半屏
+  动态摇杆、快捷栏点按换槽——全部真正生效；页面 shim 保留兜底。
+- **快捷栏几何修正**：按引擎 hud.rs `gui_scale_for` 同款公式算 GUI 缩放，
+  182×s 宽的槽条逐格命中，不再用屏宽百分比瞎猜。
+- **聊天输入条**：游戏聊天靠键盘事件收文字而触屏没键盘——聊天按钮先发
+  KeyT 开游戏聊天屏，再弹一条真实输入框（软键盘可用，含中文），提交时
+  逐字符合成 KeyboardEvent 打进游戏再回车；取消发 Escape。
+- **全屏按钮**：iPhone 版 Safari 从来没有全屏 API，现在给提示
+  （建议加到主屏幕），不再静默无效。
+- **iOS 焦点保险**：程序化 focus 后若画布不是 activeElement，补一个合成
+  focus 事件（winit 的 has_focus 驱动引擎视角通道）。
+- **audio.js v4**：悬浮"开启声音"点按后若一个音频上下文都没建
+  （cpal 流没开起来），当场在手势里兜底建一个并做解锁仪式；iPhone/iPad
+  文案直接提示静音键；点按后仍无声则弹"检查静音键/媒体音量"提示条。
+  iOS 硬件静音键开着时 WebAudio 照样 running 但完全无声——这是网页游戏
+  "没声音"最常见的原因，页面无法关闭它，只能提醒。
+- **audio/touch 版本化加载**：main.js 按 build.json 内容哈希带 `?v=` 动态
+  import，浏览器/Service Worker 的旧 JS 缓存不再可能让修复到不了真机。
+
 ## 本地运行（可选）
 
 线上地址即为完整部署。本地局域网玩（同一 WiFi 的手机）：

@@ -1,4 +1,20 @@
-// MCPE(基岩版)像素复古触屏操控层 v8(虚拟指针锁)。
+// MCPE(基岩版)像素复古触屏操控层 v11(接引擎虚拟锁)。
+//
+// ============ v11 核心:手势状态机的"游戏内"信号改读引擎自己 ============
+// 对过线上部署的胶水 snippet(pkg/snippets/.../inline1.js)发现:触屏模式下
+// horizon_pointer_lock(want) 直接 virtualLock=want 并 return——从不调
+// canvas.requestPointerLock()/document.exitPointerLock(),v10 页面 shim
+// 靠这两个调用武装 hzLock → 永远不会发生 → 手势状态机从未激活 → 一切
+// 触摸退化成裸鼠标点击(="滑动就左键/物品栏点不动"的全部根源)。
+// 而 snippet 把引擎的锁状态暴露在 globalThis.__hzShim.virt(游戏抓取=真,
+// 开菜单=假)——v11 直接读它,isGameplay() 终于成立,MCPE 手势全部生效;
+// 页面 shim 保留作兑底(桌面触屏笔电/旧胶水)。
+//   - 聊天输入条:游戏聊天靠键盘事件收文字,触屏没键盘 → 给一条真实输入框,
+//     提交时逐字符合成 KeyboardEvent 打进游戏再回车(含中文)。
+//   - 全屏按钮:iPhone 版 Safari 无全屏 API,改给提示不再静默无效。
+//   - iOS 焦点保险:程序化 focus 后若 activeElement 不是画布,补一个合成
+//     focus 事件(winit 的 has_focus 驱动引擎的视角通道)。
+//   - 快捷栏几何:按引擎 hud.rs 的 gui_scale_for 同款公式算缩放,槽位不再偏。
 //
 // ============ 事件桥接(对过 winit 0.30.13 与 horizon 源码) ============
 // 游戏只消费鼠标/键盘语义的输入;手机触摸(pointerType=="touch")在 winit 里
@@ -119,8 +135,14 @@
             };
         }
     })();
-    // "游戏内"判定:虚拟锁(触摸设备常态)或真锁(桌面带触摸屏)任一成立。
+    // "游戏内"判定:引擎的虚拟锁(胶水 snippet 在触屏模式下维护,游戏抓取
+    // =真、开菜单=假)优先;页面 shim 的 hzLock 与真锁兑底。
+    function engineVirt() {
+        try { return !!(globalThis.__hzShim && globalThis.__hzShim.virt === true); }
+        catch (e) { return false; }
+    }
     function isGameplay() {
+        if (engineVirt()) return true;
         if (hzLock) return true;
         var c = canvasEl();
         return !!(c && document.pointerLockElement === c);
@@ -245,7 +267,8 @@
     });
     ["touchstart", "touchmove", "touchend"].forEach(function (t) {
         RAW_ADD.call(document, t, function (e) {
-            if (e.cancelable) e.preventDefault();
+            // 聊天输入条里放行:拦了 preventDefault iOS 就不弹软键盘了。
+            if (e.cancelable && !(e.target && e.target.closest && e.target.closest("#hz-chatbar"))) e.preventDefault();
         }, { capture: true, passive: false });
     });
     RAW_ADD.call(document, "dblclick", function (e) { e.preventDefault(); }, { capture: true });
@@ -287,6 +310,9 @@
         try {
             if (!c.hasAttribute("tabindex")) c.setAttribute("tabindex", "0");
             c.focus({ preventScroll: true });
+            // iOS 焦点保险:winit 靠画布的 focus 事件置 has_focus,引擎的
+            // 视角通道要求它;程序化 focus 在部分 iOS 版本不派发事件。
+            if (document.activeElement !== c) c.dispatchEvent(new FocusEvent("focus"));
         } catch (e) {}
     }
 
@@ -462,6 +488,21 @@
         "#hz-sprint{right:calc(8px*var(--hzs) + env(safe-area-inset-right));top:calc(64px*var(--hzs) + env(safe-area-inset-top));width:calc(44px*var(--hzs));height:calc(44px*var(--hzs))}",
         "#hz-full{right:calc(8px*var(--hzs) + env(safe-area-inset-right));top:calc(8px*var(--hzs) + env(safe-area-inset-top));width:calc(40px*var(--hzs));height:calc(40px*var(--hzs))}",
         "#hz-gear{right:calc(64px*var(--hzs) + env(safe-area-inset-right));top:calc(8px*var(--hzs) + env(safe-area-inset-top));width:calc(40px*var(--hzs));height:calc(40px*var(--hzs))}",
+        // 聊天输入条(MCPE 式)+提示条。
+        "#hz-chatbar{position:absolute;left:50%;transform:translateX(-50%);",
+        "  bottom:calc(120px*var(--hzs) + env(safe-area-inset-bottom));width:min(86vw,560px);",
+        "  display:none;gap:8px;align-items:center;pointer-events:auto;z-index:2}",
+        "#hz-chatinput{flex:1;min-width:0;height:calc(40px*var(--hzs));box-sizing:border-box;",
+        "  background:rgba(0,0,0,.62);border:2px solid rgba(255,255,255,.7);color:#fff;",
+        "  font:600 calc(14px*var(--hzs))/1 system-ui,sans-serif;padding:0 10px;border-radius:0;",
+        "  -webkit-appearance:none;appearance:none}",
+        "#hz-chatinput::placeholder{color:rgba(255,255,255,.55)}",
+        "#hz-chatsend,#hz-chatclose{height:calc(40px*var(--hzs));padding:0 calc(12px*var(--hzs));",
+        "  display:flex;align-items:center;color:#fff;font:600 calc(14px*var(--hzs))/1 system-ui,sans-serif;white-space:nowrap}",
+        "#hz-toast{position:absolute;left:50%;top:calc(120px + env(safe-area-inset-top));transform:translateX(-50%);",
+        "  max-width:86vw;color:#fff;font:600 13px/1.5 system-ui,sans-serif;text-align:center;",
+        "  background:rgba(12,12,14,.88);border:2px solid rgba(255,255,255,.55);padding:8px 12px;",
+        "  display:none;pointer-events:none;z-index:3}",
         // 设置面板。
         "#hz-panel{position:absolute;left:50%;top:calc(58px + env(safe-area-inset-top));transform:translateX(-50%);",
         "  width:min(420px,86vw);background:rgba(12,12,14,.92);border:2px solid rgba(255,255,255,.6);",
@@ -510,6 +551,12 @@
         '<div id="hz-sprint" class="hz-b"></div>' +
         '<div id="hz-full" class="hz-b"></div>' +
         '<div id="hz-gear" class="hz-b"></div>' +
+        '<div id="hz-chatbar">' +
+        '  <input id="hz-chatinput" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="输入消息或命令…">' +
+        '  <div id="hz-chatsend" class="hz-b">发送</div>' +
+        '  <div id="hz-chatclose" class="hz-b">×</div>' +
+        '</div>' +
+        '<div id="hz-toast"></div>' +
         '<div id="hz-panel">' +
         '  <div class="hz-row"><span class="hz-lab">控件大小</span><span class="hz-opts" data-set="scale">' +
         '    <span class="hz-opt" data-v="0.85">小</span><span class="hz-opt" data-v="1">标准</span>' +
@@ -588,11 +635,19 @@
         return r && x >= r.left - (pad || 0) && x <= r.right + (pad || 0) &&
             y >= r.top - (pad || 0) && y <= r.bottom + (pad || 0);
     }
-    // 快捷栏槽位:游戏把 9 格画在屏宽 26%~74% 的底部中央。
-    function hotbarSlot(x) {
-        var w = innerWidth;
-        if (x <= w * 0.26 || x >= w * 0.74) return 0;
-        return clamp(Math.floor(((x - w * 0.26) / (w * 0.48)) * 9) + 1, 1, 9);
+    // 快捷栏槽位:游戏按 gui_scale_for(hud.rs:auto=保持 320x240 的最大整数
+    // 缩放,不降档)把 182px 宽的槽条画在底部居中,高 22px。按同款公式算。
+    function guiScale() {
+        var w = innerWidth, h = innerHeight, s = 1;
+        while (Math.floor(w / (s + 1)) >= 320 && Math.floor(h / (s + 1)) >= 240) s++;
+        return s;
+    }
+    function hotbarSlot(x, y) {
+        var s = guiScale(), w = innerWidth, h = innerHeight;
+        var bw = 182 * s, x0 = (w - bw) / 2;
+        if (y < h - 26 * s) return 0;                 // 槽条 22px + 余量
+        if (x < x0 - 4 || x > x0 + bw + 4) return 0;
+        return clamp(Math.floor((x - x0) / (bw / 9)) + 1, 1, 9);
     }
 
     // ---------- 手指路由 ----------
@@ -673,6 +728,52 @@
         }, 80));
     }
 
+    // ---------- 提示条与聊天输入条 ----------
+    var toastTimer = null;
+    function toast(msg) {
+        var t = document.getElementById("hz-toast");
+        if (!t) return;
+        t.textContent = msg;
+        t.style.display = "block";
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(function () { t.style.display = "none"; }, 3200);
+    }
+    // 游戏聊天靠键盘事件收文字(触屏没键盘):先 tap("KeyT") 让游戏开聊天屏,
+    // 提交时把文字逐字符合成 KeyboardEvent 打进游戏,再回车发送(含中文);
+    // 取消则发 Escape 关掉游戏聊天屏。
+    var chatOpen = false;
+    function typeKey(c, key, code, kc) {
+        c.dispatchEvent(new KeyboardEvent("keydown", { key: key, code: code, keyCode: kc, which: kc, bubbles: true, cancelable: true }));
+        c.dispatchEvent(new KeyboardEvent("keyup", { key: key, code: code, keyCode: kc, which: kc, bubbles: true, cancelable: true }));
+    }
+    function chatSend() {
+        var inp = document.getElementById("hz-chatinput");
+        var text = inp ? inp.value : "";
+        closeChatbar(true);
+        var c = canvasEl();
+        if (!c || !text) return;
+        for (var i = 0; i < text.length; i++) typeKey(c, text.charAt(i), "", 0);
+        typeKey(c, "Enter", "Enter", 13);
+    }
+    function closeChatbar(sent) {
+        chatOpen = false;
+        var bar = document.getElementById("hz-chatbar");
+        if (bar) bar.style.display = "none";
+        var inp = document.getElementById("hz-chatinput");
+        if (inp) inp.value = "";
+        focusGame();
+        if (!sent) tap("Escape");   // 关掉游戏里已打开的聊天屏
+    }
+    function openChatbar() {
+        chatOpen = true;
+        var bar = document.getElementById("hz-chatbar");
+        var inp = document.getElementById("hz-chatinput");
+        if (!bar || !inp) return;
+        releaseAll();               // 松开移动/挖掘,别让走跑卡键
+        bar.style.display = "flex";
+        setTimeout(function () { try { inp.focus({ preventScroll: true }); } catch (e) {} }, 60);
+    }
+
     // 世界手势状态机的一个手指。
     function worldDown(f, x, y) {
         f.x0 = x; f.y0 = y; f.t0 = Date.now(); f.moved = false; f.mining = false;
@@ -746,7 +847,10 @@
                 if (bridge.ready()) bridge.button("pointerdown", 2, x, y, 880011);
                 break;
             case "inv": tap("KeyE"); break;
-            case "chat": tap("KeyT"); break;
+            case "chat":
+                if (isGameplay()) { tap("KeyT"); openChatbar(); }
+                else tap("KeyT");
+                break;
             case "pause": tap("Escape"); break;
             case "drop": tap("KeyQ"); break;
             case "view": tap("F5"); break;
@@ -755,13 +859,24 @@
                 fx("hz-sprint", sprintToggle);
                 applySprint();
                 break;
-            case "full":
+            case "full": {
+                var de = document.documentElement;
                 try {
-                    if (document.fullscreenElement) document.exitFullscreen();
-                    else (document.documentElement.requestFullscreen() ||
-                          document.documentElement.webkitRequestFullscreen());
-                } catch (e) {}
+                    if (document.fullscreenElement || document.webkitFullscreenElement) {
+                        if (document.exitFullscreen) document.exitFullscreen();
+                        else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+                    } else if (de.requestFullscreen) {
+                        var rr = de.requestFullscreen();
+                        if (rr && rr.catch) rr.catch(function () { toast("此浏览器拒绝了全屏请求"); });
+                    } else if (de.webkitRequestFullscreen) {
+                        de.webkitRequestFullscreen();
+                    } else {
+                        // iPhone 版 Safari 从来没有全屏 API:给提示,不再静默无效。
+                        toast("iPhone 版 Safari 不支持全屏:可把网页加到主屏幕再打开");
+                    }
+                } catch (e2) { toast("全屏请求失败"); }
                 break;
+            }
             case "gear": {
                 var p = document.getElementById("hz-panel");
                 if (p) p.style.display = p.style.display === "block" ? "none" : "block";
@@ -773,6 +888,9 @@
     function onDown(e) {
         if (e.pointerType !== "touch") return;
         var x = e.clientX, y = e.clientY;
+        // 0a) 音频悬浮按钮/提示条(audio.js 的自救入口):原样放行,别当
+        //     游戏手势吃掉(游戏内的触摸会被这里拦截以免"一直左键")。
+        if (e.target && e.target.closest && e.target.closest("#hz-snd,#hz-sndhint")) return;
         // 0) 设置面板:面板内的点按在这里直接处理(窗口捕获层不拦截就无法
         //    再传给面板,选项点按必须同层吃掉);面板外的点按先关面板。
         var panel = document.getElementById("hz-panel");
@@ -793,6 +911,30 @@
             return;
         }
         if (panelOpen) panel.style.display = "none";
+        // 0b) 聊天输入条:条内的点按要么直接处理(发送/关闭),要么放行给输入框
+        //     (软键盘、光标);条外的点按关闭输入条(同时 Escape 关掉游戏聊天屏)。
+        if (chatOpen) {
+            if (inRect(rect("hz-chatbar"), x, y, 6)) {
+                var tc = e.target;
+                if (tc && tc.id === "hz-chatsend") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    chatSend();
+                    return;
+                }
+                if (tc && tc.id === "hz-chatclose") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    closeChatbar(false);
+                    return;
+                }
+                return;   // 点在输入框上:交给浏览器(聚焦/光标/软键盘)
+            }
+            e.preventDefault();
+            e.stopPropagation();
+            closeChatbar(false);
+            return;
+        }
         // 1) 固定按钮:独占处理,掐断传播(按钮在画布之上,事件本也到不了画布)。
         var btn = [["hz-jump", "jump"], ["hz-sneak", "sneak"], ["hz-break", "break"],
                    ["hz-place", "place"], ["hz-drop", "drop"], ["hz-view", "view"],
@@ -819,17 +961,18 @@
             stickMove(x, y);
             return;
         }
-        // 3) 快捷栏(游戏自绘在底部中央):仅游戏内(指针锁定后)拦截,点按换槽位。
+        // 3) 快捷栏(游戏自绘在底部中央):仅游戏内(引擎虚拟锁成立后)拦截,点按换槽位。
         //    菜单里底部中央是游戏的按钮(如资料屏的 Done),必须放行给游戏。
         var locked = isGameplay();
-        var w = innerWidth, h = innerHeight;
-        if (locked && y > h - Math.max(30, h * 0.075) && x > w * 0.26 && x < w * 0.74) {
-            e.preventDefault();
-            e.stopPropagation();
-            var hf = { role: "hotbar", x: x, id: e.pointerId, slot: hotbarSlot(x) };
-            fingers[e.pointerId] = hf;
-            if (hf.slot) tap("Digit" + hf.slot);   // 按下即切槽(MCPE 同款)
-            return;
+        if (locked) {
+            var slot = hotbarSlot(x, y);
+            if (slot) {
+                e.preventDefault();
+                e.stopPropagation();
+                fingers[e.pointerId] = { role: "hotbar", x: x, y: y, id: e.pointerId, slot: slot };
+                tap("Digit" + slot);   // 按下即切槽(MCPE 同款)
+                return;
+            }
         }
         // 4) 世界 / 菜单:手势状态机。游戏内掐断真实触摸——它会被桥翻译成
         //    "按住左键的鼠标拖动",这正是 v6"一直左键"的根源——一切经桥;
@@ -864,7 +1007,7 @@
                 e.preventDefault();
                 e.stopPropagation();
                 f.x = e.clientX;
-                var slot = hotbarSlot(f.x);
+                var slot = hotbarSlot(f.x, f.y);
                 if (slot && slot !== f.slot) { f.slot = slot; tap("Digit" + slot); }
                 break;
             }
