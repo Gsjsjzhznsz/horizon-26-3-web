@@ -1,4 +1,27 @@
-// MCPE(基岩版)像素复古触屏操控层 v16(虚拟键盘面板 + 菜单滚动 + 音频按钮崩溃根治)。
+// MCPE(基岩版)像素复古触屏操控层 v17(双指滚动 + 模组市场)。
+//
+// ============ v17 核心:两个真机反馈 ============
+// 1) "是双指上下滑动" —— v16 的菜单滚动只认单指拖动,玩家习惯的双指
+//    上下滑动会变成两根手指各自折算滚轮(速度翻倍)+互相抢光标。
+//    现在菜单里第二根手指落下即与第一根组成"滚动对":取两指质心的
+//    增量折算成行(deltaMode=1)合成 WheelEvent —— 光标不动、速度正常;
+//    抬起一根自动退回单指滚动(基线重置防跳变);第三根起只跟随不产
+//    生输入。游戏内拖动仍=纯转视角,不受影响。
+// 2) "把模组市场搬过来" —— 游戏 wasm 里本就内置模组系统(horizon-mods
+//    文件夹的 .hmod、游戏内"模组"页)与在线市场("浏览模组",读
+//    https://horizon-rust.github.io/horizon-mods/index.json 注册表)。
+//    但该注册表(连同整个 horizon-rust 组织)当前线上 404,连官方
+//    playhorizon.dev/mods 都显示 "The registry didn't answer",游戏内
+//    的浏览按钮只会得到"无法读取模组注册表"。v17 把市场搬到页面侧:
+//    顶栏新增箱子按钮 → 全屏像素风"模组市场"面板:
+//      - 注册表按 官方地址→jsDelivr→raw 镜像链依次尝试(官方一恢复
+//        即自动可用):列表/搜索/详情/安装,带 sha256 校验,一键装进
+//        /horizon-mods/,装完提示重启游戏生效;
+//      - 支持自定义镜像注册表地址(存 localStorage);
+//      - 本地安装:从设备选 .hmod 文件装进游戏(iOS 走"文件"App);
+//      - 已装列表 + 删除 + 重启按钮。
+//    安装链路:main.js 暴露 __hzFiles(游戏虚拟文件系统 + 浏览器
+//    OPFS/IndexedDB 持久化),wasm 本体哈希不动。
 //
 // ============ v16 核心:三个真机反馈 ============
 // 1) "点一下屏幕就报错重启(70+ 次) TypeError: null is not an object
@@ -132,7 +155,7 @@
         coarse = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
     } catch (e) {}
     var enabled = coarse || params.has("touch");
-    var api = { enabled: enabled, debug: { keys: 0, bridges: 0, taps: 0, traps: 0, wheels: 0, worldMoves: 0 } };
+    var api = { enabled: enabled, debug: { keys: 0, bridges: 0, taps: 0, traps: 0, wheels: 0, worldMoves: 0, pairs: 0 } };
     window.__hzTouch = api;
 
     var sens = Number(params.get("touchsens")) || 1.0;
@@ -429,8 +452,9 @@
     ["touchstart", "touchmove", "touchend"].forEach(function (t) {
         RAW_ADD.call(document, t, function (e) {
             // 隐藏键盘媒介输入框上放行:拦了 preventDefault iOS 就不弹软键盘了;
-            // v16 虚拟键盘面板内放行 touchmove:面板超高时才能自身滚动。
-            if (e.cancelable && !(e.target && e.target.closest && e.target.closest("#hz-chatinput,#hz-keyspanel"))) e.preventDefault();
+            // v16 虚拟键盘面板内放行 touchmove:面板超高时才能自身滚动;
+            // v17 模组市场面板内放行:搜索框聚焦/软键盘/列表原生滚动全靠默认行为。
+            if (e.cancelable && !(e.target && e.target.closest && e.target.closest("#hz-chatinput,#hz-keyspanel,#hz-market"))) e.preventDefault();
         }, { capture: true, passive: false });
     });
     RAW_ADD.call(document, "dblclick", function (e) { e.preventDefault(); }, { capture: true });
@@ -659,6 +683,16 @@
             "...##...",
             "........",
         ],
+        mod: [
+            "########",
+            "#......#",
+            "########",
+            "#..##..#",
+            "#..##..#",
+            "#......#",
+            "#......#",
+            "########",
+        ],
     };
     var css = [
         "#hzui{--hzs:1;--hzop:.42;position:fixed;inset:0;pointer-events:none;z-index:2147483000;",
@@ -693,6 +727,8 @@
         "#hz-kbd{left:calc(120px*var(--hzs) + env(safe-area-inset-left));top:calc(8px*var(--hzs) + env(safe-area-inset-top));width:calc(40px*var(--hzs));height:calc(40px*var(--hzs))}",
         // v16:虚拟键盘面板开关(顶栏,输入法按钮右侧)。
         "#hz-keys{left:calc(176px*var(--hzs) + env(safe-area-inset-left));top:calc(8px*var(--hzs) + env(safe-area-inset-top));width:calc(40px*var(--hzs));height:calc(40px*var(--hzs))}",
+        // v17:模组市场按钮(顶栏,键盘面板按钮右侧)。
+        "#hz-mod{left:calc(232px*var(--hzs) + env(safe-area-inset-left));top:calc(8px*var(--hzs) + env(safe-area-inset-top));width:calc(40px*var(--hzs));height:calc(40px*var(--hzs))}",
         // v16:虚拟键盘面板(Pojav 风格):底部剪贴板上方,13 列网格,
         // 高度随 --hzs;超高时可滚动(touchmove 放行,见下方全局拦截)。
         "#hz-keyspanel{position:absolute;left:50%;transform:translateX(-50%);",
@@ -710,6 +746,63 @@
         "#hz-keyspanel .hz-key.hz-on,#hz-keyspanel .hz-key:active{background:rgba(255,255,255,.38)}",
         "#hz-keyspanel .hz-key.hz-wide{grid-column:span 2}",
         "#hz-keyspanel .hz-key.hz-fn{font-size:calc(9px*var(--hzs))}",
+        // v17:模组市场面板。挂在 body 根层(不在 #hzui 内):#hzui 的
+        // touch-action:none 会把子孙的原生滚动/聚焦一起否掉,面板要的
+        // 恰恰是原生行为(列表滚动、搜索框聚焦弹软键盘)。
+        "#hz-market{position:fixed;inset:0;z-index:2147483600;display:none;background:rgba(6,6,8,.6)}",
+        "#hz-market .hz-mk-card{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);",
+        "  width:min(94vw,560px);height:min(88vh,680px);display:flex;flex-direction:column;",
+        "  background:rgba(12,12,14,.97);border:2px solid rgba(255,255,255,.6);",
+        "  box-shadow:0 0 0 2px rgba(0,0,0,.5)}",
+        "#hz-market .hz-mk-head{display:flex;align-items:center;gap:8px;padding:10px 12px;",
+        "  border-bottom:2px solid rgba(255,255,255,.32);flex:none}",
+        "#hz-market .hz-mk-title{color:#fff;font:700 16px/1 system-ui,sans-serif;white-space:nowrap}",
+        "#hz-market .hz-mk-status{flex:1;color:rgba(255,255,255,.78);font:600 11px/1.4 system-ui,sans-serif;",
+        "  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right}",
+        "#hz-market .hz-mk-x{flex:none;width:36px;height:30px;display:flex;align-items:center;justify-content:center;",
+        "  color:#fff;font:700 18px/1 system-ui,sans-serif;background:rgba(255,255,255,.08);",
+        "  border:2px solid rgba(255,255,255,.5);-webkit-tap-highlight-color:rgba(0,0,0,0)}",
+        "#hz-market .hz-mk-x:active{background:rgba(255,255,255,.34)}",
+        "#hz-market .hz-mk-tools{display:flex;gap:6px;padding:8px 12px;flex:none;",
+        "  border-bottom:2px solid rgba(255,255,255,.32)}",
+        "#hz-market .hz-mk-search{flex:1;min-width:0;height:34px;box-sizing:border-box;padding:0 8px;",
+        "  background:rgba(255,255,255,.08);border:2px solid rgba(255,255,255,.45);color:#fff;",
+        "  font:600 16px/1 system-ui,sans-serif;border-radius:0;-webkit-appearance:none;appearance:none;",
+        "  -webkit-user-select:text;user-select:text}",
+        "#hz-market .hz-mk-mirror{flex:1;min-width:110px;height:30px;box-sizing:border-box;padding:0 8px;",
+        "  background:rgba(255,255,255,.06);border:2px solid rgba(255,255,255,.35);color:#fff;",
+        "  font:500 12px/1 system-ui,sans-serif;border-radius:0;-webkit-appearance:none;appearance:none;",
+        "  -webkit-user-select:text;user-select:text}",
+        "#hz-market .hz-mk-btn{flex:none;display:inline-flex;align-items:center;justify-content:center;",
+        "  min-height:30px;padding:4px 10px;background:rgba(255,255,255,.08);border:2px solid rgba(255,255,255,.5);",
+        "  color:#fff;font:600 12px/1.2 system-ui,sans-serif;white-space:nowrap;",
+        "  -webkit-tap-highlight-color:rgba(0,0,0,0);-webkit-user-select:none;user-select:none}",
+        "#hz-market .hz-mk-btn:active{background:rgba(255,255,255,.34)}",
+        "#hz-market .hz-mk-list{flex:1;overflow-y:auto;overscroll-behavior:contain;",
+        "  -webkit-overflow-scrolling:touch;padding:4px 10px 10px}",
+        "#hz-market .hz-mk-note{color:rgba(255,255,255,.72);font:600 12px/1.6 system-ui,sans-serif;",
+        "  padding:14px 6px}",
+        "#hz-market .hz-mk-item{display:flex;gap:10px;align-items:center;padding:8px;margin:6px 0;",
+        "  border:2px solid rgba(255,255,255,.25);background:rgba(255,255,255,.05);color:#fff;",
+        "  -webkit-tap-highlight-color:rgba(0,0,0,0)}",
+        "#hz-market .hz-mk-item:active{background:rgba(255,255,255,.16)}",
+        "#hz-market .hz-mk-item img,#hz-market .hz-mk-ico{width:40px;height:40px;flex:none;",
+        "  background:rgba(255,255,255,.12);border:2px solid rgba(255,255,255,.3);",
+        "  image-rendering:pixelated;object-fit:cover}",
+        "#hz-market .hz-mk-ico{display:flex;align-items:center;justify-content:center;",
+        "  color:#fff;font:700 18px/1 system-ui,sans-serif}",
+        "#hz-market .hz-mk-name{font:700 13px/1.3 system-ui,sans-serif;color:#fff}",
+        "#hz-market .hz-mk-badge{display:inline-block;padding:1px 6px;margin-left:4px;",
+        "  border:2px solid rgba(255,255,255,.6);font:700 10px/1.2 system-ui,sans-serif;color:#fff}",
+        "#hz-market .hz-mk-sub{font:500 11px/1.4 system-ui,sans-serif;color:rgba(255,255,255,.66);margin-top:2px;",
+        "  overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}",
+        "#hz-market .hz-mk-page{color:#fff;font:600 12px/1.4 system-ui,sans-serif;",
+        "  border:2px solid rgba(255,255,255,.5);padding:4px 10px;display:inline-block;margin:6px 0;",
+        "  text-decoration:none}",
+        "#hz-market .hz-mk-detail{position:absolute;inset:0;display:none;background:rgba(8,8,10,.96);",
+        "  flex-direction:column;padding:14px;overflow-y:auto;-webkit-overflow-scrolling:touch;color:#fff}",
+        "#hz-market .hz-mk-foot{display:flex;align-items:center;gap:6px;padding:8px 12px;flex-wrap:wrap;",
+        "  border-top:2px solid rgba(255,255,255,.32);flex:none}",
         "#hz-sprint{right:calc(8px*var(--hzs) + env(safe-area-inset-right));top:calc(64px*var(--hzs) + env(safe-area-inset-top));width:calc(44px*var(--hzs));height:calc(44px*var(--hzs))}",
         "#hz-full{right:calc(8px*var(--hzs) + env(safe-area-inset-right));top:calc(8px*var(--hzs) + env(safe-area-inset-top));width:calc(40px*var(--hzs));height:calc(40px*var(--hzs))}",
         "#hz-gear{right:calc(64px*var(--hzs) + env(safe-area-inset-right));top:calc(8px*var(--hzs) + env(safe-area-inset-top));width:calc(40px*var(--hzs));height:calc(40px*var(--hzs))}",
@@ -747,6 +840,7 @@
         "#hzui.hz-lefty #hz-chat{left:auto;right:calc(64px*var(--hzs) + env(safe-area-inset-right));top:calc(8px*var(--hzs) + env(safe-area-inset-top))}",
         "#hzui.hz-lefty #hz-kbd{left:auto;right:calc(120px*var(--hzs) + env(safe-area-inset-right));top:calc(8px*var(--hzs) + env(safe-area-inset-top))}",
         "#hzui.hz-lefty #hz-keys{left:auto;right:calc(176px*var(--hzs) + env(safe-area-inset-right));top:calc(8px*var(--hzs) + env(safe-area-inset-top))}",
+        "#hzui.hz-lefty #hz-mod{left:auto;right:calc(232px*var(--hzs) + env(safe-area-inset-right));top:calc(8px*var(--hzs) + env(safe-area-inset-top))}",
         "#hzui.hz-lefty #hz-sprint{right:auto;left:calc(8px*var(--hzs) + env(safe-area-inset-left));top:calc(64px*var(--hzs) + env(safe-area-inset-top))}",
         "#hzui.hz-lefty #hz-full{right:auto;left:calc(8px*var(--hzs) + env(safe-area-inset-left));top:calc(8px*var(--hzs) + env(safe-area-inset-top))}",
         "#hzui.hz-lefty #hz-gear{right:auto;left:calc(64px*var(--hzs) + env(safe-area-inset-left));top:calc(8px*var(--hzs) + env(safe-area-inset-top))}",
@@ -773,6 +867,7 @@
         '<div id="hz-chat" class="hz-b"></div>' +
         '<div id="hz-kbd" class="hz-b"></div>' +
         '<div id="hz-keys" class="hz-b"></div>' +
+        '<div id="hz-mod" class="hz-b"></div>' +
         '<div id="hz-sprint" class="hz-b"></div>' +
         '<div id="hz-full" class="hz-b"></div>' +
         '<div id="hz-gear" class="hz-b"></div>' +
@@ -798,7 +893,7 @@
     (document.body || document.documentElement).appendChild(ui);
     [["hz-jump", "jump"], ["hz-sneak", "sneak"], ["hz-break", "break"], ["hz-place", "place"],
      ["hz-drop", "drop"], ["hz-view", "view"], ["hz-inv", "inv"], ["hz-pause", "pause"],
-     ["hz-chat", "chat"], ["hz-kbd", "kbd"], ["hz-keys", "keys"], ["hz-sprint", "sprint"], ["hz-full", "full"], ["hz-gear", "gear"]]
+     ["hz-chat", "chat"], ["hz-kbd", "kbd"], ["hz-keys", "keys"], ["hz-mod", "mod"], ["hz-sprint", "sprint"], ["hz-full", "full"], ["hz-gear", "gear"]]
         .forEach(function (p) {
             var el = document.getElementById(p[0]);
             if (el) el.appendChild(pixIcon(ICONS[p[1]], 3));
@@ -908,6 +1003,7 @@
     // 固定按钮/摇杆/快捷栏:touch.js 独占(掐断传播,不进游戏)。
     // 世界/菜单区域:手势状态机(游戏内=虚拟/真锁)或菜单透传(其余)。
     var fingers = {};
+    var pairScroll = null;   // v17:双指滚动对(两指质心 + 像素累计),菜单专用
     var stickId = null;
     var stickDyn = null;   // 动态摇杆原点(游戏内左半屏按下时生成)
     var sneakOn = false;
@@ -1083,6 +1179,439 @@
         }
     }
 
+    // ---------- v17 模组市场 ----------
+    // 游戏 wasm 自带在线市场("浏览模组"),读 wasm 内硬编码的官方注册表
+    // horizon-rust.github.io/horizon-mods/index.json —— 该地址(连同整个
+    // horizon-rust 组织)当前线上 404,游戏内浏览只会得到"无法读取模组注
+    // 册表"。这里把市场搬到页面侧:注册表按 官方→jsDelivr→raw 镜像链依
+    // 次尝试,另支持自定义镜像;本地 .hmod 安装、已装管理、sha256 校验、
+    // 重启生效。文件落进游戏虚拟文件系统 /horizon-mods/(main.js 暴露的
+    // __hzFiles 负责 OPFS/IndexedDB 持久化),游戏自己的"模组"页能看到
+    // 并启用它们。wasm 本体不动。
+    var MK_REG_URLS = [
+        "https://horizon-rust.github.io/horizon-mods/index.json",  // wasm 内置官方地址
+        "https://cdn.jsdelivr.net/gh/horizon-rust/horizon-mods@main/index.json", // 镜像:jsDelivr
+        "https://raw.githubusercontent.com/horizon-rust/horizon-mods/main/index.json", // 镜像:raw
+    ];
+    var mkBuilt = false;
+    var mkMode = "browse";   // browse=浏览注册表 / installed=已装列表
+    var mkState = { entries: [], regBase: "", installed: [], loaded: false };
+    var mkRestartArm = 0;
+
+    function mkEl(id) { return document.getElementById(id); }
+    function mkEsc(s) {
+        return String(s == null ? "" : s).replace(/[&<>"']/g, function (ch) {
+            return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch];
+        });
+    }
+    function mkStatus(s) {
+        var el = mkEl("hz-mk-status");
+        if (el) el.textContent = s;
+    }
+    function mkFilesOk() {
+        return !!(window.__hzFiles && window.__hzFiles.ready && window.__hzFiles.ready());
+    }
+
+    function buildMarket() {
+        if (mkBuilt) return;
+        mkBuilt = true;
+        var m = document.createElement("div");
+        m.id = "hz-market";
+        m.innerHTML =
+            '<div class="hz-mk-card">' +
+            '  <div class="hz-mk-head"><span class="hz-mk-title">模组市场</span>' +
+            '    <span class="hz-mk-status" id="hz-mk-status">正在打开…</span>' +
+            '    <div class="hz-mk-x" id="hz-mk-close">×</div></div>' +
+            '  <div class="hz-mk-tools">' +
+            '    <input class="hz-mk-search" id="hz-mk-search" type="text" placeholder="搜索模组…" enterkeyhint="search" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">' +
+            '    <div class="hz-mk-btn" id="hz-mk-reload">刷新</div>' +
+            '    <div class="hz-mk-btn" id="hz-mk-local">装本地.hmod</div>' +
+            '    <input type="file" id="hz-mk-file" multiple style="display:none">' +
+            '  </div>' +
+            '  <div class="hz-mk-list" id="hz-mk-list"></div>' +
+            '  <div class="hz-mk-detail" id="hz-mk-detail"></div>' +
+            '  <div class="hz-mk-foot">' +
+            '    <div class="hz-mk-btn" id="hz-mk-instbtn">已装(0)</div>' +
+            '    <div class="hz-mk-btn" id="hz-mk-restart">重启游戏</div>' +
+            '    <input class="hz-mk-mirror" id="hz-mk-mirror" type="text" placeholder="镜像注册表地址(…/index.json)">' +
+            '    <div class="hz-mk-btn" id="hz-mk-mirrorgo">载入</div>' +
+            '  </div>' +
+            '</div>';
+        (document.body || document.documentElement).appendChild(m);
+        mkEl("hz-mk-close").addEventListener("click", closeMarket);
+        mkEl("hz-mk-reload").addEventListener("click", function () {
+            mkMode = "browse";
+            loadRegistry();
+        });
+        mkEl("hz-mk-search").addEventListener("input", renderList);
+        mkEl("hz-mk-search").addEventListener("keydown", function (ev) {
+            if (ev.key === "Enter") { ev.preventDefault(); try { ev.target.blur(); } catch (e) {} }   // 软键盘“搜索”键=收起键盘
+        });
+        mkEl("hz-mk-local").addEventListener("click", function () { mkEl("hz-mk-file").click(); });
+        mkEl("hz-mk-file").addEventListener("change", function (ev) {
+            var files = ev.target && ev.target.files;
+            if (!files || !files.length) return;
+            if (!mkFilesOk()) { toast("游戏文件系统未就绪:游戏启动完成后再试"); ev.target.value = ""; return; }
+            var n = 0;
+            Array.prototype.forEach.call(files, function (file) {
+                var name = String(file.name || "").split("/").pop();
+                if (!name) return;
+                file.arrayBuffer().then(function (buf) {
+                    return window.__hzFiles.install("/horizon-mods/" + name, new Uint8Array(buf));
+                }).then(function () {
+                    n++;
+                    mkStatus("本地安装:" + name + " 完成(" + n + ") —— 重启游戏生效");
+                    refreshInstalled();
+                }).catch(function (e2) {
+                    mkStatus("本地安装失败:" + name + " " + e2);
+                });
+            });
+            ev.target.value = "";
+        });
+        mkEl("hz-mk-instbtn").addEventListener("click", function () {
+            mkMode = mkMode === "browse" ? "installed" : "browse";
+            var d = mkEl("hz-mk-detail"); if (d) d.style.display = "none";
+            renderList();
+        });
+        mkEl("hz-mk-restart").addEventListener("click", function () {
+            var now = Date.now();
+            if (now - mkRestartArm < 3000) {
+                location.reload();
+            } else {
+                mkRestartArm = now;
+                this.textContent = "再点一次确认重启";
+                var btn = this;
+                setTimeout(function () { btn.textContent = "重启游戏"; }, 3000);
+            }
+        });
+        try { mkEl("hz-mk-mirror").value = localStorage.getItem("hzMkMirror") || ""; } catch (e) {}
+        mkEl("hz-mk-mirrorgo").addEventListener("click", function () {
+            var u = (mkEl("hz-mk-mirror").value || "").trim();
+            try { if (u) localStorage.setItem("hzMkMirror", u); else localStorage.removeItem("hzMkMirror"); } catch (e) {}
+            mkMode = "browse";
+            loadRegistry();
+        });
+    }
+
+    function openMarket() {
+        buildMarket();
+        releaseAll();               // 松开移动/挖掘,别让走跑卡键
+        var panel = mkEl("hz-panel");
+        if (panel) panel.style.display = "none";
+        var kp = mkEl("hz-keyspanel");
+        if (kp) kp.style.display = "none";
+        mkEl("hz-market").style.display = "block";
+        var d = mkEl("hz-mk-detail"); if (d) d.style.display = "none";
+        refreshInstalled();
+        if (!mkState.loaded) loadRegistry();
+        else mkStatus("注册表已加载:" + mkState.entries.length + " 个模组");
+    }
+    function closeMarket() {
+        var m = mkEl("hz-market");
+        if (m) m.style.display = "none";
+        focusGame();
+    }
+    function toggleMarket() {
+        var m = mkEl("hz-market");
+        if (m && m.style.display === "block") closeMarket();
+        else openMarket();
+    }
+
+    function fetchJson(url, cb) {
+        var done = false;
+        var fin = function (ok, json) { if (!done) { done = true; cb(ok, json); } };
+        try {
+            var ctl = new AbortController();
+            var t = setTimeout(function () { try { ctl.abort(); } catch (e) {} fin(false); }, 9000);
+            fetch(url, { cache: "no-store", signal: ctl.signal }).then(function (r) {
+                clearTimeout(t);
+                if (!r.ok) { fin(false); return; }
+                return r.json().then(function (j) { fin(true, j); }).catch(function () { fin(false); });
+            }).catch(function () { clearTimeout(t); fin(false); });
+        } catch (e) { fin(false); }
+    }
+
+    function loadRegistry() {
+        mkState.loaded = true;
+        mkStatus("正在读取注册表…");
+        var urls = MK_REG_URLS.slice();
+        var mirror = "";
+        try { mirror = (localStorage.getItem("hzMkMirror") || "").trim(); } catch (e) {}
+        if (mirror) urls.unshift(mirror);
+        (function tryNext(i) {
+            if (i >= urls.length) {
+                mkState.entries = [];
+                mkStatus("注册表不可达:官方源当前离线,可填镜像地址重试,或“装本地.hmod”从设备安装");
+                renderList();
+                return;
+            }
+            fetchJson(urls[i], function (ok, json) {
+                if (!ok) { tryNext(i + 1); return; }
+                mkState.regBase = urls[i].replace(/index\.json.*$/, "");
+                mkState.entries = parseRegistry(json);
+                if (!mkState.entries.length) {
+                    mkStatus("注册表返回了无法识别的格式");
+                    renderList();
+                    return;
+                }
+                mkStatus("注册表已连接:" + mkState.entries.length + " 个模组");
+                renderList();
+            });
+        })(0);
+    }
+
+    // 注册表格式按 wasm 里的字段名(slug/number/checksum/dependency…)
+    // 兼容多种常见形状:数组、{mods|projects|packages|entries:[…]}、
+    // 直接一条对象。官方源恢复后哪种都能读。
+    function parseRegistry(json) {
+        var arr = null;
+        if (Array.isArray(json)) arr = json;
+        else if (json && typeof json === "object") {
+            var keys = ["mods", "projects", "packages", "entries", "items", "mod", "data"];
+            for (var i = 0; i < keys.length; i++) {
+                if (Array.isArray(json[keys[i]])) { arr = json[keys[i]]; break; }
+            }
+            if (!arr && (json.slug || json.id || json.name)) arr = [json];
+        }
+        if (!arr) return [];
+        return arr.map(function (e) {
+            if (typeof e === "string") e = { slug: e };
+            if (!e || typeof e !== "object") return null;
+            var slug = e.slug || e.id || e.mod || e.name || "";
+            if (!slug) return null;
+            var author = e.author || (Array.isArray(e.authors) ? e.authors.join(", ") : e.authors) || e.by || "";
+            var vers = e.versions || e.files || e.releases || (Array.isArray(e.downloads) ? e.downloads : null);
+            var list = [];
+            if (Array.isArray(vers)) {
+                vers.forEach(function (v) {
+                    if (typeof v === "string") v = { number: v };
+                    if (!v || typeof v !== "object") return;
+                    var nn = v.number || v.version || v.name || v.tag || "";
+                    if (!nn) return;
+                    list.push({
+                        n: String(nn),
+                        sum: v.checksum || v.sha256 || v.hash || "",
+                        url: String(v.url || v.file || v.download || v.href || v.path || ""),
+                    });
+                });
+            } else if (e.number || e.version) {
+                list.push({
+                    n: String(e.number || e.version),
+                    sum: e.checksum || e.sha256 || e.hash || "",
+                    url: String(e.url || e.file || e.download || ""),
+                });
+            }
+            return {
+                slug: String(slug),
+                name: String(e.name || e.title || e.display_name || slug),
+                author: String(author),
+                desc: String(e.description || e.summary || e.desc || e.about || e.tooltip || ""),
+                page: String(e.page || e.url || e.link || e.website || ""),
+                vers: list,
+            };
+        }).filter(Boolean);
+    }
+
+    function renderList() {
+        var list = mkEl("hz-mk-list");
+        if (!list) return;
+        list.innerHTML = "";
+        if (mkMode === "installed") {
+            if (!mkState.installed.length) {
+                list.innerHTML = '<div class="hz-mk-note">还没有已安装的模组:在浏览页里点“安装”,或用“装本地.hmod”从设备选文件。装完后游戏里的 设置 → 模组 页能看到并启用它们。</div>';
+            }
+            mkState.installed.forEach(function (nm) {
+                var row = document.createElement("div");
+                row.className = "hz-mk-item";
+                var ico = document.createElement("span");
+                ico.className = "hz-mk-ico";
+                ico.textContent = (nm.charAt(0) || "H").toUpperCase();
+                var body = document.createElement("div");
+                body.style.flex = "1";
+                body.style.minWidth = "0";
+                body.innerHTML = '<div class="hz-mk-name">' + mkEsc(nm) + '</div>' +
+                    '<div class="hz-mk-sub">/horizon-mods/' + mkEsc(nm) + '</div>';
+                var del = document.createElement("div");
+                del.className = "hz-mk-btn";
+                del.textContent = "删除";
+                del.addEventListener("click", function (ev) {
+                    ev.stopPropagation();
+                    if (!mkFilesOk()) { toast("游戏文件系统未就绪"); return; }
+                    window.__hzFiles.remove("/horizon-mods/" + nm).then(function () {
+                        toast("已删除 " + nm + ":重启游戏后彻底移除");
+                        refreshInstalled();
+                    }).catch(function (e) { toast("删除失败:" + e); });
+                });
+                row.appendChild(ico); row.appendChild(body); row.appendChild(del);
+                list.appendChild(row);
+            });
+            return;
+        }
+        var q = "";
+        try { q = (mkEl("hz-mk-search").value || "").trim().toLowerCase(); } catch (e) {}
+        var shown = 0;
+        mkState.entries.forEach(function (en) {
+            if (q && (en.name + " " + en.slug + " " + en.author + " " + en.desc).toLowerCase().indexOf(q) < 0) return;
+            shown++;
+            var row = document.createElement("div");
+            row.className = "hz-mk-item";
+            var img = document.createElement("img");
+            img.alt = "";
+            img.src = mkState.regBase + "icons/" + encodeURIComponent(en.slug) + ".png";
+            img.onerror = function () {
+                if (img.parentNode) img.parentNode.removeChild(img);
+                var t = document.createElement("span");
+                t.className = "hz-mk-ico";
+                t.textContent = (en.name.charAt(0) || "H").toUpperCase();
+                row.insertBefore(t, row.firstChild);
+            };
+            var body = document.createElement("div");
+            body.style.flex = "1";
+            body.style.minWidth = "0";
+            var inst = mkState.installed.indexOf(en.slug + ".hmod") >= 0 || mkState.installed.indexOf(en.slug) >= 0;
+            body.innerHTML = '<div class="hz-mk-name">' + mkEsc(en.name) + (inst ? '<span class="hz-mk-badge">已装</span>' : "") + '</div>' +
+                '<div class="hz-mk-sub">' + mkEsc(en.author ? "作者:" + en.author + (en.desc ? " · " : "") : "") + mkEsc(en.desc).slice(0, 80) + '</div>';
+            row.appendChild(img);
+            row.appendChild(body);
+            row.addEventListener("click", function () { openDetail(en); });
+            list.appendChild(row);
+        });
+        if (!shown) {
+            list.innerHTML = '<div class="hz-mk-note">' + (mkState.entries.length
+                ? "没有匹配的模组"
+                : "注册表不可达:官方源当前离线。可在下方填镜像注册表地址后“载入”,或用“装本地.hmod”从设备安装 .hmod 文件(装完在游戏内 设置 → 模组 里启用)。") + '</div>';
+        }
+    }
+
+    function openDetail(en) {
+        var d = mkEl("hz-mk-detail");
+        if (!d) return;
+        d.innerHTML = "";
+        d.style.display = "block";
+        var close = document.createElement("div");
+        close.className = "hz-mk-btn";
+        close.textContent = "‹ 返回列表";
+        close.addEventListener("click", function () { d.style.display = "none"; });
+        var h = document.createElement("div");
+        h.className = "hz-mk-name";
+        h.style.fontSize = "16px";
+        h.style.margin = "8px 0 2px";
+        h.textContent = en.name;
+        var sub = document.createElement("div");
+        sub.className = "hz-mk-sub";
+        sub.textContent = "slug: " + en.slug + (en.author ? " · 作者:" + en.author : "");
+        var desc = document.createElement("div");
+        desc.style.cssText = "margin:10px 0;font:500 12px/1.6 system-ui,sans-serif;color:rgba(255,255,255,.85)";
+        desc.textContent = en.desc || "(无描述)";
+        d.appendChild(close); d.appendChild(h); d.appendChild(sub);
+        if (en.page) {
+            var a = document.createElement("a");
+            a.href = en.page;
+            a.target = "_blank";
+            a.rel = "noopener";
+            a.className = "hz-mk-page";
+            a.textContent = "打开页面";
+            d.appendChild(a);
+        }
+        d.appendChild(desc);
+        var vt = document.createElement("div");
+        vt.className = "hz-mk-name";
+        vt.style.margin = "6px 0";
+        vt.textContent = "版本(" + en.vers.length + ")";
+        d.appendChild(vt);
+        if (!en.vers.length) {
+            var nv = document.createElement("div");
+            nv.className = "hz-mk-note";
+            nv.textContent = "注册表未提供该模组的版本/下载信息。";
+            d.appendChild(nv);
+        }
+        en.vers.forEach(function (v) {
+            var row = document.createElement("div");
+            row.className = "hz-mk-item";
+            var body = document.createElement("div");
+            body.style.flex = "1";
+            body.innerHTML = '<div class="hz-mk-name">' + mkEsc(v.n) + '</div><div class="hz-mk-sub">' +
+                (v.sum ? "sha256 " + mkEsc(String(v.sum).slice(0, 12)) + "…" : "无校验和") + '</div>';
+            var b = document.createElement("div");
+            b.className = "hz-mk-btn";
+            b.textContent = "安装";
+            b.addEventListener("click", function (ev) { ev.stopPropagation(); installEntry(en, v); });
+            row.appendChild(body); row.appendChild(b);
+            d.appendChild(row);
+        });
+    }
+
+    function sha256hex(buf) {
+        return crypto.subtle.digest("SHA-256", buf).then(function (h) {
+            var a = new Uint8Array(h), s = "", i;
+            for (i = 0; i < a.length; i++) s += (a[i] < 16 ? "0" : "") + a[i].toString(16);
+            return s;
+        });
+    }
+
+    function tryFetchBin(urls, i, cb) {
+        if (i >= urls.length) { cb(false, null); return; }
+        var done = false;
+        // 成功即回调;失败才换下一个地址(不并发全打一遍)。
+        var fin = function (ok, buf) {
+            if (done) return;
+            done = true;
+            if (ok) cb(true, buf);
+            else tryFetchBin(urls, i + 1, cb);
+        };
+        try {
+            var ctl = new AbortController();
+            var t = setTimeout(function () { try { ctl.abort(); } catch (e) {} fin(false, null); }, 30000);
+            fetch(urls[i], { cache: "no-store", signal: ctl.signal }).then(function (r) {
+                clearTimeout(t);
+                if (!r.ok) { fin(false, null); return; }
+                return r.arrayBuffer().then(function (b) { fin(true, b); }).catch(function () { fin(false, null); });
+            }).catch(function () { clearTimeout(t); fin(false, null); });
+        } catch (e) { fin(false, null); }
+    }
+
+    function installEntry(en, v) {
+        if (!mkFilesOk()) { toast("游戏文件系统未就绪:游戏启动完成后再试"); return; }
+        var urls = [];
+        if (v.url) urls.push(/^https?:\/\//i.test(v.url) ? v.url : mkState.regBase + v.url.replace(/^\//, ""));
+        var guess = mkState.regBase + "mod-browser/downloads/" + encodeURIComponent(en.slug) + "/" + encodeURIComponent(v.n);
+        if (urls.indexOf(guess) < 0) urls.push(guess);
+        mkStatus("正在下载 " + en.name + " " + v.n + " …");
+        tryFetchBin(urls, 0, function (ok, buf) {
+            if (!ok) { mkStatus("下载失败:" + en.name + " " + v.n); return; }
+            var put = function (bytes) {
+                window.__hzFiles.install("/horizon-mods/" + en.slug + ".hmod", new Uint8Array(bytes)).then(function () {
+                    mkStatus("已安装 " + en.name + " " + v.n + " —— 点下方“重启游戏”生效");
+                    refreshInstalled();
+                    renderList();
+                }).catch(function (e) { mkStatus("安装失败:" + e); });
+            };
+            if (v.sum && window.crypto && crypto.subtle) {
+                sha256hex(buf).then(function (hex) {
+                    if (hex.toLowerCase() === String(v.sum).toLowerCase()) put(buf);
+                    else mkStatus("校验失败,已放弃安装:期望 " + String(v.sum).slice(0, 12) + "… 实得 " + hex.slice(0, 12) + "…");
+                }).catch(function () { put(buf); });
+            } else put(buf);
+        });
+    }
+
+    function refreshInstalled() {
+        var btn = mkEl("hz-mk-instbtn");
+        if (!mkFilesOk()) {
+            mkState.installed = [];
+            if (btn) btn.textContent = "已装(0)";
+            return;
+        }
+        window.__hzFiles.list("/horizon-mods").then(function (names) {
+            mkState.installed = (names || []).filter(function (nm) { return /\.(hmod|zip|jar)$/i.test(nm); });
+            if (btn) btn.textContent = "已装(" + mkState.installed.length + ")";
+            if (mkMode === "installed") renderList();
+        }).catch(function () {
+            mkState.installed = [];
+            if (btn) btn.textContent = "已装(0)";
+        });
+    }
+
     // 世界手势状态机的一个手指。
     function worldDown(f, x, y) {
         f.x0 = x; f.y0 = y; f.t0 = Date.now(); f.moved = false; f.mining = false;
@@ -1114,7 +1643,51 @@
         }
         // 菜单:光标预定位 + 真实事件透传。v8 不在菜单里长按挖掘了:游戏内
         // 判定已经可靠(虚拟锁),菜单里的长按只会造成误点。
+        // v17 双指滚动:第二根菜单手指落下 → 与已有那根组成"滚动对":取
+        // 两指质心增量折算成滚轮行(不再两根各自折算=双倍,也不再互相抢
+        // 光标);第三根起只跟随,不产生输入。
+        var other = null;
+        for (var pk in fingers) {
+            var po = fingers[pk];
+            if (po && po.role === "world" && !po.gesture && !po.pair && !po.follower && po.id !== f.id) other = po;
+        }
+        if (other && !pairScroll) {
+            f.pair = true;
+            other.pair = true;
+            pairScroll = {
+                ax: other.accX || 0, ay: other.accY || 0,   // 单指已滚的量接着算
+                lx: (other.lastX != null ? (other.lastX + x) / 2 : x),
+                ly: (other.lastY != null ? (other.lastY + y) / 2 : y),
+            };
+            other.accX = 0; other.accY = 0;
+            api.debug.pairs = (api.debug.pairs || 0) + 1;
+            return;
+        }
+        if (pairScroll) { f.follower = true; return; }   // 已有一对:跟随但不产生输入
         if (bridge.ready()) bridge.move(x, y, 0, 0, 0);
+    }
+
+    // 把折算好的滚动增量合成 WheelEvent 发给画布(行模式)。acc 里有以像
+    // 素计的 ax/ay 累计,够一行发一行(带小数,平滑跟手)。v16 单指与
+    // v17 双指共用同一条发射路径,语义与桌面滚轮完全一致。
+    function fireWheel(acc, px, py) {
+        var LINE = 34;
+        if (Math.abs(acc.ax) < LINE && Math.abs(acc.ay) < LINE) return;
+        var wx = acc.ax / LINE, wy = acc.ay / LINE;
+        acc.ax = 0; acc.ay = 0;
+        api.debug.wheels = (api.debug.wheels || 0) + 1;
+        var c = canvasEl();
+        if (c) {
+            try {
+                c.dispatchEvent(new WheelEvent("wheel", {
+                    deltaX: wx, deltaY: wy, deltaZ: 0,
+                    deltaMode: 1,   // DOM_DELTA_LINE → winit LineDelta
+                    clientX: px, clientY: py, bubbles: true, cancelable: true,
+                }));
+            } catch (err) {
+                if (!isDeadClosure(err)) throw err;
+            }
+        }
     }
 
     function worldMove(f, x, y) {
@@ -1124,37 +1697,44 @@
         // 纯视角:buttons=0 + 真实增量(引擎只认 MouseMotion 的 movementX/Y)。
         var dx = x - (f.moveX != null ? f.moveX : x), dy = y - (f.moveY != null ? f.moveY : y);
         f.moveX = x; f.moveY = y;
-        if (f.gesture && bridge.ready()) bridge.move(x, y, 0, dx * sens, dy * sens);
-        else if (f.role === "world") {
-            api.debug.worldMoves = (api.debug.worldMoves || 0) + 1;
-            // v16:菜单/界面(背包、创造物品列表、设置页)单指拖动 = 滚轮。
-            // 游戏列表只吃 winit 挂在画布上的 wheel 监听,触屏拖动此前只是
-            // 移动鼠标光标,列表滚不动;把拖动增量折算成"行"(deltaMode=1,
-            // 约 34px 一行,与桌面滚轮一格同量级)合成 WheelEvent 发给画布。
-            // 游戏内(f.gesture)绝不发:那里拖动=转视角。不拿 bridge.ready()
-            // 当门槛:引擎换屏时会整套拆装指针监听器,滚轮监听是独立的,
-            // 没有指针监听≠没有滚轮监听,发给无人听就当无操作,无害。
-            f.accX = (f.accX || 0) + dx;
-            f.accY = (f.accY || 0) + dy;
-            var LINE = 34;
-            if (Math.abs(f.accX) >= LINE || Math.abs(f.accY) >= LINE) {
-                var c = canvasEl();
-                var wx = f.accX / LINE, wy = f.accY / LINE;   // 行数(带小数,平滑跟手)
-                f.accX = 0; f.accY = 0;
-                api.debug.wheels = (api.debug.wheels || 0) + 1;
-                if (c) {
-                    try {
-                        c.dispatchEvent(new WheelEvent("wheel", {
-                            deltaX: wx, deltaY: wy, deltaZ: 0,
-                            deltaMode: 1,   // DOM_DELTA_LINE → winit LineDelta
-                            clientX: x, clientY: y, bubbles: true, cancelable: true,
-                        }));
-                    } catch (err) {
-                        if (!isDeadClosure(err)) throw err;
-                    }
-                }
-            }
+        if (f.gesture) {
+            // 游戏内:拖动=纯视角。bridge 未就绪(标题界面引擎还没注册指针
+            // 监听)时也不准掉进下面的滚轮分支——游戏内绝不发滚轮。
+            if (bridge.ready()) bridge.move(x, y, 0, dx * sens, dy * sens);
+            return;
         }
+        if (f.role !== "world") return;
+        // v17:双指滚动 —— 两指质心的增量折算成行,光标不动;跟随指不算数。
+        if (f.pair && pairScroll) {
+            var n = 0, cx = 0, cy = 0;
+            for (var qk in fingers) {
+                var qo = fingers[qk];
+                if (qo && qo.pair && qo.lastX != null) { cx += qo.lastX; cy += qo.lastY; n++; }
+            }
+            if (n > 0) {
+                cx /= n; cy /= n;
+                pairScroll.ax += cx - pairScroll.lx;
+                pairScroll.ay += cy - pairScroll.ly;
+                pairScroll.lx = cx; pairScroll.ly = cy;
+                fireWheel(pairScroll, cx, cy);
+            }
+            return;
+        }
+        if (f.follower) return;
+        // v16:菜单/界面(背包、创造物品列表、设置页)单指拖动 = 滚轮。
+        // 游戏列表只吃 winit 挂在画布上的 wheel 监听,触屏拖动此前只是
+        // 移动鼠标光标,列表滚不动;把拖动增量折算成"行"(deltaMode=1,
+        // 约 34px 一行,与桌面滚轮一格同量级)合成 WheelEvent 发给画布。
+        // 游戏内(f.gesture)绝不发:那里拖动=转视角。不拿 bridge.ready()
+        // 当门槛:引擎换屏时会整套拆装指针监听器,滚轮监听是独立的,
+        // 没有指针监听≠没有滚轮监听,发给无人听就当无操作,无害。
+        f.accX = (f.accX || 0) + dx;
+        f.accY = (f.accY || 0) + dy;
+        // fireWheel 吃 {ax,ay},手指上存的是 accX/accY:过个临时对象,
+        // 发不完的零头再写回手指(下次接着算)。
+        var acc = { ax: f.accX, ay: f.accY };
+        fireWheel(acc, x, y);
+        f.accX = acc.ax; f.accY = acc.ay;
     }
 
     function worldUp(f, x, y) {
@@ -1167,6 +1747,21 @@
             if (dt < TAP_MS && !f.moved) tapPlace(x, y);
         }
         // 菜单轻点:真实按下/抬起已透传,无需处理。
+        // v17:滚动对里抬起一根 → 剩下的退回单指滚动(基线清零防跳变)。
+        if (f.pair && pairScroll) {
+            f.pair = false;
+            var rest = null;
+            for (var rk in fingers) {
+                var ro = fingers[rk];
+                if (ro && ro.pair && ro.id !== f.id) rest = ro;
+            }
+            if (rest) {
+                rest.pair = false;
+                rest.moveX = null; rest.moveY = null;   // 下一次 move 从零起步
+                rest.accX = pairScroll.ax; rest.accY = pairScroll.ay;
+            }
+            pairScroll = null;
+        }
     }
 
     function fingerDown(f, x, y) {
@@ -1210,6 +1805,10 @@
                     kp2.style.display = opening ? "block" : "none";
                 }
                 break;
+            case "mod":
+                // v17:模组市场开关。打开时松开移动/挖掘,合上把焦点还给游戏。
+                toggleMarket();
+                break;
             case "sprint":
                 sprintToggle = !sprintToggle;
                 fx("hz-sprint", sprintToggle);
@@ -1248,6 +1847,13 @@
         // 0a) 音频悬浮按钮/提示条(audio.js 的自救入口):原样放行,别当
         //     游戏手势吃掉(游戏内的触摸会被这里拦截以免"一直左键")。
         if (e.target && e.target.closest && e.target.closest("#hz-snd,#hz-sndhint")) return;
+        // 0a-2) v17 模组市场面板:面板内点按全部走 DOM 原生路径(点按反馈、
+        //     click、搜索框聚焦、软键盘、列表滚动都是默认行为),这里只把
+        //     传播掐断在窗口层(不让游戏/手势状态机收到),不 preventDefault。
+        if (e.target && e.target.closest && e.target.closest("#hz-market")) {
+            e.stopPropagation();
+            return;
+        }
         // 0) 设置面板:面板内的点按在这里直接处理(窗口捕获层不拦截就无法
         //    再传给面板,选项点按必须同层吃掉);面板外的点按先关面板。
         var panel = document.getElementById("hz-panel");
@@ -1308,7 +1914,7 @@
         // 1) 固定按钮:独占处理,掐断传播(按钮在画布之上,事件本也到不了画布)。
         var btn = [["hz-jump", "jump"], ["hz-sneak", "sneak"], ["hz-break", "break"],
                    ["hz-place", "place"], ["hz-drop", "drop"], ["hz-view", "view"],
-                   ["hz-inv", "inv"], ["hz-chat", "chat"], ["hz-kbd", "kbd"], ["hz-keys", "keys"], ["hz-pause", "pause"],
+                   ["hz-inv", "inv"], ["hz-chat", "chat"], ["hz-kbd", "kbd"], ["hz-keys", "keys"], ["hz-mod", "mod"], ["hz-pause", "pause"],
                    ["hz-sprint", "sprint"], ["hz-gear", "gear"], ["hz-full", "full"]];
         for (var i = 0; i < btn.length; i++) {
             if (inRect(rect(btn[i][0]), x, y, 12)) {
@@ -1361,6 +1967,7 @@
 
     function onMove(e) {
         if (e.pointerType !== "touch") return;
+        if (e.target && e.target.closest && e.target.closest("#hz-market")) { e.stopPropagation(); return; }
         var f = fingers[e.pointerId];
         if (!f) { e.preventDefault(); return; }
         switch (f.role) {
@@ -1394,6 +2001,7 @@
 
     function onUp(e) {
         if (e.pointerType !== "touch") return;
+        if (e.target && e.target.closest && e.target.closest("#hz-market")) { e.stopPropagation(); return; }
         var f = fingers[e.pointerId];
         if (!f) { e.preventDefault(); return; }
         delete fingers[e.pointerId];
@@ -1444,6 +2052,7 @@
         stopMine(0, 0);
         for (var c in held) key(c, false);
         fingers = {}; stickId = null; stickEnd();
+        pairScroll = null;
         sneakOn = false;
         sprintToggle = false; sprintStick = false; applySprint();
         fx("hz-sneak", false);

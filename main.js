@@ -420,6 +420,41 @@ async function main() {
     console.log(`Horizon: ${installed} files installed in ${Math.round(performance.now() - t0)} ms`);
 
     const root = await savedRoot();
+    // v17 模组市场(touch.js 顶栏"箱子"按钮):把 .hmod 文件装进游戏的
+    // 虚拟文件系统并持久化到浏览器存储(OPFS/IndexedDB)。路径与游戏内
+    // 一致(/horizon-mods/…):游戏自己的"设置 → 模组"页能看到并启用
+    // 它们,重启后依然在。root 为 null(浏览器拒绝存储)时仍可装进本次
+    // 会话的虚拟文件系统,只是重启会丢。
+    globalThis.__hzFiles = {
+        ready: () => !!(glue && root),
+        install: (path, bytes) => {
+            glue.horizon_install_saved_file(path, bytes, Date.now());
+            if (root) return apply(root, path, "file", bytes);
+            console.warn("Horizon: no browser storage, the mod won't survive a reload");
+            return Promise.resolve();
+        },
+        remove: (path) => {
+            if (root) return apply(root, path, "gone");
+            return Promise.resolve();
+        },
+        // 列出浏览器存储里某目录下的文件名("已装"列表用)。
+        list: async (dir) => {
+            const names = [];
+            if (root instanceof IDBDatabase) {
+                const pre = String(dir).replace(/^\/+|\/+$/g, "");
+                const store = root.transaction("files").objectStore("files");
+                const keys = await idbRequest(store.getAllKeys());
+                keys.forEach((k) => {
+                    const s = String(k).replace(/^\/+/, "");
+                    if (s.startsWith(`${pre}/`) && !s.slice(pre.length + 1).includes("/")) names.push(s.slice(pre.length + 1));
+                });
+            } else if (root) {
+                const d = await folder(root, dir.split("/").filter(Boolean), false);
+                if (d) for await (const [name, handle] of d.entries()) if (handle.kind === "file") names.push(name);
+            }
+            return names;
+        },
+    };
     if (root) {
         const t1 = performance.now();
         const saved = await loadSaved(glue, root, "");
