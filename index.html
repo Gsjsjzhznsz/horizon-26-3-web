@@ -87,7 +87,22 @@
     function isRuntimeTrap(text) {
         return /Unreachable code|RuntimeError|Aborted|unreachable/i.test(text);
     }
+    // v16:页面层 JS 错误(TypeError/ReferenceError 等来自 audio.js/touch.js/
+    // main.js 的编程 bug)不是 wasm 崩溃:重启救不了确定性 bug,只会变成
+    // 无限重启循环(真机曾因悬浮按钮空指针反复重启 70+ 次)。这类错误记
+    // 到控制台、游戏继续跑;真正的 wasm 陷阱(RuntimeError/Unreachable)
+    // 仍走自动重启。
+    function isPageLayerJsError(text, filename) {
+        return /\b(TypeError|ReferenceError|SyntaxError|RangeError|EvalError|URIError)\b/.test(text) ||
+            /audio\.js|touch\.js|main\.js|sw\.js|worker\.js|index\.html/.test(String(filename || ""));
+    }
     var crashes = Number(sessionStorage.getItem("horizon-crash") || 0);
+    // 计数是本会话的自救预算,不该跨版本携带:老版本可能留下超限值,
+    // 会让新版本第一次崩溃就直接进恢复面板。
+    if (crashes > 4 || !(crashes >= 0)) {
+        crashes = 0;
+        sessionStorage.removeItem("horizon-crash");
+    }
     var crashTimer = null, crashShown = false;
     function runtimeCrash(text) {
         if (crashShown) return;
@@ -129,6 +144,9 @@
             return;
         }
         if (isRuntimeTrap(msg)) runtimeCrash(msg + (e.filename ? "\n  at " + e.filename + ":" + (e.lineno || 0) : ""));
+        else if (isPageLayerJsError(msg, e && e.filename)) {
+            console.warn("Horizon: 页面层脚本错误(不影响游戏,不重启):", msg, (e && e.filename) || "");
+        }
         resetCrashes();
     });
     window.addEventListener("unhandledrejection", function (e) {
@@ -138,6 +156,9 @@
             return;
         }
         if (isRuntimeTrap(m)) runtimeCrash(m);
+        else if (isPageLayerJsError(m, "")) {
+            console.warn("Horizon: 页面层 Promise 异常(不影响游戏,不重启):", m);
+        }
         resetCrashes();
     });
     // 4) 画布尺寸跟随可视视口(手机浏览器的工具栏收展、键盘、旋转都会改变

@@ -1,4 +1,26 @@
-// MCPE(基岩版)像素复古触屏操控层 v15(输入法去输入条,直开系统键盘)。
+// MCPE(基岩版)像素复古触屏操控层 v16(虚拟键盘面板 + 菜单滚动 + 音频按钮崩溃根治)。
+//
+// ============ v16 核心:三个真机反馈 ============
+// 1) "点一下屏幕就报错重启(70+ 次) TypeError: null is not an object
+//    (evaluating 'chip.remove')" —— 真凶在 audio.js 的悬浮"开启声音"
+//    按钮:它悬浮在顶部居中 top:10px,恰好压住触屏 UI 的顶栏按钮(z 轴还
+//    更高),玩家点键盘/设置按钮实际点中它;它的 act 同时挂
+//    pointerdown/touchend/click 三条,唯一防线是 600ms 节流 —— 长按或慢
+//    抬手时 touchend 在 600ms 后到达,二次执行走到 chip.remove(),此时
+//    chip 已置 null → TypeError → 全局错误处理 → 重启循环。三路根治:
+//    audio.js act 空指针守卫+先摘监听再移除+按钮下移到控件行下方;
+//    index.html 全局错误处理增加页面层 JS 错误过滤器(这类错误只记
+//    console 不再重启游戏,wasm 陷阱仍照旧重启)。
+// 2) "许多触碰手势没有添加,怎么滑动" —— 游戏的背包/创造物品列表/设置页
+//    只吃鼠标滚轮(winit 挂在画布上的 wheel 监听),触屏拖动此前只是移动
+//    鼠标光标,列表根本滚不动。现在菜单/界面(非游戏内)单指拖动会把
+//    增量折算成行(deltaMode=1,约 34px 一行)合成 WheelEvent 发给画布,
+//    横向标签、纵向列表都能滚;游戏内拖动仍是纯转视角,不冲突。
+// 3) "虚拟键盘按键,点击展开合上" —— 顶栏新增网格按钮(Pojav 风格):
+//    点开一块 MCPE 风格虚拟键盘面板,覆盖顾不到的按键(全字母/数字行/
+//    Esc·Tab·Ctrl·Shift·F3·F5·退格·回车/方向键),点一下=按一下那个键
+//    (按下即发 keydown+keyup,与手势按键同路径),再点网格按钮合上。
+//    面板内点按不透传游戏;面板外点按先合上面板再继续正常路由。
 //
 // ============ v15 核心:干掉可见输入条 ============
 // v14 的输入法按钮会从屏幕底部弹一条 MCPE 式输入条(输入框+发送+×)。
@@ -110,13 +132,21 @@
         coarse = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
     } catch (e) {}
     var enabled = coarse || params.has("touch");
-    var api = { enabled: enabled, debug: { keys: 0, bridges: 0, taps: 0, traps: 0 } };
+    var api = { enabled: enabled, debug: { keys: 0, bridges: 0, taps: 0, traps: 0, wheels: 0, worldMoves: 0 } };
     window.__hzTouch = api;
 
     var sens = Number(params.get("touchsens")) || 1.0;
 
     // ================= 桥接层(始终安装,enabled 才转换) =================
     var RAW_ADD = EventTarget.prototype.addEventListener;
+    // v16 关键修复:v12 起这里就漏定义了 RAW_REM——包装过的
+    // removeEventListener(引擎拆监听器必经)一调用就抛
+    // "ReferenceError: RAW_REM is not defined"。引擎每次重建窗口/拆屏
+    // (开关聊天、进出背包、开菜单…)的拆监听全数失败:残留死闭包靠
+    // 守卫兜底,而抛出的 ReferenceError 不是死闭包错误,会被限流上报,
+    // 凑满即触发"游戏遇到内部错误,正在自动重启"——这正是真机上
+    // "点一下屏幕就报错重启(70+ 次)"与部分界面输入失灵的共同根源。
+    var RAW_REM = EventTarget.prototype.removeEventListener;
     var BRIDGE_TYPES = { pointerdown: 1, pointerup: 1, pointermove: 1, pointerover: 1, pointerout: 1 };
     // 其余游戏会注册的事件类型:不做触摸转换,但同样套一层守卫——引擎拆掉
     // 闭包却没走到 remove 时,真实事件(原生派发,外部拦不住异常)打中死闭包
@@ -398,8 +428,9 @@
     });
     ["touchstart", "touchmove", "touchend"].forEach(function (t) {
         RAW_ADD.call(document, t, function (e) {
-            // 隐藏键盘媒介输入框上放行:拦了 preventDefault iOS 就不弹软键盘了。
-            if (e.cancelable && !(e.target && e.target.closest && e.target.closest("#hz-chatinput"))) e.preventDefault();
+            // 隐藏键盘媒介输入框上放行:拦了 preventDefault iOS 就不弹软键盘了;
+            // v16 虚拟键盘面板内放行 touchmove:面板超高时才能自身滚动。
+            if (e.cancelable && !(e.target && e.target.closest && e.target.closest("#hz-chatinput,#hz-keyspanel"))) e.preventDefault();
         }, { capture: true, passive: false });
     });
     RAW_ADD.call(document, "dblclick", function (e) { e.preventDefault(); }, { capture: true });
@@ -417,6 +448,22 @@
     var held = {};
     var KEYTEXT = { KeyW: "w", KeyA: "a", KeyS: "s", KeyD: "d", ControlLeft: "Control", ShiftLeft: "Shift", Space: " ", KeyE: "e", KeyT: "t", KeyQ: "q", Escape: "Escape", F5: "F5", Digit1: "1", Digit2: "2", Digit3: "3", Digit4: "4", Digit5: "5", Digit6: "6", Digit7: "7", Digit8: "8", Digit9: "9" };
     var KEYCODE = { KeyW: 87, KeyA: 65, KeyS: 83, KeyD: 68, ControlLeft: 17, ShiftLeft: 16, Space: 32, KeyE: 69, KeyT: 84, KeyQ: 81, Escape: 27, F5: 116, Digit1: 49, Digit2: 50, Digit3: 51, Digit4: 52, Digit5: 53, Digit6: 54, Digit7: 55, Digit8: 56, Digit9: 57 };
+    // v16:全键盘键位(虚拟键盘面板用):字母/数字/符号/方向/F3/Tab 等。
+    // winit 主要读 e.code(物理键位),keyCode 尽量给标准值兜底。
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("").forEach(function (ch) {
+        var code = "Key" + ch;
+        KEYTEXT[code] = ch.toLowerCase();
+        KEYCODE[code] = 65 + (ch.charCodeAt(0) - 65);
+    });
+    [["Digit0", "0", 48], ["Minus", "-", 189], ["Equal", "=", 187],
+     ["Comma", ",", 188], ["Period", ".", 190], ["Slash", "/", 191],
+     ["Semicolon", ";", 186], ["Quote", "'", 222], ["Backslash", "\\", 220],
+     ["BracketLeft", "[", 219], ["BracketRight", "]", 221],
+     ["Tab", "Tab", 9], ["Backspace", "Backspace", 8], ["Enter", "Enter", 13],
+     ["ArrowUp", "ArrowUp", 38], ["ArrowDown", "ArrowDown", 40],
+     ["ArrowLeft", "ArrowLeft", 37], ["ArrowRight", "ArrowRight", 39],
+     ["F3", "F3", 114]]
+        .forEach(function (e3) { KEYTEXT[e3[0]] = e3[1]; KEYCODE[e3[0]] = e3[2]; });
     function codeToKey(code) { return KEYTEXT[code] || ""; }
 
     // 键盘事件:派发到 canvas 且冒泡——winit 的 WindowEvent 键盘监听器挂在
@@ -602,6 +649,16 @@
             "..###...",
             "........",
         ],
+        keys: [
+            "........",
+            "##.##.##",
+            "##.##.##",
+            "........",
+            "##.##.##",
+            "##.##.##",
+            "...##...",
+            "........",
+        ],
     };
     var css = [
         "#hzui{--hzs:1;--hzop:.42;position:fixed;inset:0;pointer-events:none;z-index:2147483000;",
@@ -634,6 +691,25 @@
         "#hz-pause{left:calc(8px*var(--hzs) + env(safe-area-inset-left));top:calc(8px*var(--hzs) + env(safe-area-inset-top));width:calc(40px*var(--hzs));height:calc(40px*var(--hzs))}",
         "#hz-chat{left:calc(64px*var(--hzs) + env(safe-area-inset-left));top:calc(8px*var(--hzs) + env(safe-area-inset-top));width:calc(40px*var(--hzs));height:calc(40px*var(--hzs))}",
         "#hz-kbd{left:calc(120px*var(--hzs) + env(safe-area-inset-left));top:calc(8px*var(--hzs) + env(safe-area-inset-top));width:calc(40px*var(--hzs));height:calc(40px*var(--hzs))}",
+        // v16:虚拟键盘面板开关(顶栏,输入法按钮右侧)。
+        "#hz-keys{left:calc(176px*var(--hzs) + env(safe-area-inset-left));top:calc(8px*var(--hzs) + env(safe-area-inset-top));width:calc(40px*var(--hzs));height:calc(40px*var(--hzs))}",
+        // v16:虚拟键盘面板(Pojav 风格):底部剪贴板上方,13 列网格,
+        // 高度随 --hzs;超高时可滚动(touchmove 放行,见下方全局拦截)。
+        "#hz-keyspanel{position:absolute;left:50%;transform:translateX(-50%);",
+        "  bottom:calc(120px*var(--hzs) + env(safe-area-inset-bottom));",
+        "  width:min(94vw,560px);max-height:44vh;overflow-y:auto;overscroll-behavior:contain;",
+        "  display:none;pointer-events:auto;z-index:2;padding:6px;box-sizing:border-box;",
+        "  background:rgba(12,12,14,.92);border:2px solid rgba(255,255,255,.6);",
+        "  box-shadow:0 0 0 2px rgba(0,0,0,.4)}",
+        "#hz-keyspanel .hz-krow{display:grid;grid-template-columns:repeat(13,1fr);gap:3px;margin:3px 0}",
+        "#hz-keyspanel .hz-key{pointer-events:auto;box-sizing:border-box;height:calc(34px*var(--hzs));",
+        "  display:flex;align-items:center;justify-content:center;",
+        "  background:rgba(16,16,16,.6);border:2px solid rgba(255,255,255,.5);color:#fff;",
+        "  font:600 calc(11px*var(--hzs))/1 system-ui,sans-serif;white-space:nowrap;overflow:hidden;",
+        "  -webkit-tap-highlight-color:rgba(0,0,0,0);user-select:none;-webkit-user-select:none}",
+        "#hz-keyspanel .hz-key.hz-on,#hz-keyspanel .hz-key:active{background:rgba(255,255,255,.38)}",
+        "#hz-keyspanel .hz-key.hz-wide{grid-column:span 2}",
+        "#hz-keyspanel .hz-key.hz-fn{font-size:calc(9px*var(--hzs))}",
         "#hz-sprint{right:calc(8px*var(--hzs) + env(safe-area-inset-right));top:calc(64px*var(--hzs) + env(safe-area-inset-top));width:calc(44px*var(--hzs));height:calc(44px*var(--hzs))}",
         "#hz-full{right:calc(8px*var(--hzs) + env(safe-area-inset-right));top:calc(8px*var(--hzs) + env(safe-area-inset-top));width:calc(40px*var(--hzs));height:calc(40px*var(--hzs))}",
         "#hz-gear{right:calc(64px*var(--hzs) + env(safe-area-inset-right));top:calc(8px*var(--hzs) + env(safe-area-inset-top));width:calc(40px*var(--hzs));height:calc(40px*var(--hzs))}",
@@ -670,6 +746,7 @@
         "#hzui.hz-lefty #hz-pause{left:auto;right:calc(8px*var(--hzs) + env(safe-area-inset-right));top:calc(8px*var(--hzs) + env(safe-area-inset-top))}",
         "#hzui.hz-lefty #hz-chat{left:auto;right:calc(64px*var(--hzs) + env(safe-area-inset-right));top:calc(8px*var(--hzs) + env(safe-area-inset-top))}",
         "#hzui.hz-lefty #hz-kbd{left:auto;right:calc(120px*var(--hzs) + env(safe-area-inset-right));top:calc(8px*var(--hzs) + env(safe-area-inset-top))}",
+        "#hzui.hz-lefty #hz-keys{left:auto;right:calc(176px*var(--hzs) + env(safe-area-inset-right));top:calc(8px*var(--hzs) + env(safe-area-inset-top))}",
         "#hzui.hz-lefty #hz-sprint{right:auto;left:calc(8px*var(--hzs) + env(safe-area-inset-left));top:calc(64px*var(--hzs) + env(safe-area-inset-top))}",
         "#hzui.hz-lefty #hz-full{right:auto;left:calc(8px*var(--hzs) + env(safe-area-inset-left));top:calc(8px*var(--hzs) + env(safe-area-inset-top))}",
         "#hzui.hz-lefty #hz-gear{right:auto;left:calc(64px*var(--hzs) + env(safe-area-inset-left));top:calc(8px*var(--hzs) + env(safe-area-inset-top))}",
@@ -695,11 +772,13 @@
         '<div id="hz-pause" class="hz-b"></div>' +
         '<div id="hz-chat" class="hz-b"></div>' +
         '<div id="hz-kbd" class="hz-b"></div>' +
+        '<div id="hz-keys" class="hz-b"></div>' +
         '<div id="hz-sprint" class="hz-b"></div>' +
         '<div id="hz-full" class="hz-b"></div>' +
         '<div id="hz-gear" class="hz-b"></div>' +
         '<input id="hz-chatinput" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send">' +
         '<div id="hz-toast"></div>' +
+        '<div id="hz-keyspanel"></div>' +
         '<div id="hz-panel">' +
         '  <div class="hz-row"><span class="hz-lab">控件大小</span><span class="hz-opts" data-set="scale">' +
         '    <span class="hz-opt" data-v="0.85">小</span><span class="hz-opt" data-v="1">标准</span>' +
@@ -719,11 +798,43 @@
     (document.body || document.documentElement).appendChild(ui);
     [["hz-jump", "jump"], ["hz-sneak", "sneak"], ["hz-break", "break"], ["hz-place", "place"],
      ["hz-drop", "drop"], ["hz-view", "view"], ["hz-inv", "inv"], ["hz-pause", "pause"],
-     ["hz-chat", "chat"], ["hz-kbd", "kbd"], ["hz-sprint", "sprint"], ["hz-full", "full"], ["hz-gear", "gear"]]
+     ["hz-chat", "chat"], ["hz-kbd", "kbd"], ["hz-keys", "keys"], ["hz-sprint", "sprint"], ["hz-full", "full"], ["hz-gear", "gear"]]
         .forEach(function (p) {
             var el = document.getElementById(p[0]);
             if (el) el.appendChild(pixIcon(ICONS[p[1]], 3));
         });
+    // v16:虚拟键盘面板内容 —— 功能行/数字行/QWERTY 三排。data-code 是
+    // 发给游戏的 KeyboardEvent.code(与桌面物理键一致),标签尽量短。
+    (function buildKeysPanel() {
+        var panel = document.getElementById("hz-keyspanel");
+        if (!panel) return;
+        var rows = [
+            [["Esc", "Escape"], ["Tab", "Tab", 1], ["Ctrl", "ControlLeft", 1], ["Shift", "ShiftLeft", 1],
+             ["F3", "F3"], ["F5", "F5"], ["\u232b", "Backspace", 1], ["\u21b5", "Enter", 1],
+             ["\u2190", "ArrowLeft"], ["\u2191", "ArrowUp"], ["\u2193", "ArrowDown"], ["\u2192", "ArrowRight"]],
+            [["1", "Digit1"], ["2", "Digit2"], ["3", "Digit3"], ["4", "Digit4"], ["5", "Digit5"],
+             ["6", "Digit6"], ["7", "Digit7"], ["8", "Digit8"], ["9", "Digit9"], ["0", "Digit0"],
+             ["-", "Minus"], ["=", "Equal"], ["/", "Slash"]],
+            [["Q", "KeyQ"], ["W", "KeyW"], ["E", "KeyE"], ["R", "KeyR"], ["T", "KeyT"], ["Y", "KeyY"],
+             ["U", "KeyU"], ["I", "KeyI"], ["O", "KeyO"], ["P", "KeyP"]],
+            [["A", "KeyA"], ["S", "KeyS"], ["D", "KeyD"], ["F", "KeyF"], ["G", "KeyG"], ["H", "KeyH"],
+             ["J", "KeyJ"], ["K", "KeyK"], ["L", "KeyL"]],
+            [["Z", "KeyZ"], ["X", "KeyX"], ["C", "KeyC"], ["V", "KeyV"], ["B", "KeyB"], ["N", "KeyN"],
+             ["M", "KeyM"], [",", "Comma"], [".", "Period"]],
+        ];
+        rows.forEach(function (row) {
+            var div = document.createElement("div");
+            div.className = "hz-krow";
+            row.forEach(function (k) {
+                var b = document.createElement("div");
+                b.className = "hz-key" + (k[2] ? " hz-wide" : "");
+                b.textContent = k[0];
+                b.setAttribute("data-code", k[1]);
+                div.appendChild(b);
+            });
+            panel.appendChild(div);
+        });
+    })();
     var showTimer = setInterval(function () {
         if (canvasEl()) { ui.style.display = ""; applyScale(); clearInterval(showTimer); }
     }, 500);
@@ -1007,12 +1118,43 @@
     }
 
     function worldMove(f, x, y) {
+        api.debug.wmEntry = (api.debug.wmEntry || 0) + 1;
         f.lastX = x; f.lastY = y;
         if (Math.abs(x - f.x0) > MOVE_PX || Math.abs(y - f.y0) > MOVE_PX) f.moved = true;
         // 纯视角:buttons=0 + 真实增量(引擎只认 MouseMotion 的 movementX/Y)。
         var dx = x - (f.moveX != null ? f.moveX : x), dy = y - (f.moveY != null ? f.moveY : y);
         f.moveX = x; f.moveY = y;
         if (f.gesture && bridge.ready()) bridge.move(x, y, 0, dx * sens, dy * sens);
+        else if (f.role === "world") {
+            api.debug.worldMoves = (api.debug.worldMoves || 0) + 1;
+            // v16:菜单/界面(背包、创造物品列表、设置页)单指拖动 = 滚轮。
+            // 游戏列表只吃 winit 挂在画布上的 wheel 监听,触屏拖动此前只是
+            // 移动鼠标光标,列表滚不动;把拖动增量折算成"行"(deltaMode=1,
+            // 约 34px 一行,与桌面滚轮一格同量级)合成 WheelEvent 发给画布。
+            // 游戏内(f.gesture)绝不发:那里拖动=转视角。不拿 bridge.ready()
+            // 当门槛:引擎换屏时会整套拆装指针监听器,滚轮监听是独立的,
+            // 没有指针监听≠没有滚轮监听,发给无人听就当无操作,无害。
+            f.accX = (f.accX || 0) + dx;
+            f.accY = (f.accY || 0) + dy;
+            var LINE = 34;
+            if (Math.abs(f.accX) >= LINE || Math.abs(f.accY) >= LINE) {
+                var c = canvasEl();
+                var wx = f.accX / LINE, wy = f.accY / LINE;   // 行数(带小数,平滑跟手)
+                f.accX = 0; f.accY = 0;
+                api.debug.wheels = (api.debug.wheels || 0) + 1;
+                if (c) {
+                    try {
+                        c.dispatchEvent(new WheelEvent("wheel", {
+                            deltaX: wx, deltaY: wy, deltaZ: 0,
+                            deltaMode: 1,   // DOM_DELTA_LINE → winit LineDelta
+                            clientX: x, clientY: y, bubbles: true, cancelable: true,
+                        }));
+                    } catch (err) {
+                        if (!isDeadClosure(err)) throw err;
+                    }
+                }
+            }
+        }
     }
 
     function worldUp(f, x, y) {
@@ -1058,6 +1200,16 @@
             case "pause": tap("Escape"); break;
             case "drop": tap("KeyQ"); break;
             case "view": tap("F5"); break;
+            case "keys":
+                // v16:虚拟键盘面板开关(点开/合上)。展开时松开移动/挖掘,
+                // 避免按键时角色还在跑跳;焦点始终留给游戏。
+                var kp2 = document.getElementById("hz-keyspanel");
+                if (kp2) {
+                    var opening = kp2.style.display !== "block";
+                    if (opening) releaseAll();
+                    kp2.style.display = opening ? "block" : "none";
+                }
+                break;
             case "sprint":
                 sprintToggle = !sprintToggle;
                 fx("hz-sprint", sprintToggle);
@@ -1091,6 +1243,7 @@
 
     function onDown(e) {
         if (e.pointerType !== "touch") return;
+        api.debug.downSeen = (api.debug.downSeen || 0) + 1;
         var x = e.clientX, y = e.clientY;
         // 0a) 音频悬浮按钮/提示条(audio.js 的自救入口):原样放行,别当
         //     游戏手势吃掉(游戏内的触摸会被这里拦截以免"一直左键")。
@@ -1115,11 +1268,38 @@
             return;
         }
         if (panelOpen) panel.style.display = "none";
+        // 0b-2) v16 虚拟键盘面板:展开时,面板内点按=按一下那个键(按下即
+        //      发 keydown+keyup);面板外点按先合上面板,再继续正常路由。
+        //      点在面板开关按钮上则不在这里处理,放行给按钮分支去切换
+        //      (否则会"合上又立刻展开"永远关不掉)。
+        var kpanel = document.getElementById("hz-keyspanel");
+        if (kpanel && kpanel.style.display === "block" && !inRect(rect("hz-keys"), x, y, 12)) {
+            if (inRect(rect("hz-keyspanel"), x, y, 8)) {
+                e.preventDefault();
+                e.stopPropagation();
+                fingers[e.pointerId] = { role: "keyspan", id: e.pointerId };
+                var keyEl = (e.target && e.target.closest && e.target.closest(".hz-key")) || null;
+                if (!keyEl) {
+                    var under = document.elementFromPoint(x, y);
+                    if (under && under.closest) keyEl = under.closest(".hz-key");
+                }
+                if (keyEl && keyEl.getAttribute("data-code")) {
+                    tap(keyEl.getAttribute("data-code"));
+                    keyEl.classList.add("hz-on");
+                    (function (el) {
+                        setTimeout(function () { el.classList.remove("hz-on"); }, 130);
+                    })(keyEl);
+                }
+                return;
+            }
+            kpanel.style.display = "none";
+        }
         // 0b) 键盘输入中(v15 已无输入条):点屏幕任意处 = 收摊 —— 收起
         //     软键盘、Escape 关掉游戏聊天屏,焦点还给游戏。媒介输入框是
         //     1px 不可见元素,无需任何命中检测;真打字路径是软键盘→input
         //     事件,不走 pointerdown。
         if (chatMode) {
+            api.debug.branch = "chatMode";
             e.preventDefault();
             e.stopPropagation();
             closeChatbar(false);
@@ -1128,10 +1308,11 @@
         // 1) 固定按钮:独占处理,掐断传播(按钮在画布之上,事件本也到不了画布)。
         var btn = [["hz-jump", "jump"], ["hz-sneak", "sneak"], ["hz-break", "break"],
                    ["hz-place", "place"], ["hz-drop", "drop"], ["hz-view", "view"],
-                   ["hz-inv", "inv"], ["hz-chat", "chat"], ["hz-kbd", "kbd"], ["hz-pause", "pause"],
+                   ["hz-inv", "inv"], ["hz-chat", "chat"], ["hz-kbd", "kbd"], ["hz-keys", "keys"], ["hz-pause", "pause"],
                    ["hz-sprint", "sprint"], ["hz-gear", "gear"], ["hz-full", "full"]];
         for (var i = 0; i < btn.length; i++) {
             if (inRect(rect(btn[i][0]), x, y, 12)) {
+                api.debug.branch = "btn:" + btn[i][0];
                 e.preventDefault();
                 e.stopPropagation();
                 focusGame();
@@ -1157,6 +1338,7 @@
         if (locked) {
             var slot = hotbarSlot(x, y);
             if (slot) {
+                api.debug.branch = "hotbar";
                 e.preventDefault();
                 e.stopPropagation();
                 fingers[e.pointerId] = { role: "hotbar", x: x, y: y, id: e.pointerId, slot: slot };
@@ -1173,6 +1355,7 @@
         focusGame();
         var wf = { role: "world", id: e.pointerId, gesture: gesture };
         fingers[e.pointerId] = wf;
+        api.debug.lastDown = { x: x, y: y, gesture: gesture, pid: e.pointerId };
         worldDown(wf, x, y);
     }
 
@@ -1188,7 +1371,7 @@
                 break;
             }
             case "jump": case "sneak": case "break": case "place": case "inv": case "chat":
-            case "kbd": case "pause": case "drop": case "view": case "sprint": case "full": case "gear":
+            case "kbd": case "keys": case "keyspan": case "pause": case "drop": case "view": case "sprint": case "full": case "gear":
                 e.preventDefault();
                 e.stopPropagation();
                 break;
@@ -1269,6 +1452,11 @@
         placeTimers = [];
         var panel = document.getElementById("hz-panel");
         if (panel) panel.style.display = "none";
+        var kpanel = document.getElementById("hz-keyspanel");
+        if (kpanel && document.activeElement && document.activeElement.id !== "hz-chatinput") {
+            // 切后台/失焦时合上虚拟键盘面板(输入法键盘打开时例外:别打断打字)。
+            kpanel.style.display = "none";
+        }
     }
     RAW_ADD.call(window, "blur", releaseAll);
     RAW_ADD.call(document, "visibilitychange", function () { if (document.hidden) releaseAll(); });

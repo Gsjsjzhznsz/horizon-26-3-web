@@ -401,12 +401,21 @@ function ensureChip() {
     chip.type = "button";
     chip.textContent = isIOS ? "开启声音(iPhone/iPad)" : "开启声音";
     chip.style.cssText =
-        "position:fixed;left:50%;top:calc(10px + env(safe-area-inset-top));transform:translateX(-50%);" +
+        // v16:下移到控件行下方(顶栏那一行是暂停/聊天/键盘/设置按钮)。
+        // 此前按钮悬浮在 top:10px 居中,恰好压住触屏 UI 的键盘/设置按钮——
+        // 玩家点顶栏按钮实际点到的是它,再叠加 chip 双触发空指针,
+        // 表现为“点一下屏幕就报错重启”。
+        "position:fixed;left:50%;top:calc(64px + env(safe-area-inset-top));transform:translateX(-50%);" +
         "z-index:2147483100;pointer-events:auto;padding:10px 18px;background:rgba(16,16,16,.55);" +
         "border:2px solid rgba(255,255,255,.7);color:#fff;font:600 14px/1 system-ui,sans-serif;" +
         "box-shadow:0 0 0 2px rgba(0,0,0,.3);-webkit-tap-highlight-color:rgba(0,0,0,0)";
     let acted = 0;
     const act = (e) => {
+        // v16:chip 已被上一次触发收摊(null)时绝不二次进入——iOS 上同一根
+        // 手指的 pointerdown/touchend(尤其长按>600ms 抬手)会先后打中同一条
+        // 已摘除节点的监听,此前第二次会走到 chip.remove() 并抛
+        // "TypeError: null is not an object (evaluating 'chip.remove')"。
+        if (!chip) return;
         // 点按本身就是用户手势:resume 必须同步发生在这一处理器里。
         // iOS 老版本只认 touchend/click 的激活,三条路都接住。
         e.preventDefault();
@@ -414,6 +423,7 @@ function ensureChip() {
         const now = Date.now();
         if (now - acted < 600) return;
         acted = now;
+        const node = chip;   // 捕住本节点:后续统一摘监听、移除
         unlock();          // v7:内含 audioSession 重申 + 伴播起播
         for (const ctx of contexts) prime(ctx);
         if (!contexts.length) {
@@ -428,8 +438,11 @@ function ensureChip() {
             for (const ctx of contexts) testTone(ctx);
         }
         chipDismissed = true;
-        chip.remove();
-        chip = null;
+        // 先摘掉三条监听再移除节点:长按/慢抬手的 touchend、以及迟到的
+        // click 都不再能打进已收摊的处理器(双保险,上面 !chip 也是)。
+        ["pointerdown", "touchend", "click"].forEach((t) => node.removeEventListener(t, act));
+        node.remove();
+        if (chip === node) chip = null;
         // 2 秒后仍无 running 上下文:多半是 iPhone 静音键/媒体音量。
         setTimeout(() => {
             if (!contexts.some((c) => c.state === "running")) {

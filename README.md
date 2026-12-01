@@ -162,6 +162,43 @@ wasm 崩溃 →"游戏遇到内部错误,正在自动重启"＝真机上"按一�
 键盘派发全部 0 错误、不再自动重启；13+ 个残留死监听器被守卫自动修剪；
 AudioContext 采样率被拒→重试成功。wasm 本体哈希不变（`046b554bde911342`）。
 
+### v16 · 虚拟键盘面板 + 菜单滚动 + 音频按钮崩溃根治（touch.js v16 / audio.js v8 / index.html）
+
+- **v12 遗留地雷拔除（重大）**：v12 的监听器生命周期对齐漏定义了
+  `RAW_REM`（原始 removeEventListener 的保存）——包装过的
+  `removeEventListener` 一调用就抛 `ReferenceError: RAW_REM is not
+  defined`。引擎每次拆屏/重建窗口（开关聊天、进出背包、开菜单…）逐个
+  摘监听器全数失败：残留死闭包靠守卫兜底，但抛出的 ReferenceError 不是
+  死闭包错误，会被桥限流上报，凑满即触发"游戏遇到内部错误,正在自动
+  重启"；拆装失败也会让部分界面输入失灵。定义 `RAW_REM` 后拆装真正
+  生效,配合 v12 的对称翻译（原始函数→wrapped 才摘得掉）完整闭环。
+- **"点一下屏幕就报错重启（70+ 次）"根治**：真凶是 audio.js 的悬浮
+  "开启声音"按钮——它悬浮在顶部居中（top:10px），恰好压住触屏 UI 顶栏的
+  键盘/设置按钮（z 轴还更高），玩家点顶栏实际点中它；其 `act` 同时挂
+  `pointerdown/touchend/click` 三条监听，唯一防线是 600ms 节流——长按或
+  慢抬手时 `touchend` 在 600ms 后到达，二次执行走到 `chip.remove()`，
+  此时 `chip` 已置 `null` → `TypeError: null is not an object (evaluating
+  'chip.remove')` → 全局错误处理 → 反复重启。三路根治：
+  1. audio.js：`act` 开头空指针守卫 + 先摘三条监听再移除节点（双保险）；
+  2. audio.js：按钮下移到 `top:64px`（控件行下方），不再遮挡/劫持顶栏按钮；
+  3. index.html：全局错误处理加**页面层 JS 错误过滤器**——`TypeError/
+     ReferenceError/SyntaxError/RangeError` 或来自页面文件的错误只记
+     console，不再重启游戏（重启救不了确定性 JS bug，只会无限循环）；
+     真正的 wasm 陷阱（RuntimeError/Unreachable）仍照旧自动重启。
+     另：崩溃计数跨版本残留超限时自动清零，避免直接进恢复面板。
+- **菜单/界面拖动滚动（"怎么滑动"）**：游戏的背包、创造物品列表、设置页
+  只吃鼠标滚轮（winit 挂在画布上的 wheel 监听），触屏拖动此前只是移动
+  鼠标光标，列表滚不动。现在非游戏内单指拖动把增量折算成"行"
+  （`deltaMode=1`，约 34px 一行）合成 `WheelEvent` 发给画布，纵向列表、
+  横向标签都能滚；游戏内拖动仍是纯转视角，互不干扰。
+- **虚拟键盘面板（Pojav 风格，点开/合上）**：顶栏新增网格按钮（输入法
+  按钮右侧），点开一块 MCPE 风格键盘面板，覆盖之前顾及不到的按键：
+  Esc/Tab/Ctrl/Shift/F3/F5/退格/回车/方向键 + 数字行（含 `-` `=` `/`）+
+  全字母 QWERTY。点一下＝按一下那个键（与手势按键同路径发
+  keydown+keyup，winit 主要读 `e.code`），键帽按下高亮，再点网格按钮
+  合上；面板外点按先合上面板再继续正常路由；面板超高（小屏横屏）可
+  自身滚动。KEYTEXT/KEYCODE 扩展为全键盘（字母/数字/符号/方向/F3/Tab）。
+
 ### v13–v15 · iOS 无声根治 v3（audio.js v7）+ 输入法（touch.js v14→v15）
 
 - **iOS 无声根治 v3（audio.js v7）**：检索确认 iOS 17~26 的"音频会话"层
