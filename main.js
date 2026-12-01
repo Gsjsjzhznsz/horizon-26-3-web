@@ -130,7 +130,20 @@ async function download(url, label) {
 // that is refused, in IndexedDB instead, one record per path.
 async function savedRoot() {
     try {
-        return await (await navigator.storage.getDirectory()).getDirectoryHandle("horizon", { create: true });
+        const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle("horizon", { create: true });
+        // 能力探测:旧 iOS Safari 的 OPFS 只有 worker 里的同步句柄,主线程
+        // 没有 createWritable,写入会在半路失败。探测不过就整个会话退回
+        // IndexedDB(读写枚举都支持),避免"装一半"。
+        try {
+            const probe = await dir.getFileHandle(".hz-cap-probe", { create: true });
+            const w = await probe.createWritable();
+            await w.close();
+            await dir.removeEntry(".hz-cap-probe").catch(() => {});
+        } catch (e) {
+            console.warn(`Horizon: OPFS can't write from this page (${e}); using IndexedDB instead`);
+            return await idbOpen();
+        }
+        return dir;
     } catch (e) {
         try {
             return await idbOpen();
@@ -428,6 +441,18 @@ async function main() {
     globalThis.__hzFiles = {
         ready: () => !!(glue && root),
         install: (path, bytes) => {
+            // 游戏的 saved 安装器要求父目录先注册(boot.tar 里没有
+            // horizon-mods/、resourcepacks/ 这些目录):先把每一层祖先
+            // 目录 horizon_install_saved_dir 进去,再放文件。目录注册幂
+            // 等,重复调用无副作用;不补这一步,文件会被静默丢弃——
+            // 页面侧"已装"列表读浏览器存储看不见这个问题,游戏侧却
+            // 从来没收到过文件(v18 之前资源包"下了却没装上"的根源)。
+            const parts = String(path).split("/").filter(Boolean);
+            for (let i = 1; i < parts.length; i++) {
+                try {
+                    glue.horizon_install_saved_dir("/" + parts.slice(0, i).join("/"));
+                } catch (e) {}
+            }
             glue.horizon_install_saved_file(path, bytes, Date.now());
             if (root) return apply(root, path, "file", bytes);
             console.warn("Horizon: no browser storage, the mod won't survive a reload");
@@ -436,6 +461,11 @@ async function main() {
         remove: (path) => {
             if (root) return apply(root, path, "gone");
             return Promise.resolve();
+        },
+        // 读回一个文件(装完校验用):Uint8Array 或 null。
+        read: async (path) => {
+            if (root) return readSaved(root, path);
+            return null;
         },
         // 列出浏览器存储里某目录下的文件名("已装"列表用)。
         list: async (dir) => {

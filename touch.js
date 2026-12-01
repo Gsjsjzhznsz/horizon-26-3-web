@@ -1,4 +1,30 @@
-// MCPE(基岩版)像素复古触屏操控层 v18(模组市场接入 Modrinth 资源包源)。
+// MCPE(基岩版)像素复古触屏操控层 v19(市场接入 Sunrise 注册表 v2+图片预览+筛选+真实下载)。
+//
+// ============ v19 核心:三件套 ============
+// 1) “模组列表依旧不行” —— 旧 Horizon 注册表(horizon-rust.github.io)连同
+//    整个组织已死,游戏也被社区接棒 fork 成 Sunrise(sunrise-org/sunrise,
+//    playsunrise.net),新注册表活着:Sunrise 注册表 v2
+//    (sunrise-org.github.io/sunrise-mods/v2/index.json,CORS 全开,
+//    125 个项目/19 个分类,人工审核,每版带 sha256)。模组标签现在直连
+//    新注册表:列表/搜索/分类筛选/详情(描述+截图画廊)/版本列表,一键
+//    安装=下载(带进度)→sha256 校验→.smod 清单改名 horizon-mod.toml
+//    重打包为 .hmod→写 /horizon-mods/→写启用列表 /horizon-mods.txt
+//    (mod.<id>:true,与桌面启动器同款)。注:123/125 是原生 Rust 模组,
+//    只能桌面启动器编译加载,面板会明确拒装;2 个内容模组已内置镜像
+//    (market/smods/,GitHub release 资产无 CORS 头,浏览器直连下载不了,
+//    新内容模组等下次更新时补充内置)。
+// 2) 资源包“图片预览/筛选/下载一下子就完了其实没下好” —— ①详情页新增
+//    截图画廊(Modrinth /project gallery)+全屏灯箱;②新增排序/分类/
+//    版本三个筛选(Modrinth facets);③下载改流式读取(按 Content-Length
+//    显示真实进度与字节数),SHA-1/SHA-512 校验后写入,再读回对字节数,
+//    不符就报错——不再“瞬间完成”;修复根因还有 main.js:游戏的存档装
+//    入器要求父目录先注册(/resourcepacks/、/horizon-mods/ 不在 boot.tar
+//    里,不补装目录文件会被静默丢弃,页面侧“已装”列表读的是浏览器存
+//    储所以一直显示正常),现在安装前逐层补注册父目录,并新增
+//    __hzFiles.read 读回校验;OPFS 无 createWritable 的旧 iOS 整体回退
+//    IndexedDB。
+// 3) 联机 —— wasm 胶水自带 Eaglercraft 同款全套网络栈(直连 ws(s)://、
+//    EaglerSPRelay 协议中继+WebRTC 数据通道共享世界),README 补操作指南。
 //
 // ============ v18 核心:“那其他安卓/iOS 的启动器是怎么有模组市场的” ============
 // 官方文档(playhorizon.dev/docs/mods)说得明白:市场不在游戏里,在启动器
@@ -825,6 +851,20 @@
         "  flex-direction:column;padding:14px;overflow-y:auto;-webkit-overflow-scrolling:touch;color:#fff}",
         "#hz-market .hz-mk-foot{display:flex;align-items:center;gap:6px;padding:8px 12px;flex-wrap:wrap;",
         "  border-top:2px solid rgba(255,255,255,.32);flex:none}",
+        "#hz-market .hz-mk-badge.hz-native{border-color:rgba(255,170,80,.9);color:#ffc999}",
+        "#hz-market .hz-mk-badge.hz-content{border-color:rgba(120,220,140,.9);color:#bff0cc}",
+        "#hz-market .hz-mk-filters{display:flex;gap:6px;padding:0 12px 6px;flex-wrap:wrap;flex:none}",
+        "#hz-market .hz-mk-sel{flex:1;min-width:96px;height:30px;box-sizing:border-box;padding:0 6px;",
+        "  background:rgba(20,20,24,.9);border:2px solid rgba(255,255,255,.45);color:#fff;",
+        "  font:600 12px/1 system-ui,sans-serif;-webkit-appearance:none;appearance:none}",
+        "#hz-market .hz-mk-shot{width:104px;height:60px;flex:none;border:2px solid rgba(255,255,255,.4);",
+        "  background:rgba(255,255,255,.12);object-fit:cover;image-rendering:auto}",
+        "#hz-market .hz-mk-gallery{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}",
+        "#hz-market .hz-mk-light{position:fixed;inset:0;z-index:2147483645;display:none;",
+        "  background:rgba(0,0,0,.92);align-items:center;justify-content:center}",
+        "#hz-market .hz-mk-light img{max-width:96vw;max-height:88vh;object-fit:contain}",
+        "#hz-market .hz-mk-bar{height:6px;margin:6px 0;background:rgba(255,255,255,.14);display:none}",
+        "#hz-market .hz-mk-bar>div{height:100%;width:0;background:rgba(140,220,255,.9)}",
         "#hz-sprint{right:calc(8px*var(--hzs) + env(safe-area-inset-right));top:calc(64px*var(--hzs) + env(safe-area-inset-top));width:calc(44px*var(--hzs));height:calc(44px*var(--hzs))}",
         "#hz-full{right:calc(8px*var(--hzs) + env(safe-area-inset-right));top:calc(8px*var(--hzs) + env(safe-area-inset-top));width:calc(40px*var(--hzs));height:calc(40px*var(--hzs))}",
         "#hz-gear{right:calc(64px*var(--hzs) + env(safe-area-inset-right));top:calc(8px*var(--hzs) + env(safe-area-inset-top));width:calc(40px*var(--hzs));height:calc(40px*var(--hzs))}",
@@ -1201,29 +1241,43 @@
         }
     }
 
-    // ---------- v17 模组市场 ----------
-    // 游戏 wasm 自带在线市场("浏览模组"),读 wasm 内硬编码的官方注册表
-    // horizon-rust.github.io/horizon-mods/index.json —— 该地址(连同整个
-    // horizon-rust 组织)当前线上 404,游戏内浏览只会得到"无法读取模组注
-    // 册表"。这里把市场搬到页面侧:注册表按 官方→jsDelivr→raw 镜像链依
-    // 次尝试,另支持自定义镜像;本地 .hmod 安装、已装管理、sha256 校验、
-    // 重启生效。文件落进游戏虚拟文件系统 /horizon-mods/(main.js 暴露的
-    // __hzFiles 负责 OPFS/IndexedDB 持久化),游戏自己的"模组"页能看到
-    // 并启用它们。wasm 本体不动。
-    var MK_REG_URLS = [
-        "https://horizon-rust.github.io/horizon-mods/index.json",  // wasm 内置官方地址
-        "https://cdn.jsdelivr.net/gh/horizon-rust/horizon-mods@main/index.json", // 镜像:jsDelivr
-        "https://raw.githubusercontent.com/horizon-rust/horizon-mods/main/index.json", // 镜像:raw
+    // ---------- v19 模组市场 ----------
+    // 模组:Sunrise 注册表 v2(sunrise-org.github.io/sunrise-mods/v2/index.json,
+    // 游戏社区接棒 fork sunrise-org/sunrise 的官方注册表,CORS 全开、人工审核、
+    // 每版带 sha256;旧 Horizon 注册表 horizon-rust.github.io 已随组织死亡,
+    // 镜像链保留在链尾兜底)。安装链路与桌面启动器同款:下载→sha256 校验→
+    // .smod 清单改名 horizon-mod.toml 重打包为 .hmod→写 /horizon-mods/<id>.hmod
+    // →写启用列表 /horizon-mods.txt(mod.<id>:true)→重启游戏生效。
+    // GitHub release 资产没有 CORS 头,浏览器直连下载不了,所以内容模组走
+    // 内置镜像(market/smods/,随本仓 Pages 同源分发),新模组等下次更新内置。
+    // 资源包:Modrinth(与 wasm 内置浏览器同款端点),v19 加排序/分类/版本
+    // 筛选、详情截图画廊+灯箱、流式下载进度、哈希校验+读回验证。
+    var SUN_REG_URLS = [
+        "https://sunrise-org.github.io/sunrise-mods/v2/index.json",
     ];
+    var MK_REG_URLS = [
+        "https://horizon-rust.github.io/horizon-mods/index.json",  // 旧 wasm 内置地址(已死,兜底)
+        "https://cdn.jsdelivr.net/gh/horizon-rust/horizon-mods@main/index.json",
+        "https://raw.githubusercontent.com/horizon-rust/horizon-mods/main/index.json",
+    ];
+    // 内容模组内置镜像(mod id → 版本 → 本仓相对路径)。GitHub Pages 同源,
+    // 无 CORS 问题;更新注册表内容时随发布补充。
+    var VENDORED_SMODS = {
+        "mcwtrpdoors": { "1.1.6": "market/smods/mcwtrpdoors-1.1.6.smod" },
+        "jrftl": { "0.1.1": "market/smods/jrftl-0.1.1.smod" },
+    };
     var mkBuilt = false;
     var mkMode = "browse";   // browse=浏览 / installed=已装列表(两源共用)
-    var mkSrc = "mods";      // v18:mods=模组(注册表) / packs=资源包(Modrinth)
-    var mkState = { entries: [], regBase: "", installed: [], loaded: false };
+    var mkSrc = "mods";      // mods=模组(Sunrise 注册表) / packs=资源包(Modrinth)
+    var mkState = { entries: [], regBase: "", installed: [], loaded: false, v2: false, categories: [] };
     var mkPacks = { hits: [], loaded: false };   // Modrinth 搜索结果
     var mkPacksInstalled = [];                   // /resourcepacks 下的 zip
     var mkRestartArm = 0;
-    // 官方启动器 0.17+ 的 Mods 页双源之一:Modrinth 公开 API(CORS 全开,
-    // 浏览器直连;wasm 内置资源包浏览器用的也是这个端点与搜索面)。
+    var mkCat = "all", mkSort = "downloads", mkVer = "all";
+    var mkMrTags = null;     // Modrinth 资源包分类缓存
+    var mkMrVers = null;     // Modrinth 游戏版本缓存
+    // 官方启动器 Mods 页双源之一:Modrinth 公开 API(CORS 全开,浏览器直连;
+    // wasm 内置资源包浏览器用的也是这个端点与搜索面)。
     var MRD = "https://api.modrinth.com/v2";
 
     function mkEl(id) { return document.getElementById(id); }
@@ -1238,6 +1292,33 @@
     }
     function mkFilesOk() {
         return !!(window.__hzFiles && window.__hzFiles.ready && window.__hzFiles.ready());
+    }
+    function fmtNum(n) {
+        n = Number(n) || 0;
+        if (n >= 1000000) return (Math.floor(n / 100000) / 10) + "M";
+        if (n >= 1000) return (Math.floor(n / 100) / 10) + "k";
+        return String(n);
+    }
+    function fmtBytes(n) {
+        n = Number(n) || 0;
+        if (n >= 1048576) return (Math.round(n / 104857.6) / 10) + " MB";
+        if (n >= 1024) return (Math.round(n / 102.4) / 10) + " KB";
+        return n + " B";
+    }
+    function addTile(row, title) {
+        var t = document.createElement("span");
+        t.className = "hz-mk-ico";
+        t.textContent = (String(title || "P").charAt(0) || "P").toUpperCase();
+        row.insertBefore(t, row.firstChild);
+    }
+    // 全屏灯箱(截图预览)。
+    function mkLightbox(src) {
+        var l = mkEl("hz-mk-light"), img = mkEl("hz-mk-lightimg");
+        if (!l || !img) return;
+        img.crossOrigin = "anonymous";   // COEP:跨域大图也走 CORS
+        img.src = src;
+        l.style.display = "flex";
+        l.onclick = function () { l.style.display = "none"; img.src = ""; };
     }
 
     function buildMarket() {
@@ -1259,7 +1340,16 @@
             '    <input type="file" id="hz-mk-file" multiple style="display:none">' +
             '  </div>' +
             '  <div class="hz-mk-list" id="hz-mk-list"></div>' +
+            '  <div class="hz-mk-filters" id="hz-mk-filters">' +
+            '    <select class="hz-mk-sel" id="hz-mk-sort">' +
+            '      <option value="downloads">最多下载</option><option value="follows">最多关注</option>' +
+            '      <option value="relevance">最相关</option><option value="newest">最新发布</option>' +
+            '      <option value="updated">最近更新</option></select>' +
+            '    <select class="hz-mk-sel" id="hz-mk-ver"><option value="all">全部版本</option></select>' +
+            '    <select class="hz-mk-sel" id="hz-mk-cat"><option value="all">全部分类</option></select>' +
+            '  </div>' +
             '  <div class="hz-mk-detail" id="hz-mk-detail"></div>' +
+            '  <div class="hz-mk-light" id="hz-mk-light"><img id="hz-mk-lightimg" alt=""></div>' +
             '  <div class="hz-mk-foot">' +
             '    <div class="hz-mk-btn" id="hz-mk-instbtn">已装(0)</div>' +
             '    <div class="hz-mk-btn" id="hz-mk-restart">重启游戏</div>' +
@@ -1272,7 +1362,7 @@
         mkEl("hz-mk-reload").addEventListener("click", function () {
             mkMode = "browse";
             if (mkSrc === "packs") doPackSearch();
-            else loadRegistry();
+            else loadRegistry(true);
         });
         mkEl("hz-mk-search").addEventListener("input", renderList);
         mkEl("hz-mk-search").addEventListener("keydown", function (ev) {
@@ -1283,9 +1373,24 @@
             }
         });
         mkEl("hz-mk-local").addEventListener("click", function () { mkEl("hz-mk-file").click(); });
-        // v18:模组/资源包 双源切换(市场面板走原生 DOM 路径,click 可用)。
+        // 模组/资源包 双源切换(市场面板走原生 DOM 路径,click 可用)。
         Array.prototype.forEach.call(document.querySelectorAll("#hz-market .hz-mk-tab"), function (t) {
             t.addEventListener("click", function () { setSrc(t.getAttribute("data-src")); });
+        });
+        // v19:筛选器。
+        mkEl("hz-mk-sort").addEventListener("change", function () {
+            mkSort = this.value;
+            if (mkSrc === "packs") doPackSearch();
+            else { renderList(); }
+        });
+        mkEl("hz-mk-ver").addEventListener("change", function () {
+            mkVer = this.value;
+            if (mkSrc === "packs") { doPackSearch(); if (mkMode !== "browse") { mkMode = "browse"; } renderList(); }
+        });
+        mkEl("hz-mk-cat").addEventListener("change", function () {
+            mkCat = this.value;
+            if (mkSrc === "packs") doPackSearch();
+            else renderList();
         });
         mkEl("hz-mk-file").addEventListener("change", function (ev) {
             var files = ev.target && ev.target.files;
@@ -1297,12 +1402,19 @@
                 var name = String(file.name || "").split("/").pop();
                 if (!name) return;
                 if (mkSrc === "packs" && !/\.zip$/i.test(name)) { mkStatus("资源包标签只收 .zip:" + name); return; }
+                mkStatus("正在安装本地文件:" + name + " " + fmtBytes(file.size) + " …");
                 file.arrayBuffer().then(function (buf) {
-                    return window.__hzFiles.install(dir + name, new Uint8Array(buf));
-                }).then(function () {
-                    n++;
-                    mkStatus("本地安装:" + name + " 完成(" + n + ") —— 重启游戏生效");
-                    refreshInstalled();
+                    return window.__hzFiles.install(dir + name, new Uint8Array(buf)).then(function () {
+                        return window.__hzFiles.read(dir + name);
+                    }).then(function (back) {
+                        if (back && back.length === buf.byteLength) {
+                            n++;
+                            mkStatus("本地安装:" + name + " 完成(" + n + ",读回校验通过) —— 重启游戏生效");
+                        } else {
+                            mkStatus("本地安装:" + name + " 写入后读回不符(存储异常?)");
+                        }
+                        refreshInstalled();
+                    });
                 }).catch(function (e2) {
                     mkStatus("本地安装失败:" + name + " " + e2);
                 });
@@ -1330,7 +1442,11 @@
             var u = (mkEl("hz-mk-mirror").value || "").trim();
             try { if (u) localStorage.setItem("hzMkMirror", u); else localStorage.removeItem("hzMkMirror"); } catch (e) {}
             mkMode = "browse";
-            loadRegistry();
+            loadRegistry(true);
+        });
+        mkEl("hz-mk-light").addEventListener("click", function () {
+            this.style.display = "none";
+            mkEl("hz-mk-lightimg").src = "";
         });
     }
 
@@ -1344,12 +1460,13 @@
         mkEl("hz-market").style.display = "block";
         var d = mkEl("hz-mk-detail"); if (d) d.style.display = "none";
         refreshInstalled();
+        applyFilterVis();
         if (mkSrc === "packs") {
             if (!mkPacks.loaded) doPackSearch();
             else mkStatus("Modrinth 资源包:" + mkPacks.hits.length + " 条");
         } else {
             if (!mkState.loaded) loadRegistry();
-            else mkStatus("注册表已加载:" + mkState.entries.length + " 个模组");
+            else mkStatus(mkState.v2 ? "Sunrise 注册表:" + mkState.entries.length + " 个项目" : "注册表已加载:" + mkState.entries.length + " 个模组");
         }
     }
     function closeMarket() {
@@ -1368,7 +1485,7 @@
         var fin = function (ok, json) { if (!done) { done = true; cb(ok, json); } };
         try {
             var ctl = new AbortController();
-            var t = setTimeout(function () { try { ctl.abort(); } catch (e) {} fin(false); }, 9000);
+            var t = setTimeout(function () { try { ctl.abort(); } catch (e) {} fin(false); }, 15000);
             fetch(url, { cache: "no-store", signal: ctl.signal }).then(function (r) {
                 clearTimeout(t);
                 if (!r.ok) { fin(false); return; }
@@ -1377,38 +1494,300 @@
         } catch (e) { fin(false); }
     }
 
-    function loadRegistry() {
+    // 流式下载二进制:按 Content-Length 汇报真实进度(不再“瞬间完成”),
+    // 收满 total 字节即停;返回 { buf, size } 或 null。
+    function fetchBinProgress(url, onprog) {
+        return new Promise(function (resolve) {
+            var done = false;
+            var fin = function (ok, buf, size) { if (!done) { done = true; resolve(ok ? { buf: buf, size: size } : null); } };
+            var ctl = null, timer = null;
+            try {
+                ctl = new AbortController();
+                timer = setTimeout(function () { try { ctl.abort(); } catch (e) {} fin(false); }, 120000);
+                fetch(url, { cache: "no-store", signal: ctl.signal }).then(function (r) {
+                    if (!r.ok) { clearTimeout(timer); fin(false); return; }
+                    var total = Number(r.headers.get("Content-Length")) || 0;
+                    if (!r.body || !r.body.getReader) {
+                        // 老浏览器没有流:退回 arrayBuffer(无进度)。
+                        r.arrayBuffer().then(function (ab) {
+                            clearTimeout(timer);
+                            if (onprog) try { onprog(ab.byteLength, ab.byteLength); } catch (e) {}
+                            fin(true, new Uint8Array(ab), ab.byteLength);
+                        }).catch(function () { clearTimeout(timer); fin(false); });
+                        return;
+                    }
+                    var reader = r.body.getReader();
+                    var chunks = [], got = 0;
+                    (function pump() {
+                        reader.read().then(function (res) {
+                            if (res.done) {
+                                clearTimeout(timer);
+                                var out = new Uint8Array(got), at = 0;
+                                chunks.forEach(function (c) { out.set(c.value, at); at += c.value.length; });
+                                if (onprog) try { onprog(got, got); } catch (e) {}
+                                fin(true, out, got);
+                                return;
+                            }
+                            chunks.push(res);
+                            got += res.value.length;
+                            if (onprog) try { onprog(got, total); } catch (e) {}
+                            if (total && got > total) { clearTimeout(timer); fin(false); return; }
+                            pump();
+                        }).catch(function () { clearTimeout(timer); fin(false); });
+                    })();
+                }).catch(function () { if (timer) clearTimeout(timer); fin(false); });
+            } catch (e) { fin(false); }
+        });
+    }
+
+    function shaHex(buf, algo) {
+        return crypto.subtle.digest(algo, buf).then(function (h) {
+            var a = new Uint8Array(h), s = "", i;
+            for (i = 0; i < a.length; i++) s += (a[i] < 16 ? "0" : "") + a[i].toString(16);
+            return s;
+        });
+    }
+    function sha256hex(buf) { return shaHex(buf, "SHA-256"); }
+
+    // ---------- zip 重打包(.smod → .hmod) ----------
+    // .smod 与 .hmod 同为 zip,唯一差别是清单文件名(sunrise-mod.toml ↔
+    // horizon-mod.toml)。解包逐条读出,改名后重建。没有 sunrise-mod.toml
+    // 的 zip 返回 null(不需要/不是 .smod,原样安装)。
+    function crc32(bytes) {
+        var table = crc32._t;
+        if (!table) {
+            table = crc32._t = new Uint32Array(256);
+            for (var n = 0; n < 256; n++) {
+                var c = n;
+                for (var k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+                table[n] = c >>> 0;
+            }
+        }
+        var crc = 0xFFFFFFFF;
+        for (var i = 0; i < bytes.length; i++) crc = (crc >>> 8) ^ table[(crc ^ bytes[i]) & 0xFF];
+        return (crc ^ 0xFFFFFFFF) >>> 0;
+    }
+    function inflateRaw(bytes) {
+        return new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer();
+    }
+    function deflateRaw(bytes) {
+        if (typeof CompressionStream === "undefined") return Promise.resolve(null);
+        try {
+            return new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream("deflate-raw"))).arrayBuffer()
+                .then(function (ab) { return new Uint8Array(ab); }).catch(function () { return null; });
+        } catch (e) { return Promise.resolve(null); }
+    }
+    function buildZip(entries) {
+        // entries: [{name, data}] 全部重压缩(可用 CompressionStream 时),否则存储。
+        var parts = [], central = [], offset = 0;
+        var enc = new TextEncoder();
+        var seq = Promise.resolve();
+        entries.forEach(function (e) {
+            seq = seq.then(function () {
+                return deflateRaw(e.data).then(function (comp) {
+                    var useComp = comp && comp.length < e.data.length;
+                    var data = useComp ? comp : e.data;
+                    var method = useComp ? 8 : 0;
+                    var crc = crc32(e.data);
+                    var nameB = enc.encode(e.name);
+                    var lh = new Uint8Array(30 + nameB.length);
+                    var dv = new DataView(lh.buffer);
+                    dv.setUint32(0, 0x04034b50, true);
+                    dv.setUint16(4, 20, true);        // version needed
+                    dv.setUint16(6, 0, true);         // flags
+                    dv.setUint16(8, method, true);
+                    dv.setUint16(10, 0, true); dv.setUint16(12, 0, true); // time/date (fixed)
+                    dv.setUint32(14, crc, true);
+                    dv.setUint32(18, data.length, true);
+                    dv.setUint32(22, e.data.length, true);
+                    dv.setUint16(26, nameB.length, true);
+                    dv.setUint16(28, 0, true);
+                    lh.set(nameB, 30);
+                    parts.push(lh, data);
+                    central.push({ nameB: nameB, method: method, crc: crc, csize: data.length, usize: e.data.length, off: offset });
+                    offset += lh.length + data.length;
+                });
+            });
+        });
+        return seq.then(function () {
+            var cdStart = offset, cdSize = 0;
+            central.forEach(function (c) {
+                var ch = new Uint8Array(46 + c.nameB.length);
+                var dv = new DataView(ch.buffer);
+                dv.setUint32(0, 0x02014b50, true);
+                dv.setUint16(4, 20, true); dv.setUint16(6, 20, true);
+                dv.setUint16(8, 0, true);
+                dv.setUint16(10, c.method, true);
+                dv.setUint16(12, 0, true); dv.setUint16(14, 0, true);
+                dv.setUint32(16, c.crc, true);
+                dv.setUint32(20, c.csize, true);
+                dv.setUint32(24, c.usize, true);
+                dv.setUint16(28, c.nameB.length, true);
+                dv.setUint32(42, c.off, true);
+                ch.set(c.nameB, 46);
+                parts.push(ch);
+                cdSize += ch.length;
+            });
+            var eocd = new Uint8Array(22);
+            var dv2 = new DataView(eocd.buffer);
+            dv2.setUint32(0, 0x06054b50, true);
+            dv2.setUint16(8, central.length, true);
+            dv2.setUint16(10, central.length, true);
+            dv2.setUint32(12, cdSize, true);
+            dv2.setUint32(16, cdStart, true);
+            parts.push(eocd);
+            var total = 0;
+            parts.forEach(function (p) { total += p.length; });
+            var out = new Uint8Array(total), at = 0;
+            parts.forEach(function (p) { out.set(p, at); at += p.length; });
+            return out;
+        });
+    }
+    function retagSmodToHmod(bytes) {
+        // 返回 Promise<Uint8Array|null>:null = 没有 sunrise-mod.toml,不需要重打包。
+        var dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        var eocd = -1, i;
+        for (i = bytes.length - 22; i >= Math.max(0, bytes.length - 22 - 65535); i--) {
+            if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+        }
+        if (eocd < 0) return Promise.reject(new Error("不是有效的 zip(.smod)"));
+        var count = dv.getUint16(eocd + 10, true);
+        var ptr = dv.getUint32(eocd + 16, true);
+        var entries = [], hasSmod = false;
+        for (i = 0; i < count; i++) {
+            if (ptr + 46 > bytes.length || dv.getUint32(ptr, true) !== 0x02014b50) return Promise.reject(new Error("zip 目录损坏"));
+            var method = dv.getUint16(ptr + 10, true);
+            var csize = dv.getUint32(ptr + 20, true);
+            var nlen = dv.getUint16(ptr + 28, true);
+            var elen = dv.getUint16(ptr + 30, true);
+            var clen = dv.getUint16(ptr + 32, true);
+            var lho = dv.getUint32(ptr + 42, true);
+            var name = new TextDecoder().decode(bytes.subarray(ptr + 46, ptr + 46 + nlen));
+            if (name === "sunrise-mod.toml") hasSmod = true;
+            entries.push({ name: name, method: method, csize: csize, lho: lho });
+            ptr += 46 + nlen + elen + clen;
+        }
+        if (!hasSmod) return Promise.resolve(null);
+        var out = [];
+        var seq = Promise.resolve();
+        entries.forEach(function (e) {
+            seq = seq.then(function () {
+                var p = e.lho;
+                if (dv.getUint32(p, true) !== 0x04034b50) throw new Error("zip 本地头损坏");
+                var nlen = dv.getUint16(p + 26, true), elen = dv.getUint16(p + 28, true);
+                var start = p + 30 + nlen + elen;
+                var raw = bytes.subarray(start, start + e.csize);
+                var job = (e.method === 0) ? Promise.resolve(raw)
+                    : (e.method === 8) ? inflateRaw(raw).then(function (ab) { return new Uint8Array(ab); })
+                    : Promise.reject(new Error("不支持的 zip 压缩方法 " + e.method));
+                return job.then(function (data) {
+                    out.push({ name: e.name === "sunrise-mod.toml" ? "horizon-mod.toml" : e.name, data: data });
+                });
+            });
+        });
+        return seq.then(function () { return buildZip(out); });
+    }
+
+    // 启用列表 /horizon-mods.txt(与桌面启动器同款,mod.<id>:true 每行一条)。
+    function writeModEnable(modid) {
+        var path = "/horizon-mods.txt";
+        var read = window.__hzFiles.read ? window.__hzFiles.read(path) : Promise.resolve(null);
+        return read.then(function (b) {
+            var text = b ? new TextDecoder().decode(b) : "";
+            var lines = text.split("\n").filter(function (l) { return l.trim().length > 0; });
+            var key = "mod." + modid;
+            var keep = lines.filter(function (l) { return l.split(":")[0] !== key; });
+            keep.push(key + ":true");
+            return window.__hzFiles.install(path, new TextEncoder().encode(keep.join("\n") + "\n"));
+        });
+    }
+
+    // ---------- 注册表:Sunrise v2 优先,旧 Horizon 链兜底 ----------
+    function loadRegistry(force) {
         mkState.loaded = true;
-        mkStatus("正在读取注册表…");
-        var urls = MK_REG_URLS.slice();
-        var mirror = "";
-        try { mirror = (localStorage.getItem("hzMkMirror") || "").trim(); } catch (e) {}
-        if (mirror) urls.unshift(mirror);
+        mkStatus("正在读取 Sunrise 注册表…");
+        var urls = [];
+        try {
+            var mirror = (localStorage.getItem("hzMkMirror") || "").trim();
+            if (mirror) urls.push(mirror);
+        } catch (e) {}
+        urls = urls.concat(SUN_REG_URLS, MK_REG_URLS);
         (function tryNext(i) {
             if (i >= urls.length) {
                 mkState.entries = [];
-                mkStatus("注册表不可达:官方源当前离线,可填镜像地址重试,或“装本地.hmod”从设备安装");
+                mkStatus("注册表不可达:可填镜像地址重试,或“装本地.hmod”从设备安装");
                 renderList();
                 return;
             }
             fetchJson(urls[i], function (ok, json) {
                 if (!ok) { tryNext(i + 1); return; }
-                mkState.regBase = urls[i].replace(/index\.json.*$/, "");
-                mkState.entries = parseRegistry(json);
-                if (!mkState.entries.length) {
-                    mkStatus("注册表返回了无法识别的格式");
+                var base = urls[i].replace(/index\.json.*$/, "");
+                var parsed = parseRegistryV2(json, base);
+                if (parsed && parsed.entries.length) {
+                    mkState.v2 = true;
+                    mkState.regBase = base;
+                    mkState.categories = parsed.categories;
+                    mkState.entries = parsed.entries;
+                    mkStatus("Sunrise 注册表已连接:" + parsed.entries.length + " 个项目(" + parsed.contentCount + " 个内容模组可装)");
+                    populateCatOptions();
                     renderList();
                     return;
                 }
-                mkStatus("注册表已连接:" + mkState.entries.length + " 个模组");
-                renderList();
+                parsed = parseRegistry(json);
+                if (parsed && parsed.length) {
+                    mkState.v2 = false;
+                    mkState.regBase = base;
+                    mkState.categories = [];
+                    mkState.entries = parsed;
+                    mkStatus("注册表已连接(旧格式):" + parsed.length + " 个模组");
+                    populateCatOptions();
+                    renderList();
+                    return;
+                }
+                tryNext(i + 1);
             });
         })(0);
     }
-
+    // v2:条目映射成与旧格式兼容的形状 + kind/截图/分类等扩展字段。
+    function parseRegistryV2(json, base) {
+        if (!json || json.schema !== 2 || !Array.isArray(json.projects)) return null;
+        var catName = {};
+        (json.categories || []).forEach(function (c) { catName[c.id] = c.name || c.id; });
+        var contentCount = 0;
+        var entries = json.projects.map(function (p) {
+            var kind = String(p.kind || "mod");
+            if (kind === "mod") contentCount++;
+            var rels = (p.releases || []).map(function (r) {
+                var f = r.file || {};
+                return {
+                    n: String(r.version || ""),
+                    sum: String(f.sha256 || ""),
+                    url: String(f.url || ""),
+                    size: Number(f.size || 0),
+                    published: String(r.published || ""),
+                };
+            });
+            return {
+                slug: String(p.slug || p.id || ""),
+                modid: String(p.mod || p.slug || ""),
+                kind: kind,
+                name: String(p.name || p.slug || ""),
+                author: (p.authors || []).join(", "),
+                desc: String(p.summary || ""),
+                fulldesc: String(p.description || p.summary || ""),
+                page: p.homepage ? String(p.homepage) : (p.slug ? "https://playsunrise.net/mods/" + encodeURIComponent(p.slug) : ""),
+                icon: p.icon ? base + p.icon : "",
+                shots: (p.screenshots || []).map(function (s) { return base + s.path; }),
+                cats: (p.categories || []).map(function (c) { return catName[c] || c; }),
+                downloads: Number(p.downloads || 0),
+                vers: rels,
+            };
+        });
+        return { v2: true, categories: json.categories || [], entries: entries, contentCount: contentCount };
+    }
     // 注册表格式按 wasm 里的字段名(slug/number/checksum/dependency…)
     // 兼容多种常见形状:数组、{mods|projects|packages|entries:[…]}、
-    // 直接一条对象。官方源恢复后哪种都能读。
+    // 直接一条对象。旧 Horizon 官方源若恢复,哪种都能读。
     function parseRegistry(json) {
         var arr = null;
         if (Array.isArray(json)) arr = json;
@@ -1449,33 +1828,113 @@
             }
             return {
                 slug: String(slug),
+                modid: String(e.mod || slug),
+                kind: "mod",
                 name: String(e.name || e.title || e.display_name || slug),
                 author: String(author),
                 desc: String(e.description || e.summary || e.desc || e.about || e.tooltip || ""),
+                fulldesc: String(e.description || e.summary || e.desc || e.about || e.tooltip || ""),
                 page: String(e.page || e.url || e.link || e.website || ""),
+                icon: "", shots: [], cats: [], downloads: 0,
                 vers: list,
             };
         }).filter(Boolean);
     }
 
-    // ---------- v18:Modrinth 资源包源 ----------
-    // 与官方启动器 Mods 页同源:搜索(project_type:resourcepack,按下载量
-    // 排序,空关键词=热门榜)→ 详情(版本列表)→ 安装(WebCrypto 按
-    // Modrinth 自带 sha1/sha512 校验)→ 写进 /resourcepacks/。wasm 确认
-    // 资源包目录就是 resourcepacks/<名字>.zip。
-    function fmtNum(n) {
-        n = Number(n) || 0;
-        if (n >= 1000000) return (Math.floor(n / 100000) / 10) + "M";
-        if (n >= 1000) return (Math.floor(n / 100) / 10) + "k";
-        return String(n);
+    // ---------- 筛选器 ----------
+    function applyFilterVis() {
+        var sort = mkEl("hz-mk-sort"), ver = mkEl("hz-mk-ver"), cat = mkEl("hz-mk-cat"), row = mkEl("hz-mk-filters");
+        if (!row) return;
+        row.style.display = (mkMode === "installed") ? "none" : "flex";
+        // 模组标签:排序(本地)/分类有,版本无;资源包:三者都有(服务端 facets)。
+        if (sort) sort.style.display = "none";
+        if (ver) ver.style.display = mkSrc === "packs" ? "" : "none";
+        if (cat) cat.style.display = "";
     }
-    function addTile(row, title) {
-        var t = document.createElement("span");
-        t.className = "hz-mk-ico";
-        t.textContent = (String(title || "P").charAt(0) || "P").toUpperCase();
-        row.insertBefore(t, row.firstChild);
+    function populateCatOptions() {
+        var sel = mkEl("hz-mk-cat");
+        if (!sel) return;
+        sel.innerHTML = "";
+        var all = document.createElement("option");
+        all.value = "all"; all.textContent = "全部分类";
+        sel.appendChild(all);
+        if (mkSrc === "packs") {
+            var cats = mkMrTags || [
+                ["8x-", "8x-"], ["16x", "16x"], ["32x", "32x"], ["48x", "48x"], ["64x", "64x"],
+                ["128x", "128x"], ["256x", "256x"], ["512x+", "512x+"], ["vanilla-like", "原版风"],
+                ["simplistic", "简洁"], ["realistic", "写实"], ["themed", "主题"], ["cursed", "魔改"],
+                ["gui", "界面"], ["fonts", "字体"], ["audio", "音频"], ["environment", "环境"],
+                ["blocks", "方块"], ["items", "物品"], ["entities", "生物"], ["equipment", "装备"],
+                ["decoration", "装饰"], ["core-shaders", "核心着色器"], ["utility", "实用"], ["tweaks", "微调"],
+            ];
+            cats.forEach(function (c) {
+                var o = document.createElement("option");
+                o.value = c[0]; o.textContent = c[1];
+                sel.appendChild(o);
+            });
+        } else if (mkState.v2 && mkState.categories.length) {
+            mkState.categories.forEach(function (c) {
+                var o = document.createElement("option");
+                o.value = c.id; o.textContent = c.name || c.id;
+                sel.appendChild(o);
+            });
+        }
+        mkCat = "all";
+        sel.value = "all";
     }
-    // 切源:占位文案/本地按钮标签/已装列表跟着换;镜像输入框只在模组源有用。
+    function populateVerOptions() {
+        var sel = mkEl("hz-mk-ver");
+        if (!sel) return;
+        sel.innerHTML = "";
+        var all = document.createElement("option");
+        all.value = "all"; all.textContent = "全部版本";
+        sel.appendChild(all);
+        var vers = mkMrVers;
+        if (vers && vers.length) {
+            vers.forEach(function (v) {
+                var o = document.createElement("option");
+                o.value = v; o.textContent = v;
+                sel.appendChild(o);
+            });
+        }
+        mkVer = mkVer === "all" || !vers ? "all" : mkVer;
+        sel.value = vers && vers.indexOf(mkVer) >= 0 ? mkVer : "all";
+        if (sel.value === "all") mkVer = "all";
+    }
+    function ensureModrinthTags(cb) {
+        var left = 2;
+        var done = function () { if (--left <= 0 && cb) cb(); };
+        if (!mkMrTags) {
+            fetchJson(MRD + "/tag/category", function (ok, list) {
+                if (ok && Array.isArray(list)) {
+                    mkMrTags = list.filter(function (c) { return c.project_type === "resourcepack"; })
+                        .map(function (c) { return [c.name, c.name]; });
+                }
+                done();
+            });
+        } else done();
+        if (!mkMrVers) {
+            fetchJson(MRD + "/tag/game_version", function (ok, list) {
+                if (ok && Array.isArray(list)) {
+                    var majors = list.filter(function (v) { return v.version_type === "release"; })
+                        .map(function (v) { return v.version; });
+                    // 只留大版本号(26.3、26.2…),倒序,最多 12 个。
+                    var seen = {};
+                    mkMrVers = majors.filter(function (v) {
+                        var m = v.split(".");
+                        if (m.length < 2) return false;
+                        var key = m[0] + "." + m[1];
+                        if (seen[key]) return false;
+                        seen[key] = 1;
+                        return true;
+                    }).slice(0, 12);
+                }
+                done();
+            });
+        } else done();
+    }
+
+    // ---------- 切源 ----------
     function setSrc(src) {
         if (mkSrc === src) return;
         mkSrc = src;
@@ -1486,29 +1945,37 @@
         var si = mkEl("hz-mk-search"); if (si) si.value = "";
         var lb = mkEl("hz-mk-local");
         if (lb) lb.textContent = src === "packs" ? "装本地.zip" : "装本地.hmod";
-        if (si) si.placeholder = src === "packs" ? "搜索 Modrinth 资源包…" : "搜索模组…";
+        if (si) si.placeholder = src === "packs" ? "搜索 Modrinth 资源包…" : "搜索 Sunrise 模组…";
         var mir = mkEl("hz-mk-mirror"), mgo = mkEl("hz-mk-mirrorgo");
         if (mir) mir.style.display = src === "packs" ? "none" : "";
         if (mgo) mgo.style.display = src === "packs" ? "none" : "";
         mkMode = "browse";
+        applyFilterVis();
         if (src === "packs") {
+            ensureModrinthTags(function () { populateCatOptions(); populateVerOptions(); });
+            populateCatOptions();
             if (!mkPacks.loaded) doPackSearch();
             else { renderList(); mkStatus("Modrinth 资源包:" + mkPacks.hits.length + " 条"); }
         } else {
+            populateCatOptions();
             renderList();
-            if (mkState.loaded) mkStatus("注册表已加载:" + mkState.entries.length + " 个模组");
+            if (mkState.loaded) mkStatus(mkState.v2 ? "Sunrise 注册表:" + mkState.entries.length + " 个项目" : "注册表已加载:" + mkState.entries.length + " 个模组");
         }
         refreshInstalled();
     }
+
     function doPackSearch(retryLeft) {
         mkPacks.loaded = true;
+        applyFilterVis();
         var q = "";
         try { q = (mkEl("hz-mk-search").value || "").trim(); } catch (e) {}
         mkStatus(q ? "正在搜索 Modrinth:" + q + " …" : "正在拉取 Modrinth 热门资源包…");
-        // facets 必须是"数组的数组"(Modrinth 规格;wasm 内置浏览器同款):
-        // [["project_type:resourcepack"]] —— 写成单层数组 API 会 400。
-        var url = MRD + "/search?limit=40&index=downloads&query=" + encodeURIComponent(q) +
-            "&facets=" + encodeURIComponent('[["project_type:resourcepack"]]');
+        // facets 必须是“数组的数组”(Modrinth 规格;wasm 内置浏览器同款)。
+        var facets = [["project_type:resourcepack"]];
+        if (mkCat !== "all") facets.push(["categories:" + mkCat]);
+        if (mkVer !== "all") facets.push(["versions:" + mkVer]);
+        var url = MRD + "/search?limit=40&index=" + encodeURIComponent(mkSort) + "&query=" + encodeURIComponent(q) +
+            "&facets=" + encodeURIComponent(JSON.stringify(facets));
         fetchJson(url, function (ok, json) {
             mkPacks.hits = ok && json && Array.isArray(json.hits) ? json.hits : [];
             if (!ok && !retryLeft) {
@@ -1521,7 +1988,128 @@
             if (mkMode === "browse") renderList();
         });
     }
-    // 资源包详情:拉版本列表(Modrinth 默认最新在前),每版一个“安装”。
+
+    // ---------- 模组安装(.smod→.hmod + 启用列表) ----------
+    function resolveModUrls(en, v) {
+        var urls = [];
+        var vend = VENDORED_SMODS[en.modid] || VENDORED_SMODS[en.slug];
+        if (vend && vend[v.n]) urls.push(vend[v.n]);
+        if (v.url && urls.indexOf(v.url) < 0) urls.push(v.url);
+        return urls;
+    }
+    function installEntry(en, v) {
+        if (!mkFilesOk()) { toast("游戏文件系统未就绪:游戏启动完成后再试"); return; }
+        if (en.kind === "native-mod") {
+            mkStatus("原生 Rust 模组只能由桌面启动器编译加载,网页版装不了:" + en.name);
+            toast("原生模组网页版装不了(需要桌面启动器编译)");
+            return;
+        }
+        var urls = resolveModUrls(en, v);
+        if (!urls.length) { mkStatus("该版本没有可下载的文件"); return; }
+        var bar = mkEl("hz-mk-bar"), barIn = bar ? bar.firstChild : null;
+        if (bar) { bar.style.display = "block"; if (barIn) barIn.style.width = "0%"; }
+        mkStatus("正在下载 " + en.name + " " + v.n + (v.size ? "(" + fmtBytes(v.size) + ")" : "") + " …");
+        var prog = function (got, total) {
+            if (barIn && total) barIn.style.width = Math.min(100, Math.round(got / total * 100)) + "%";
+            if (total) mkStatus("正在下载 " + en.name + " " + v.n + " " + fmtBytes(got) + " / " + fmtBytes(total));
+            else mkStatus("正在下载 " + en.name + " " + v.n + " " + fmtBytes(got) + " …");
+        };
+        (function tryNext(i) {
+            if (i >= urls.length) {
+                if (bar) bar.style.display = "none";
+                mkStatus("下载失败:" + en.name + " " + v.n + "(GitHub release 无 CORS 头,该版本还没有内置镜像)");
+                return;
+            }
+            fetchBinProgress(urls[i], prog).then(function (res) {
+                if (!res) { tryNext(i + 1); return; }
+                var buf = res.buf;
+                var putBytes = function (bytes, note) {
+                    var name = en.modid + ".hmod";
+                    window.__hzFiles.install("/horizon-mods/" + name, bytes).then(function () {
+                        return writeModEnable(en.modid);
+                    }).then(function () {
+                        return window.__hzFiles.read("/horizon-mods/" + name);
+                    }).then(function (back) {
+                        if (bar) bar.style.display = "none";
+                        if (!back || back.length !== bytes.length) {
+                            mkStatus("写入后读回不符(存储异常),安装可能没生效:" + name);
+                            return;
+                        }
+                        mkStatus("已安装 " + en.name + " " + v.n + "(" + fmtBytes(bytes.length) + note + ") —— 点“重启游戏”生效");
+                        toast("模组已装好(" + fmtBytes(bytes.length) + "):重启游戏生效");
+                        refreshInstalled();
+                        renderList();
+                    }).catch(function (e) {
+                        if (bar) bar.style.display = "none";
+                        mkStatus("安装失败:" + e);
+                    });
+                };
+                // 校验必须对"注册表哈希对应的原始下载字节"做;重打包(.smod→
+                // .hmod 改清单名)会改变字节,校验要在它之前。
+                var afterHash = function () {
+                    // .smod → .hmod:清单改名重打包;不是 .smod(无 sunrise-mod.toml)原样装。
+                    retagSmodToHmod(buf).then(function (retagged) {
+                        putBytes(retagged || buf, retagged ? ",清单已改名 .hmod" : "");
+                    }).catch(function () {
+                        putBytes(buf, "");
+                    });
+                };
+                if (v.sum && window.crypto && crypto.subtle) {
+                    sha256hex(buf).then(function (hex) {
+                        if (hex.toLowerCase() === String(v.sum).toLowerCase()) afterHash();
+                        else {
+                            if (bar) bar.style.display = "none";
+                            mkStatus("校验失败,已放弃安装:期望 " + String(v.sum).slice(0, 12) + "… 实得 " + hex.slice(0, 12) + "…");
+                        }
+                    }).catch(afterHash);
+                } else afterHash();
+            });
+        })(0);
+    }
+
+    // ---------- 资源包安装(流式进度 + 哈希校验 + 读回验证) ----------
+    function installPack(hit, ver, btn) {
+        if (!mkFilesOk()) { toast("游戏文件系统未就绪:游戏启动完成后再试"); return; }
+        var f = (ver.files || [])[0] || {};
+        if (!f.url) { mkStatus("该版本没有可下载的文件"); return; }
+        var name = String(f.filename || (hit.slug || "pack") + ".zip").split("/").pop();
+        if (!/\.zip$/i.test(name)) name += ".zip";
+        var bar = mkEl("hz-mk-bar"), barIn = bar ? bar.firstChild : null;
+        if (bar) { bar.style.display = "block"; if (barIn) barIn.style.width = "0%"; }
+        mkStatus("正在下载 " + (hit.title || hit.slug) + " " + (ver.version_number || "") + " …");
+        fetchBinProgress(f.url, function (got, total) {
+            if (barIn && total) barIn.style.width = Math.min(100, Math.round(got / total * 100)) + "%";
+            mkStatus("正在下载 " + name + (total ? " " + fmtBytes(got) + " / " + fmtBytes(total) : " " + fmtBytes(got)) + " …");
+        }).then(function (res) {
+            if (bar) bar.style.display = "none";
+            if (btn) btn.textContent = "安装";
+            if (!res) { mkStatus("下载失败:" + name); return; }
+            var buf = res.buf;
+            var algo = f.hashes && f.hashes.sha512 ? "SHA-512" : (f.hashes && f.hashes.sha1 ? "SHA-1" : null);
+            var want = f.hashes && (f.hashes.sha512 || f.hashes.sha1);
+            var put = function () {
+                window.__hzFiles.install("/resourcepacks/" + name, buf).then(function () {
+                    return window.__hzFiles.read("/resourcepacks/" + name);
+                }).then(function (back) {
+                    if (!back || back.length !== buf.length) {
+                        mkStatus("写入后读回不符(存储异常),安装可能没生效:" + name);
+                        return;
+                    }
+                    mkStatus("已安装 " + name + "(" + fmtBytes(buf.length) + ",校验+读回通过) —— 重启游戏后在 设置 → 资源包 里启用");
+                    toast("资源包已装好(" + fmtBytes(buf.length) + "):重启游戏,到 设置 → 资源包 启用");
+                    refreshInstalled();
+                }).catch(function (e) { mkStatus("安装失败:" + e); });
+            };
+            if (algo && want && window.crypto && crypto.subtle) {
+                shaHex(buf, algo).then(function (hex) {
+                    if (hex.toLowerCase() === String(want).toLowerCase()) put();
+                    else mkStatus("校验失败,已放弃安装:期望 " + String(want).slice(0, 12) + "… 实得 " + hex.slice(0, 12) + "…");
+                }).catch(function () { put(); });
+            } else put();
+        });
+    }
+
+    // ---------- 资源包详情(含截图画廊) ----------
     function openPackDetail(hit) {
         var d = mkEl("hz-mk-detail");
         if (!d) return;
@@ -1552,6 +2140,25 @@
         desc.style.cssText = "margin:10px 0;font:500 12px/1.6 system-ui,sans-serif;color:rgba(255,255,255,.85)";
         desc.textContent = hit.description || "(无描述)";
         d.appendChild(desc);
+        // 图片预览:项目 gallery(截图)缩略图,点开全屏灯箱。
+        var gwrap = document.createElement("div");
+        gwrap.className = "hz-mk-gallery";
+        d.appendChild(gwrap);
+        var pid = encodeURIComponent(hit.project_id || hit.slug);
+        fetchJson(MRD + "/project/" + pid, function (ok, proj) {
+            var gal = ok && proj && Array.isArray(proj.gallery) ? proj.gallery : [];
+            if (!gal.length) return;
+            gal.slice(0, 6).forEach(function (g) {
+                var img = document.createElement("img");
+                img.className = "hz-mk-shot";
+                img.alt = g.title || "";
+                img.crossOrigin = "anonymous";   // COEP 同上
+                img.src = g.thumbnail_url || g.url;
+                img.addEventListener("click", function () { mkLightbox(g.url); });
+                gwrap.appendChild(img);
+            });
+            if (mkMode === "browse" && d.style.display === "block") mkStatus("点缩略图全屏查看(" + gal.length + " 张截图)");
+        });
         var vt = document.createElement("div");
         vt.className = "hz-mk-name";
         vt.style.margin = "6px 0";
@@ -1560,25 +2167,31 @@
         // 版本列表:2026 年的 Modrinth API 路由是单数 /version(旧复数
         // /versions 已下线,返回 "the requested route does not exist");
         // 先打新路由,失败再兜底旧路由,防网关差异。
-        var pid = encodeURIComponent(hit.project_id || hit.slug);
         fetchJson(MRD + "/project/" + pid + "/version", function (ok, vers) {
             function got(ok2, vers2) {
-                vt.textContent = "版本(" + (ok2 && Array.isArray(vers2) ? vers2.length : 0) + ")";
-                if (!ok2 || !Array.isArray(vers2) || !vers2.length) {
+                var list = ok2 && Array.isArray(vers2) ? vers2 : [];
+                // 版本筛选:资源包标签顶部选的“全部版本/26.3/…”。
+                if (mkVer !== "all") {
+                    list = list.filter(function (v) {
+                        return Array.isArray(v.game_versions) && v.game_versions.indexOf(mkVer) >= 0;
+                    });
+                }
+                vt.textContent = "版本(" + list.length + (mkVer !== "all" ? ",适配 " + mkVer : "") + ")";
+                if (!list.length) {
                     var nv = document.createElement("div");
                     nv.className = "hz-mk-note";
-                    nv.textContent = "Modrinth 未返回该资源包的版本/文件信息。";
+                    nv.textContent = mkVer !== "all" ? "该资源包没有适配 " + mkVer + " 的版本:切回“全部版本”试试。" : "Modrinth 未返回该资源包的版本/文件信息。";
                     d.appendChild(nv);
                     return;
                 }
-                vers2.slice(0, 12).forEach(function (ver) {
+                list.slice(0, 12).forEach(function (ver) {
                     var f = (ver.files || [])[0] || {};
                     var gv = Array.isArray(ver.game_versions) ? ver.game_versions : [];
                     var row = document.createElement("div");
                     row.className = "hz-mk-item";
                     var body = document.createElement("div");
                     body.style.flex = "1";
-                    var size = f.size ? fmtNum(f.size) + "B" : "";
+                    var size = f.size ? fmtBytes(f.size) : "";
                     body.innerHTML = '<div class="hz-mk-name">' + mkEsc(ver.version_number || ver.name || "") + '</div><div class="hz-mk-sub">' +
                         (gv.length ? "适配 " + mkEsc(gv[0]) + (gv.length > 1 ? "~" + mkEsc(gv[gv.length - 1]) : "") + " · " : "") +
                         size + (f.hashes ? " · 带校验和" : " · 无校验和") + '</div>';
@@ -1594,40 +2207,11 @@
             fetchJson(MRD + "/project/" + pid + "/versions", got);
         });
     }
-    function installPack(hit, ver, btn) {
-        if (!mkFilesOk()) { toast("游戏文件系统未就绪:游戏启动完成后再试"); return; }
-        var f = (ver.files || [])[0] || {};
-        if (!f.url) { mkStatus("该版本没有可下载的文件"); return; }
-        var name = String(f.filename || (hit.slug || "pack") + ".zip").split("/").pop();
-        if (!/\.zip$/i.test(name)) name += ".zip";
-        if (btn) btn.textContent = "下载中…";
-        mkStatus("正在下载 " + (hit.title || hit.slug) + " " + (ver.version_number || "") + " …");
-        tryFetchBin([f.url], 0, function (ok, buf) {
-            if (btn) btn.textContent = "安装";
-            if (!ok) { mkStatus("下载失败:" + name); return; }
-            var algo = f.hashes && f.hashes.sha512 ? "SHA-512" : (f.hashes && f.hashes.sha1 ? "SHA-1" : null);
-            var want = f.hashes && (f.hashes.sha512 || f.hashes.sha1);
-            var put = function () {
-                window.__hzFiles.install("/resourcepacks/" + name, new Uint8Array(buf)).then(function () {
-                    mkStatus("已安装 " + name + " —— 重启游戏后在 设置 → 资源包 里启用");
-                    toast("资源包已装好:重启游戏,到 设置 → 资源包 启用");
-                    refreshInstalled();
-                }).catch(function (e) { mkStatus("安装失败:" + e); });
-            };
-            if (algo && want && window.crypto && crypto.subtle) {
-                crypto.subtle.digest(algo, buf).then(function (dig) {
-                    var a = new Uint8Array(dig), hex = "", i;
-                    for (i = 0; i < a.length; i++) hex += (a[i] < 16 ? "0" : "") + a[i].toString(16);
-                    if (hex.toLowerCase() === String(want).toLowerCase()) put();
-                    else mkStatus("校验失败,已放弃安装:期望 " + String(want).slice(0, 12) + "… 实得 " + hex.slice(0, 12) + "…");
-                }).catch(function () { put(); });
-            } else put();
-        });
-    }
 
     function renderList() {
         var list = mkEl("hz-mk-list");
         if (!list) return;
+        applyFilterVis();
         list.innerHTML = "";
         if (mkMode === "installed") {
             if (mkSrc === "packs") {
@@ -1692,7 +2276,7 @@
             return;
         }
         if (mkSrc === "packs") {
-            // v18:Modrinth 结果;搜索框是即时本地过滤,回车/刷新才发服务端请求。
+            // Modrinth 结果;搜索框是即时本地过滤,回车/刷新才发服务端请求。
             var qp = "";
             try { qp = (mkEl("hz-mk-search").value || "").trim().toLowerCase(); } catch (e) {}
             var shownp = 0;
@@ -1706,6 +2290,9 @@
                 if (h.icon_url) {
                     img = document.createElement("img");
                     img.alt = "";
+                    // 页面是 COEP require-corp 隔离的:跨域图片必须走 CORS
+                    // 通道(对方有 ACAO:*)才放行,否则被静默拦截只剩字母砖。
+                    img.crossOrigin = "anonymous";
                     img.onerror = function () {
                         if (img.parentNode) img.parentNode.removeChild(img);
                         addTile(row, h.title || h.slug);
@@ -1737,31 +2324,56 @@
             }
             return;
         }
+        // 模组:Sunrise 注册表(v2)或旧格式。
         var q = "";
         try { q = (mkEl("hz-mk-search").value || "").trim().toLowerCase(); } catch (e) {}
+        var rows = mkState.entries.slice();
+        if (mkCat !== "all" && mkState.v2) {
+            var catLabel = mkCat;
+            mkState.categories.forEach(function (c) { if (c.id === mkCat) catLabel = c.name || c.id; });
+            rows = rows.filter(function (en) { return en.cats.indexOf(catLabel) >= 0; });
+        }
+        if (q) rows = rows.filter(function (en) {
+            return (en.name + " " + en.slug + " " + en.author + " " + en.desc).toLowerCase().indexOf(q) >= 0;
+        });
+        if (mkSort === "downloads") rows.sort(function (a, b) { return (b.downloads || 0) - (a.downloads || 0); });
+        else if (mkSort === "newest") rows.sort(function (a, b) {
+            return String((b.vers[0] || {}).published || "").localeCompare(String((a.vers[0] || {}).published || ""));
+        });
+        else if (mkSort === "updated") rows.sort(function (a, b) {
+            return String((b.vers[0] || {}).published || "").localeCompare(String((a.vers[0] || {}).published || ""));
+        });
+        else if (mkSort === "follows" || mkSort === "relevance") rows.sort(function (a, b) { return a.name.localeCompare(b.name); });
         var shown = 0;
-        mkState.entries.forEach(function (en) {
-            if (q && (en.name + " " + en.slug + " " + en.author + " " + en.desc).toLowerCase().indexOf(q) < 0) return;
+        rows.forEach(function (en) {
+            if (shown >= 60) return;
             shown++;
             var row = document.createElement("div");
             row.className = "hz-mk-item";
-            var img = document.createElement("img");
-            img.alt = "";
-            img.src = mkState.regBase + "icons/" + encodeURIComponent(en.slug) + ".png";
-            img.onerror = function () {
-                if (img.parentNode) img.parentNode.removeChild(img);
-                var t = document.createElement("span");
-                t.className = "hz-mk-ico";
-                t.textContent = (en.name.charAt(0) || "H").toUpperCase();
-                row.insertBefore(t, row.firstChild);
-            };
+            if (en.icon) {
+                var img = document.createElement("img");
+                img.alt = "";
+                img.crossOrigin = "anonymous";   // COEP 同上
+                img.onerror = function () {
+                    if (img.parentNode) img.parentNode.removeChild(img);
+                    addTile(row, en.name);
+                };
+                img.src = en.icon;
+                row.appendChild(img);
+            } else addTile(row, en.name);
             var body = document.createElement("div");
             body.style.flex = "1";
             body.style.minWidth = "0";
-            var inst = mkState.installed.indexOf(en.slug + ".hmod") >= 0 || mkState.installed.indexOf(en.slug) >= 0;
-            body.innerHTML = '<div class="hz-mk-name">' + mkEsc(en.name) + (inst ? '<span class="hz-mk-badge">已装</span>' : "") + '</div>' +
-                '<div class="hz-mk-sub">' + mkEsc(en.author ? "作者:" + en.author + (en.desc ? " · " : "") : "") + mkEsc(en.desc).slice(0, 80) + '</div>';
-            row.appendChild(img);
+            var inst = mkState.installed.indexOf(en.modid + ".hmod") >= 0 || mkState.installed.indexOf(en.slug + ".hmod") >= 0;
+            var badge = en.kind === "native-mod"
+                ? '<span class="hz-mk-badge hz-native">原生·网页不可装</span>'
+                : '<span class="hz-mk-badge hz-content">内容模组</span>';
+            body.innerHTML = '<div class="hz-mk-name">' + mkEsc(en.name) + (inst ? '<span class="hz-mk-badge">已装</span>' : "") + badge + '</div>' +
+                '<div class="hz-mk-sub">' +
+                (en.author ? mkEsc(en.author) + " · " : "") +
+                (en.downloads ? "↓" + fmtNum(en.downloads) + " · " : "") +
+                (en.cats && en.cats.length ? mkEsc(en.cats.join("/")) + " · " : "") +
+                mkEsc(en.desc).slice(0, 70) + '</div>';
             row.appendChild(body);
             row.addEventListener("click", function () { openDetail(en); });
             list.appendChild(row);
@@ -1769,7 +2381,7 @@
         if (!shown) {
             list.innerHTML = '<div class="hz-mk-note">' + (mkState.entries.length
                 ? "没有匹配的模组"
-                : "注册表不可达:官方源当前离线。可在下方填镜像注册表地址后“载入”,或用“装本地.hmod”从设备安装 .hmod 文件(装完在游戏内 设置 → 模组 里启用)。") + '</div>';
+                : "注册表不可达:可在下方填镜像注册表地址后“载入”,或用“装本地.hmod”从设备安装 .hmod 文件(装完在游戏内 设置 → 模组 里启用)。") + '</div>';
         }
     }
 
@@ -1789,10 +2401,13 @@
         h.textContent = en.name;
         var sub = document.createElement("div");
         sub.className = "hz-mk-sub";
-        sub.textContent = "slug: " + en.slug + (en.author ? " · 作者:" + en.author : "");
+        sub.textContent = (en.kind === "native-mod" ? "原生 Rust 模组 · " : "内容模组 · ") +
+            "slug: " + en.slug + (en.author ? " · 作者:" + en.author : "") +
+            (en.downloads ? " · ↓" + fmtNum(en.downloads) : "") +
+            (en.cats && en.cats.length ? " · " + en.cats.join("/") : "");
         var desc = document.createElement("div");
-        desc.style.cssText = "margin:10px 0;font:500 12px/1.6 system-ui,sans-serif;color:rgba(255,255,255,.85)";
-        desc.textContent = en.desc || "(无描述)";
+        desc.style.cssText = "margin:10px 0;font:500 12px/1.6 system-ui,sans-serif;color:rgba(255,255,255,.85);white-space:pre-wrap";
+        desc.textContent = String(en.fulldesc || en.desc || "(无描述)").slice(0, 1200);
         d.appendChild(close); d.appendChild(h); d.appendChild(sub);
         if (en.page) {
             var a = document.createElement("a");
@@ -1803,7 +2418,27 @@
             a.textContent = "打开页面";
             d.appendChild(a);
         }
+        // 截图画廊(图片预览)。
+        if (en.shots && en.shots.length) {
+            var g = document.createElement("div");
+            g.className = "hz-mk-gallery";
+            en.shots.slice(0, 6).forEach(function (src) {
+                var img = document.createElement("img");
+                img.className = "hz-mk-shot";
+                img.alt = "";
+                img.crossOrigin = "anonymous";   // COEP 同上
+                img.addEventListener("click", function () { mkLightbox(src); });
+                g.appendChild(img);
+            });
+            d.appendChild(g);
+        }
         d.appendChild(desc);
+        if (en.kind === "native-mod") {
+            var nat = document.createElement("div");
+            nat.className = "hz-mk-note";
+            nat.textContent = "原生 Rust 模组:代码由桌面启动器编译进游戏,网页版装不了,仅供浏览。";
+            d.appendChild(nat);
+        }
         var vt = document.createElement("div");
         vt.className = "hz-mk-name";
         vt.style.margin = "6px 0";
@@ -1814,6 +2449,7 @@
             nv.className = "hz-mk-note";
             nv.textContent = "注册表未提供该模组的版本/下载信息。";
             d.appendChild(nv);
+            return;
         }
         en.vers.forEach(function (v) {
             var row = document.createElement("div");
@@ -1821,67 +2457,28 @@
             var body = document.createElement("div");
             body.style.flex = "1";
             body.innerHTML = '<div class="hz-mk-name">' + mkEsc(v.n) + '</div><div class="hz-mk-sub">' +
+                (v.published ? mkEsc(v.published) + " · " : "") +
+                (v.size ? fmtBytes(v.size) + " · " : "") +
                 (v.sum ? "sha256 " + mkEsc(String(v.sum).slice(0, 12)) + "…" : "无校验和") + '</div>';
-            var b = document.createElement("div");
-            b.className = "hz-mk-btn";
-            b.textContent = "安装";
-            b.addEventListener("click", function (ev) { ev.stopPropagation(); installEntry(en, v); });
-            row.appendChild(body); row.appendChild(b);
+            if (en.kind !== "native-mod") {
+                var b = document.createElement("div");
+                b.className = "hz-mk-btn";
+                b.textContent = "安装";
+                b.addEventListener("click", function (ev) { ev.stopPropagation(); installEntry(en, v); });
+                row.appendChild(body); row.appendChild(b);
+            } else {
+                row.appendChild(body);
+            }
             d.appendChild(row);
         });
     }
 
-    function sha256hex(buf) {
-        return crypto.subtle.digest("SHA-256", buf).then(function (h) {
-            var a = new Uint8Array(h), s = "", i;
-            for (i = 0; i < a.length; i++) s += (a[i] < 16 ? "0" : "") + a[i].toString(16);
-            return s;
-        });
-    }
-
     function tryFetchBin(urls, i, cb) {
+        // 兼容旧调用;新代码走 fetchBinProgress。
         if (i >= urls.length) { cb(false, null); return; }
-        var done = false;
-        // 成功即回调;失败才换下一个地址(不并发全打一遍)。
-        var fin = function (ok, buf) {
-            if (done) return;
-            done = true;
-            if (ok) cb(true, buf);
+        fetchBinProgress(urls[i], null).then(function (res) {
+            if (res) cb(true, res.buf);
             else tryFetchBin(urls, i + 1, cb);
-        };
-        try {
-            var ctl = new AbortController();
-            var t = setTimeout(function () { try { ctl.abort(); } catch (e) {} fin(false, null); }, 30000);
-            fetch(urls[i], { cache: "no-store", signal: ctl.signal }).then(function (r) {
-                clearTimeout(t);
-                if (!r.ok) { fin(false, null); return; }
-                return r.arrayBuffer().then(function (b) { fin(true, b); }).catch(function () { fin(false, null); });
-            }).catch(function () { clearTimeout(t); fin(false, null); });
-        } catch (e) { fin(false, null); }
-    }
-
-    function installEntry(en, v) {
-        if (!mkFilesOk()) { toast("游戏文件系统未就绪:游戏启动完成后再试"); return; }
-        var urls = [];
-        if (v.url) urls.push(/^https?:\/\//i.test(v.url) ? v.url : mkState.regBase + v.url.replace(/^\//, ""));
-        var guess = mkState.regBase + "mod-browser/downloads/" + encodeURIComponent(en.slug) + "/" + encodeURIComponent(v.n);
-        if (urls.indexOf(guess) < 0) urls.push(guess);
-        mkStatus("正在下载 " + en.name + " " + v.n + " …");
-        tryFetchBin(urls, 0, function (ok, buf) {
-            if (!ok) { mkStatus("下载失败:" + en.name + " " + v.n); return; }
-            var put = function (bytes) {
-                window.__hzFiles.install("/horizon-mods/" + en.slug + ".hmod", new Uint8Array(bytes)).then(function () {
-                    mkStatus("已安装 " + en.name + " " + v.n + " —— 点下方“重启游戏”生效");
-                    refreshInstalled();
-                    renderList();
-                }).catch(function (e) { mkStatus("安装失败:" + e); });
-            };
-            if (v.sum && window.crypto && crypto.subtle) {
-                sha256hex(buf).then(function (hex) {
-                    if (hex.toLowerCase() === String(v.sum).toLowerCase()) put(buf);
-                    else mkStatus("校验失败,已放弃安装:期望 " + String(v.sum).slice(0, 12) + "… 实得 " + hex.slice(0, 12) + "…");
-                }).catch(function () { put(buf); });
-            } else put(buf);
         });
     }
 
@@ -1893,7 +2490,7 @@
             if (btn) btn.textContent = "已装(0)";
             return;
         }
-        // v18:按当前源列对应目录(资源包=/resourcepacks,模组=/horizon-mods)。
+        // 按当前源列对应目录(资源包=/resourcepacks,模组=/horizon-mods)。
         if (mkSrc === "packs") {
             window.__hzFiles.list("/resourcepacks").then(function (names) {
                 mkPacksInstalled = (names || []).filter(function (nm) { return /\.zip$/i.test(nm); });

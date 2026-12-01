@@ -3,6 +3,13 @@
 Horizon（Rust 重写的 Minecraft Java 26.3）的浏览器版，像 Eaglercraft 一样
 打开网页就能玩。默认简体中文，手机触屏按 MC 基岩版（MCPE）像素复古风格操控。
 
+> **项目现状（2026-12）**：原项目 Horizon 已由社区接棒更名为 **Sunrise**
+> （github.com/sunrise-org/sunrise，playsunrise.net；旧 horizon-rust 组织已
+> 停止解析）。本仓是 Horizon 末代 **web 构建**的持续维护版——Sunrise fork
+> 已砍掉 web 目标（crates 全是原生桌面/服务器），官方不再发布浏览器版，
+> 本仓的 wasm 快照就是全网唯一的 web 版本；页面壳层（市场/联机/输入）
+> 由本仓持续更新。
+
 **在线游玩：https://gsjsjzhznsz.github.io/horizon-26-3-web/**
 
 - 手机（iOS / Android）与电脑都用同一个网址；
@@ -161,6 +168,68 @@ wasm 崩溃 →"游戏遇到内部错误,正在自动重启"＝真机上"按一�
 沙箱实测：游戏拆除监听器后，真实鼠标/触摸、桥直调（左键/右键/视角增量）、
 键盘派发全部 0 错误、不再自动重启；13+ 个残留死监听器被守卫自动修剪；
 AudioContext 采样率被拒→重试成功。wasm 本体哈希不变（`046b554bde911342`）。
+
+### v19 · 市场接入 Sunrise 注册表 v2 + 图片预览/筛选/真实下载（touch.js v19 / main.js）
+
+- **模组列表修复（“模组列表依旧不行”）**：旧 Horizon 注册表
+  （horizon-rust.github.io）连同整个组织已死，但游戏被社区接棒 fork 成
+  Sunrise 后，**新官方注册表是活的**：Sunrise 注册表 v2
+  （sunrise-org.github.io/sunrise-mods/v2/index.json，CORS 全开、人工审核、
+  每版带 sha256，125 个项目/19 个分类/3 个合集）。“模组”标签直连它：
+  列表（图标/作者/下载量/分类）+ 搜索 + 分类筛选 + 详情（描述+截图画廊）
+  + 版本列表（版本/日期/大小/校验和）。
+- **模组格式迁移**：.hmod → .smod（同为 zip，唯一差别是清单文件名
+  sunrise-mod.toml ↔ horizon-mod.toml）。安装 = 下载（带进度）→ sha256
+  校验 → 浏览器内重打包（JS 解 zip 改清单名再重建）→ 写
+  `/horizon-mods/<id>.hmod` → 写启用列表 `/horizon-mods.txt`（`mod.<id>:true`，
+  与桌面启动器同款，游戏里模组默认停用）。注意：125 个项目里 123 个是
+  **原生 Rust 模组**（只能桌面启动器编译加载），面板明确拒装并说明；
+  2 个内容模组（Macaw's Trapdoors、Just Another Rotten Flesh to Leather）
+  已内置镜像（`market/smods/`，本仓 Pages 同源分发）——GitHub release
+  资产没有 CORS 头，浏览器直连下载不了，新内容模组随下次更新补充内置。
+- **资源包三件事（“图片预览/筛选/下载一下子就完了其实没下好”）**：
+  1. **图片预览**：详情页新增截图画廊（Modrinth /project gallery，缩略图
+     点击全屏灯箱）；模组详情同样带注册表截图画廊；
+  2. **筛选**：排序（最多下载/关注/相关/最新/最近更新，服务端 index）、
+     分类（Modrinth resourcepack 分类 / 注册表分类，服务端 facets）、
+     版本（26.3/26.2/…，服务端 versions facets，详情页版本列表同步过滤）；
+  3. **真实下载**：改为流式读取（按 Content-Length 显示真实进度与字节数），
+     SHA-1/SHA-512 校验后写入，**再读回对字节数**，不符就报错——不再
+     “瞬间完成”也不假装装好。
+- **装不上问题的真根因（main.js）**：游戏的存档装入器要求父目录先注册，
+  而 `/resourcepacks/`、`/horizon-mods/` 不在 boot.tar 里——不补装目录，
+  文件会被**静默丢弃**；页面侧“已装”列表读的是浏览器存储所以一直显示
+  正常，游戏侧却从没收到文件。现在安装前逐层补注册父目录，并新增
+  `__hzFiles.read` 读回校验；旧 iOS Safari 主线程无 OPFS
+  `createWritable`，能力探测不过就整会话回退 IndexedDB。
+- **COEP 图片修复**：页面是 COEP require-corp 隔离的，跨域 `<img>` 必须
+  走 CORS 通道（`crossOrigin="anonymous"`，Modrinth CDN 与 GitHub Pages
+  都有 ACAO:*）才不被静默拦截。
+- 冒烟 53 项全过，含真实端到端：Sunrise 注册表加载 → 搜 Macaw's
+  Trapdoors → 内置镜像下载 → sha256 → 重打包（1692 条目、清单改名、
+  sunrise-mod.toml 已消失）→ 写入+启用列表+读回 → 原生模组拒装；
+  Modrinth 搜 fresh animations → 26.3 facets → 下载 760.5 KB 校验+读回
+  通过 → 已装可见。wasm 本体哈希不变。
+
+#### 远程联机（与 Eaglercraft 同款架构，已内置）
+
+wasm 胶水里带着**全套网络栈**（pkg/snippets/.../inline0.js，直接可读）：
+
+1. **直连服务器**：多人游戏 → 直接连线，填 `ws://` 或 `wss://` 地址
+   （http 页面自动升 https→wss）。浏览器不能开原始 TCP，所以走
+   WebSocket；Eaglercraft 系服务器（EaglerXServer 等）的 wss 地址可直接用；
+2. **共享世界（和好友玩）**：游戏内菜单 → 好友 → 开共享，得到邀请码；
+   好友在同一菜单输码加入。协议是 **EaglerSPRelay 同款**（RelayPacket
+   00/01/03/04/05/FE/FF，WebSocket 信令 + WebRTC DataChannel 传游戏流，
+   端到端用邀请码里的密钥加密）；中继列表在游戏目录的“与好友玩的中继
+   设置”里，可换成任何 EaglerSPRelay 兼容中继；
+3. **局域网**：暂停菜单 → 对局域网开放，同一 Wi-Fi 的 vanilla/Sunrise
+   客户端可直连（TCP 25580）。
+
+> Eaglercraft 26.3（hatrix u1，已停更）的“远程联机”就是这个架构：浏览器
+> 端把 MC 协议包封装进 WebSocket，由部署者的中继/代理（EaglerXServer）
+> 转成 TCP 连真正的服务器；共享世界走公共中继 + WebRTC。本仓 wasm 自带
+> 同款客户端栈，区别只是服务端生态要自己找 wss 地址或自建中继。
 
 ### v18 · 模组市场接入 Modrinth 资源包源（touch.js v18）——与其他启动器同源
 
