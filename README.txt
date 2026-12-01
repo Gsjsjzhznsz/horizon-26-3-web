@@ -1,4 +1,4 @@
-Horizon 26.3 浏览器版 · 中文 + MCPE 触屏版(v7)
+Horizon 26.3 浏览器版 · 中文 + MCPE 触屏版(v13)
 ================================================
 
 在线游玩(GitHub Pages,推荐): https://gsjsjzhznsz.github.io/horizon-26-3-web/
@@ -8,6 +8,41 @@ Horizon 26.3 浏览器版 · 中文 + MCPE 触屏版(v7)
 在社区移植 nobuildersnotools/horizon-web(基于 horizon-rust/horizon)的
 官方演示站逐字节镜像之上,新增简体中文默认语言与 MCPE(基岩版)风格触屏
 操控。65 MB 的游戏 wasm 本体保持原哈希,全部改动都在页面/资源层。
+
+本版(v13)相对上一版的最新修复
+  iOS 无声根治 v2(页面层 audio.js v6):
+    1. Apple/Safari 上一律剥离 AudioContext 选项里的 sampleRate —— WebKit
+       对"非硬件采样率上下文"有一整类"创建成功但输出静音"的 bug;现在
+       上下文必为硬件采样率(iPhone 48 kHz);
+    2. cpal 硬编码 44100 的 AudioBuffer 在 48k 上下文上不再依赖 Safari 的
+       跨采样率播放:createBuffer 按上下文采样率建缓冲、copyToChannel 里
+       线性重采样补满,时长/音调/节拍与 cpal 的时间数学完全一致;
+    3. onended 保险丝:WebKit 部分版本缓冲播完的 ended 事件不触发,cpal
+       的双缓冲调度链断一节即永久无声 —— 现在 ended 事件与超时看门狗双路
+       驱动、严格单次,链条永不中断;
+    4. 诊断:resume 拒绝等全部记入 __hzAudio.errors;"开启声音"按钮点按后
+       播一声测试音(听到=解锁成功,听不到=多半是静音键/媒体音量),提示条
+       带上音频状态;地址栏加 ?audio=1 显示右上角实时徽标,截图即可远程
+       诊断。Node 单元测试 20 项全过(含 cpal 全链路仿真与音准校验)。
+
+多人游戏(浏览器版怎么联机)
+  游戏 wasm 内置三种联机方式,均无需改动本体:
+  1. 共享世界(最简单,= Eaglercraft 的 LAN 世界,开箱即用):
+     - 主机:进单人世界 → Esc 暂停菜单 → 「对局域网开放」→ 得到加入码
+       (走 Eaglercraft 公共中继 relay.deev.is 等,WebRTC 打洞);
+     - 朋友:标题界面 → 多人游戏/好友 → 输入加入码即可进同一世界;
+     - 双方都是浏览器版即可,无需任何服务器;
+     - 中继可在 horizon.txt 用 sharedWorldRelays= 换成自建中继
+       (源码 crates/horizon-relay,一条命令可跑)。
+  2. 直连服务器(多人游戏 → 直接连接):
+     - 浏览器只能走 WebSocket:填 服务器IP:端口,引擎在 https 页面自动
+       升级成 wss://(混合内容限制,明文 ws:// 会被浏览器拦);
+     - 服务器三选一:
+       a) Horizon 服务器(horizon-server,原生支持浏览器 WebSocket 连接);
+       b) Eaglercraft 服务器:直接填 wss:// 地址(内置 Eagler 协议);
+       c) 普通 Java 版服务器:前面加一层 "WebSocket↔TCP 二进制转发"
+          (如 websockify)并配 TLS(如 nginx 反代 wss → 服务器 TCP)。
+  3. 好友系统:标题界面「好友」按钮,浏览器上即共享世界加入码入口。
 
 本版(v7)相对上一版(v6)的关键修复
   1. 声音无输出(头号根因,资源层):

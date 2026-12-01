@@ -2,67 +2,163 @@
 // game's audio contexts (cpal's) start suspended and are resumed then. Loaded
 // before the game's glue, which keeps the AudioContext class it finds.
 //
-// 解锁策略(v2,针对 iPad/WebKit 加强):
+// 解锁策略(基础):
 //   - 真实用户手势(pointerdown/touchend/keydown/click...)里对所有已创建的
 //     AudioContext 调 resume():这是 Safari/iOS 唯一承认的解锁方式;
-//   - iOS/WebKit 附加仪式:首次解锁时在"手势处理函数内"用 AudioBufferSource
-//     播放一段几十毫秒的静音缓冲(经典 unlock ritual),部分 WebKit 版本只认
-//     "手势里真的起播过一次节点"的上下文,否则 resume 后依然不出声;
-//   - AudioContext 可能晚于手势创建(游戏在首次出声时才开流):构造函数里
-//     若用户已交互过(userActivation.hasBeenActive)就立刻尝试 resume,再加
-//     一个低频重试循环兜底(Chrome/Android 的粘性激活下有效;iOS 上无效是
-//     预期内 —— resume 必须发生在手势处理器里,靠悬浮"开启声音"按钮补救);
-//   - iOS 17+ 多了 interrupted(被打断)状态:v3 起凡是"不是 running"都
-//     尝试 resume,不再只认 suspended;
-//   - v3:cpal(Stream::play)会直接丢弃 resume() 返回的 Promise:自动播放
-//     策略拒绝时控制台多一条"Uncaught (in promise) NotAllowedError"。包装
-//     类接管 resume/suspend/close,统一接住拒绝;close 时从上下文表摘除。
-//   - 老浏览器的 webkitAudioContext 也包一层:胶水代码找不到 AudioContext
-//     时会退回 webkit 前缀类,包装后同样被捕获和解锁。
-//   - 悬浮喇叭按钮:进入世界 8 秒后若所有上下文仍 suspended(或一个都还没建),
-//     显示"开启声音";点按本身就是手势,当场 resume+起播静音缓冲。
-//   - v5(iOS 无声根治):cpal 的 webaudio 宿主硬编码请求
-//     new AudioContext({sampleRate: 44100});Safari 只认硬件采样率(iPhone
-//     48 kHz),直接 NotSupportedError → 流构建失败 → 无声。包装类的构造
-//     捕获后去掉选项重试,上下文落到硬件采样率,cpal 的 44100 缓冲由
-//     WebAudio 逐缓冲重采样,音调不变。
-//   - v4(真机无声加强):
-//     · 悬浮按钮点按后若一个上下文都还没建(cpal 流没开起来),当场在手势里
-//       new AudioContext() 兜底一个并做解锁仪式,把 iOS 的音频会话热起来;
-//     · iPhone/iPad 上文案直接提示静音键:iOS 的硬件静音键开着时 WebAudio
-//       照样"running"但完全无声,这是网页游戏"没声音"最常见的原因;
-//     · 点按后 2 秒仍无任何 running 上下文 → 弹一条"检查静音键/媒体音量"
-//       的提示条(音频链路能自检的部分已全部自检完)。
+//   - iOS/WebKit 附加仪式:手势内用 AudioBufferSource 起播几十毫秒静音缓冲,
+//     部分 WebKit 版本只认"手势里真的起播过节点"的上下文;
+//   - v3:cpal(Stream::play)会丢弃 resume() 的 Promise,包装类统一接住拒绝;
+//   - 悬浮"开启声音"按钮 + 静音键/音量提示条;iOS 上点按后播一声测试音,
+//     听到=解锁成功,听不到=多半是侧边静音键或媒体音量。
+//
+// v5:cpal 的 webaudio 宿主硬编码 new AudioContext({sampleRate:44100}),
+//     Safari 只认硬件采样率 → NotSupportedError → 流构建失败 → 无声;
+//     构造捕获后去选项重试。
+//
+// v6(iOS 无声根治 v2,针对"上下文正常、仍全程无声"的真机反馈):
+//   1. Apple/Safari 上一律剥离选项里的 sampleRate(不再只靠抛错兜底):WebKit
+//      对"非硬件采样率的 AudioContext"有一整类"创建成功但输出静音"的 bug
+//     (iOS 17+ 多次报告)。剥离后上下文必为硬件采样率(iPhone 48 kHz);
+//   2. 采样率自适配:cpal 还会向上下文申请 44100 的 AudioBuffer,原样播放
+//      依赖 Safari 的跨采样率重采样(部分版本同样不出声/音调漂移)。包装
+//      createBuffer 按上下文采样率建缓冲(长度按比例换算),copyToChannel
+//      里线性重采样补满 —— 缓冲时长仍是 frames/44100 秒,cpal 的调度数学、
+//      音调、节拍完全不变,但不再依赖 WebKit 的跨采样率播放;
+//   3. onended 保险丝:cpal 用"缓冲播完的 ended 事件"驱动双缓冲调度链,
+//      WebKit 部分版本该事件不触发(挂起期间调度过的源尤甚),链断一节
+//      即永久无声。包装 createBufferSource:接住 onended 赋值,ended 事件
+//      与超时看门狗双路触发、严格单次,链条永不中断;
+//   4. 诊断:resume 拒绝、构造失败等全部记入 __hzAudio.errors;提示条带上
+//      音频状态;?audio=1(或 localStorage.hzAudioDebug=1)显示右上角徽标
+//     (上下文数/状态/最近错误),玩家截图即可远程定位。
 const contexts = [];
 const primed = new Set();   // 已做过"静音缓冲起播"仪式的上下文
+const errors = [];          // 包装层捕获的最近音频错误(诊断用)
+const record = (where, e) => {
+    try {
+        const text = `${where}: ${e && (e.message || e.name) || e}`;
+        if (errors[errors.length - 1] !== text) {
+            errors.push(text);
+            if (errors.length > 10) errors.shift();
+        }
+    } catch (err) {}
+};
 // 接住 Promise 的拒绝(cpal 丢引用,不接会变成控制台报错)。
-const hush = (p) => { try { if (p && p.catch) p.catch(() => {}); } catch (e) {} return p; };
+const hush = (p, where) => { try { if (p && p.catch) p.catch((e) => record(where || "promise", e)); } catch (e) {} return p; };
+
+// Apple 系(含 iPadOS 桌面 UA)与桌面 Safari 共用同一 WebKit 音频栈,一并保守处理。
+const ua = typeof navigator !== "undefined" ? navigator.userAgent || "" : "";
+const IS_SAFARI = /iP(hone|ad|od)/.test(ua) ||
+    (typeof navigator !== "undefined" && navigator.platform === "MacIntel" && (navigator.maxTouchPoints || 0) > 1) ||
+    (/Safari/.test(ua) && !/Chrom(e|ium)|CriOS|Edg|EdgiOS|Firefox|FxiOS|OPR/.test(ua));
+
+// v6(2):被 createBuffer 适配过的缓冲 → { frames, rate },写入端据此重采样。
+const bufMeta = new WeakMap();
+
 const wrap = (BrowserAudioContext) => class extends BrowserAudioContext {
     constructor(...args) {
-        try {
-            super(...args);
-        } catch (e) {
-            // v5(Safari/iOS 无声的根治):cpal 的 webaudio 宿主硬编码请求
-            // new AudioContext({sampleRate: 44100}),而 Safari 只接受硬件采样
-            // 率(Chrome 会重采样;iPhone 是 48 kHz)——NotSupportedError → 流构建
-            // 失败 → 全程无声。这里去掉选项重试:上下文用硬件自己的采样率,
-            // cpal 的缓冲仍按 44100 生成,WebAudio 逐缓冲重采样,音调与节拍不变。
-            super();
+        const opts = args[0];
+        const custom = !!(opts && typeof opts === "object" && opts.sampleRate != null);
+        const withoutRate = () => {
+            const rest = { ...opts };
+            delete rest.sampleRate;
+            return rest;
+        };
+        if (custom && IS_SAFARI) {
+            // v6(1):WebKit 对非硬件采样率上下文"创建成功但静音" —— Apple
+            // 平台一律落到硬件采样率,不再依赖抛错兜底。
+            try {
+                super(withoutRate());
+            } catch (e) {
+                try { super(); } catch (e2) { record("AudioContext", e2); throw e2; }
+            }
+        } else {
+            try {
+                super(...args);
+            } catch (e) {
+                // v5:构造抛错(Safari 对自定义采样率给 NotSupportedError)→
+                // 去掉采样率重试,再不行就全默认。
+                if (custom) {
+                    try {
+                        super(withoutRate());
+                    } catch (e2) {
+                        try { super(); } catch (e3) { record("AudioContext", e3); throw e3; }
+                    }
+                } else {
+                    try { super(); } catch (e2) { record("AudioContext", e2); throw e2; }
+                }
+            }
         }
         contexts.push(this);
         // 用户已经交互过时新建的上下文:当场尝试解锁(手势后不久创建的场景)。
         try {
             if (this.state !== "running" && navigator.userActivation?.hasBeenActive) {
-                hush(this.resume());
+                hush(this.resume(), "resume(new)");
             }
         } catch (e) {}
     }
-    resume(...args) { return hush(super.resume(...args)); }
-    suspend(...args) { return hush(super.suspend(...args)); }
+    resume(...args) { return hush(super.resume(...args), "resume"); }
+    suspend(...args) { return hush(super.suspend(...args), "suspend"); }
     close(...args) {
         const i = contexts.indexOf(this);
         if (i >= 0) contexts.splice(i, 1);
-        return hush(super.close(...args));
+        return hush(super.close(...args), "close");
+    }
+    // v6(2):cpal 申请固定采样率(44100)的缓冲而上下文是硬件采样率时,按
+    // 上下文采样率建缓冲、长度按比例换算;写入端(copyToChannel 包装)把
+    // frames 个样本重采样补满整段缓冲。时长不变(仍是 frames/44100 秒),
+    // cpal 的调度与音调不偏,且完全不依赖 WebKit 的跨采样率播放。
+    createBuffer(channels, frames, rate) {
+        try {
+            const real = this.sampleRate;
+            if (!rate || rate === real || !frames) return super.createBuffer(channels, frames, rate);
+            const length = Math.max(frames, Math.ceil((frames * real) / rate));
+            const buffer = super.createBuffer(channels, length, real);
+            try { bufMeta.set(buffer, { frames: frames, rate: rate }); } catch (e) {}
+            return buffer;
+        } catch (e) {
+            record("createBuffer", e);
+            return super.createBuffer(channels, frames, rate);
+        }
+    }
+    // v6(3):ended 事件 + 超时看门狗双路驱动 cpal 的双缓冲链,WebKit 漏发
+    // ended 时链条照转;严格单次,事件先到则看门狗作废。
+    createBufferSource() {
+        const source = super.createBufferSource();
+        let handler = null;
+        let fired = false;
+        const fire = () => {
+            if (fired || !handler) return;
+            fired = true;
+            try {
+                handler.call(source, new Event("ended"));
+            } catch (e) {
+                setTimeout(() => record("onended-handler", e), 0);
+            }
+        };
+        try {
+            Object.defineProperty(source, "onended", {
+                configurable: true,
+                get() { return handler; },
+                set(v) { handler = typeof v === "function" ? v : null; },
+            });
+            source.addEventListener("ended", fire);
+        } catch (e) {}
+        const nativeStart = source.start.bind(source);
+        source.start = (when) => {
+            try {
+                nativeStart(when);
+            } catch (e) {
+                record("source.start", e);
+                return;
+            }
+            try {
+                const duration = source.buffer ? source.buffer.duration : 0;
+                const wait = (Math.max(0, (when || 0) - this.currentTime) + duration) * 1000 + 500;
+                setTimeout(fire, wait);
+            } catch (e) {}
+        };
+        return source;
     }
 };
 if (globalThis.AudioContext) {
@@ -72,6 +168,34 @@ if (globalThis.AudioContext) {
     // 让两条路都走到同一个包装类。
     globalThis.AudioContext = wrap(globalThis.webkitAudioContext);
     globalThis.webkitAudioContext = globalThis.AudioContext;
+}
+
+// v6(2):适配过的缓冲,写入后线性重采样补满(cpal 逐声道写入,这里逐声道处理)。
+if (globalThis.AudioBuffer) {
+    const nativeCopy = AudioBuffer.prototype.copyToChannel;
+    AudioBuffer.prototype.copyToChannel = function (data, channel, offset) {
+        const at = offset ?? 0;
+        const result = nativeCopy.call(this, data, channel ?? 0, at);
+        const meta = bufMeta.get(this);
+        if (!meta || this.length === meta.frames) return result;
+        try {
+            const frames = meta.frames;
+            const view = this.getChannelData(channel ?? 0);
+            const out = new Float32Array(this.length);
+            const step = frames / this.length;
+            for (let i = 0; i < this.length; i++) {
+                const t = i * step;
+                const i0 = Math.min(frames - 1, t | 0);
+                const frac = t - i0;
+                const a = view[i0];
+                out[i] = i0 + 1 < frames ? a + (view[i0 + 1] - a) * frac : a;
+            }
+            return nativeCopy.call(this, out, channel ?? 0, at);
+        } catch (e) {
+            record("copyToChannel", e);
+            return result;
+        }
+    };
 }
 
 // iOS/WebKit 的解锁仪式:在调用者所处的事件处理器里,给该上下文起播一段
@@ -122,6 +246,8 @@ globalThis.horizonAudioMasters = [];
 globalThis.__hzAudio = {
     get count() { return contexts.length; },
     states() { return contexts.map((c) => c.state); },
+    errors,
+    safari: IS_SAFARI,
     unlock,
     prime,
 };
@@ -147,16 +273,34 @@ function hint(text) {
             "-webkit-tap-highlight-color:rgba(0,0,0,0)";
         (document.body || document.documentElement).appendChild(el);
     }
-    el.textContent = text;
+    let shown = text;
+    try {
+        // 玩家截图即可远程诊断:附上当前音频状态与最近的错误。
+        const st = contexts.map((c) => c.state).join(",") || "无上下文";
+        shown += `\n音频诊断: ${st}` + (errors.length ? `\n${errors[errors.length - 1]}` : "");
+    } catch (e) {}
+    el.textContent = shown;
     el.style.display = "block";
     clearTimeout(hint.timer);
-    hint.timer = setTimeout(() => { el.style.display = "none"; }, 7000);
+    hint.timer = setTimeout(() => { el.style.display = "none"; }, 9000);
 }
 function audioStuck() {
     if (chipDismissed || document.hidden || !navigator.userActivation?.hasBeenActive) return false;
     if (!document.querySelector("canvas")) return false;
     if (!contexts.length) return true;   // 游戏迟迟没开音频流:也给个入口
     return contexts.every((c) => c.state !== "running");
+}
+// 手势里的一声短测试音:听到=解锁成功;听不到=静音键/媒体音量(而不是网页)。
+function testTone(ctx) {
+    try {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.frequency.value = 660;
+        gain.gain.value = 0.12;
+        osc.connect(gain);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.15);
+    } catch (e) {}
 }
 function ensureChip() {
     if (chip || !audioStuck()) return;
@@ -169,10 +313,15 @@ function ensureChip() {
         "z-index:2147483100;pointer-events:auto;padding:10px 18px;background:rgba(16,16,16,.55);" +
         "border:2px solid rgba(255,255,255,.7);color:#fff;font:600 14px/1 system-ui,sans-serif;" +
         "box-shadow:0 0 0 2px rgba(0,0,0,.3);-webkit-tap-highlight-color:rgba(0,0,0,0)";
-    chip.addEventListener("pointerdown", (e) => {
+    let acted = 0;
+    const act = (e) => {
         // 点按本身就是用户手势:resume 必须同步发生在这一处理器里。
+        // iOS 老版本只认 touchend/click 的激活,三条路都接住。
         e.preventDefault();
         e.stopPropagation();
+        const now = Date.now();
+        if (now - acted < 600) return;
+        acted = now;
         unlock();
         for (const ctx of contexts) prime(ctx);
         if (!contexts.length) {
@@ -181,7 +330,10 @@ function ensureChip() {
             try {
                 const fb = new AudioContext();
                 prime(fb);
+                testTone(fb);
             } catch (err) {}
+        } else {
+            for (const ctx of contexts) testTone(ctx);
         }
         chipDismissed = true;
         chip.remove();
@@ -195,7 +347,10 @@ function ensureChip() {
                 chipDismissed = false;   // 让悬浮按钮还能再出现,用户可重试
             }
         }, 2000);
-    });
+    };
+    chip.addEventListener("pointerdown", act);
+    chip.addEventListener("touchend", act);
+    chip.addEventListener("click", act);
     (document.body || document.documentElement).appendChild(chip);
 }
 setInterval(() => {
@@ -209,6 +364,34 @@ setTimeout(() => {
 setInterval(() => {
     if (contexts.some((c) => c.state === "running")) chipDismissed = true;
 }, 4000);
+
+// ---------- 诊断徽标:?audio=1 或 localStorage.hzAudioDebug=1 时显示 ----------
+let badge = null;
+function wantBadge() {
+    try {
+        if (new URLSearchParams(location.search).has("audio")) return true;
+        return localStorage.getItem("hzAudioDebug") === "1";
+    } catch (e) { return false; }
+}
+setInterval(() => {
+    const want = wantBadge();
+    if (want && !badge) {
+        badge = document.createElement("div");
+        badge.id = "hz-audiobadge";
+        badge.style.cssText =
+            "position:fixed;right:8px;top:calc(6px + env(safe-area-inset-top));z-index:2147483100;" +
+            "pointer-events:none;padding:4px 7px;background:rgba(0,0,0,.62);border:1px solid rgba(255,255,255,.4);" +
+            "color:#9f9;font:600 10px/1.4 monospace;max-width:46vw;white-space:pre-wrap";
+        (document.body || document.documentElement).appendChild(badge);
+    } else if (!want && badge) {
+        badge.remove();
+        badge = null;
+        return;
+    }
+    if (!badge) return;
+    const st = contexts.map((c) => c.state).join(",") || "无上下文";
+    badge.textContent = `音${contexts.length}: ${st}${errors.length ? `\n${errors[errors.length - 1]}` : ""}`;
+}, 1000);
 
 if (globalThis.AudioNode) {
     const connect = AudioNode.prototype.connect;
