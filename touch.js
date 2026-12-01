@@ -1530,8 +1530,10 @@
                             }
                             chunks.push(res);
                             got += res.value.length;
-                            if (onprog) try { onprog(got, total); } catch (e) {}
-                            if (total && got > total) { clearTimeout(timer); fin(false); return; }
+                            // CDN 可能回 gzip/br:total 是压缩字节数,reader 解出
+                            // 的是原始字节,二者不可比——total 只用于进度显示,
+                            // 完整性由调用方的哈希校验把关。
+                            if (onprog) try { onprog(got, total && got <= total ? total : 0); } catch (e) {}
                             pump();
                         }).catch(function () { clearTimeout(timer); fin(false); });
                     })();
