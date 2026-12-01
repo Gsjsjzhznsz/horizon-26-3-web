@@ -31,6 +31,24 @@
 //   4. 诊断:resume 拒绝、构造失败等全部记入 __hzAudio.errors;提示条带上
 //      音频状态;?audio=1(或 localStorage.hzAudioDebug=1)显示右上角徽标
 //     (上下文数/状态/最近错误),玩家截图即可远程定位。
+//
+// v7(iOS 无声根治 v3,检索到 iOS 17~26 的系统级行为后对症下药):
+//   现象:上下文 running、测试音也没声,前六层修复全部无效 —— 因为 WebKit
+//   的"音频会话"层把整个页面的输出压住了,WebAudio 内部再健康也到不了扬声器:
+//   1. Audio Session API(Safari 16.4+):iOS 26 上静音键开启时 navigator-
+//      .audioSession.type 从 auto 映射成 ambient(环境音,被静音键压住)→
+//      AudioContext 正常 running 但系统不输出(howler.js #1767)。修:页面
+//      加载即 type="playback"(媒体播放会话,不受静音键影响),并在手势/
+//      回前台/定时里反复重申;
+//   2. 无声伴播元素(老 iOS 兜底,unmute-ios-audio 同款):iOS 认 HTML-
+//      MediaElement 在播才给 playback 会话 —— 手势内起播一段内嵌 base64
+//      的 60ms 全零 WAV(loop),内容无声但把会话顶到 playback,同时满足
+//      iOS 26 的"必须有元素在播";回前台/手势里发现暂停即续播;
+//   3. interrupted 态拍打:来电/Siri/后台回来后部分 WebKit 版本 resume()
+//      不生效(WebAudio/web-audio-api#2585)—— 对 interrupted 上下文做
+//      suspend→resume 拍打,把状态机推回 running;
+//   4. 诊断升级:audioSession.type 与伴播元素状态进提示条/徽标,一眼分清
+//      "上下文没跑"还是"系统会话把声音压住了"。
 const contexts = [];
 const primed = new Set();   // 已做过"静音缓冲起播"仪式的上下文
 const errors = [];          // 包装层捕获的最近音频错误(诊断用)
@@ -51,6 +69,56 @@ const ua = typeof navigator !== "undefined" ? navigator.userAgent || "" : "";
 const IS_SAFARI = /iP(hone|ad|od)/.test(ua) ||
     (typeof navigator !== "undefined" && navigator.platform === "MacIntel" && (navigator.maxTouchPoints || 0) > 1) ||
     (/Safari/.test(ua) && !/Chrom(e|ium)|CriOS|Edg|EdgiOS|Firefox|FxiOS|OPR/.test(ua));
+
+// ---------- v7(1):音频会话声明为 playback(媒体播放) ----------
+// iOS 26:静音键开 → auto 会话被映射成 ambient → WebAudio running 却无输出。
+// 显式 playback 一劳永逸;会话状态会自己漂移,在手势/回前台/定时里反复重申。
+// 无此 API 的浏览器原样跳过。
+function audioSession() {
+    try {
+        const as = navigator.audioSession;
+        if (as && "type" in as && as.type !== "playback") as.type = "playback";
+        return as ? String(as.type) : null;
+    } catch (e) { return null; }
+}
+const sessionNow = audioSession();
+["pointerdown", "touchstart", "touchend", "keydown", "click"]
+    .forEach((t) => addEventListener(t, audioSession, true));
+document.addEventListener("visibilitychange", audioSession);
+setInterval(audioSession, 3000);
+
+// ---------- v7(2):无声伴播元素(老 iOS 兜底 + iOS 26 元素在播要求) ----------
+// 内嵌 60ms 全零 PCM WAV(22050Hz/16bit 单声道,内容完全无声):手势内
+// 起播 loop。iOS 给“有 HTMLMediaElement 在播”的页面 playback 会话,于是
+// (a) WebAudio 不再被静音键压住;(b) iOS 26 的元素在播要求满足。元素本身
+// 音量保持 1、不 muted —— muted/0 音量元素不算在播,旁路会失效。
+const SILENT_WAV = "data:audio/wav;base64," + "UklGRnoKAABXQVZFZm10IBAAAAABAAEAIlYAAESsAAACABAAZGF0YVYKAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+let mediaEl = null;
+function ensureMedia() {
+    if (mediaEl) return mediaEl;
+    try {
+        mediaEl = new Audio();
+        mediaEl.src = SILENT_WAV;
+        mediaEl.loop = true;
+        mediaEl.volume = 1;
+        mediaEl.setAttribute("playsinline", "");
+        mediaEl.setAttribute("webkit-playsinline", "");
+        mediaEl.preload = "auto";
+        mediaEl.load();
+    } catch (e) { mediaEl = null; }
+    return mediaEl;
+}
+function kickMedia() {
+    const m = ensureMedia();
+    if (!m || !m.paused) return;
+    try { hush(m.play(), "media.play"); } catch (e) {}
+}
+function mediaPlaying() { return !!(mediaEl && !mediaEl.paused && !mediaEl.ended); }
+// 回前台/手势发现暂停即续播:已起播过的元素,程序化续播 iOS 也放行。
+document.addEventListener("visibilitychange", () => { if (!document.hidden) kickMedia(); });
+addEventListener("pagehide", () => { if (mediaEl) { try { mediaEl.pause(); } catch (e) {} } });
+addEventListener("pageshow", kickMedia);
+setInterval(kickMedia, 2500);
 
 // v6(2):被 createBuffer 适配过的缓冲 → { frames, rate },写入端据此重采样。
 const bufMeta = new WeakMap();
@@ -215,6 +283,8 @@ function prime(ctx) {
 }
 
 const unlock = () => {
+    audioSession();   // v7:手势里顺手重申 playback 会话
+    kickMedia();      // v7:伴播元素没在播就当场起播/续播(同一手势内)
     if (!contexts.length) return;
     for (const ctx of contexts) {
         try {
@@ -227,6 +297,21 @@ const unlock = () => {
         } catch (e) {}
     }
 };
+// v7(3):interrupted 态拍打 —— 来电/Siri/后台归来后部分 WebKit 版本的
+// resume() 不生效;suspend→resume 把会话状态机推回 running。只碰
+// interrupted 的上下文,running/suspended 的不折腾。
+setInterval(() => {
+    if (document.hidden) return;
+    for (const ctx of contexts) {
+        try {
+            if (ctx.state === "interrupted") {
+                hush(ctx.suspend().then(() => {
+                    setTimeout(() => hush(ctx.resume(), "resume(interrupted)"), 120);
+                }), "suspend(interrupted)");
+            }
+        } catch (e) {}
+    }
+}, 4000);
 // 触屏(touchend/touchstart)与鼠标/键盘都算手势;capture 先于游戏监听器。
 ["pointerdown", "pointerup", "keydown", "touchstart", "touchend", "click", "contextmenu"]
     .forEach((t) => addEventListener(t, unlock, true));
@@ -250,6 +335,10 @@ globalThis.__hzAudio = {
     safari: IS_SAFARI,
     unlock,
     prime,
+    session: sessionNow,          // 页面加载时的会话类型(有无 audioSession)
+    sessionType: audioSession,    // 读当前值
+    get mediaPlaying() { return mediaPlaying(); },
+    kickMedia,
 };
 
 // ---------- 悬浮"开启声音"按钮(iPad/WebKit 无声的自救入口) ----------
@@ -275,9 +364,12 @@ function hint(text) {
     }
     let shown = text;
     try {
-        // 玩家截图即可远程诊断:附上当前音频状态与最近的错误。
+        // 玩家截图即可远程诊断:音频状态 + 会话类型 + 伴播元素 + 最近错误。
         const st = contexts.map((c) => c.state).join(",") || "无上下文";
-        shown += `\n音频诊断: ${st}` + (errors.length ? `\n${errors[errors.length - 1]}` : "");
+        const ss = audioSession();
+        shown += `\n音频诊断: ${st}` +
+            `\n会话: ${ss == null ? "无API" : ss} 伴播: ${mediaPlaying() ? "播" : "停"}` +
+            (errors.length ? `\n${errors[errors.length - 1]}` : "");
     } catch (e) {}
     el.textContent = shown;
     el.style.display = "block";
@@ -322,7 +414,7 @@ function ensureChip() {
         const now = Date.now();
         if (now - acted < 600) return;
         acted = now;
-        unlock();
+        unlock();          // v7:内含 audioSession 重申 + 伴播起播
         for (const ctx of contexts) prime(ctx);
         if (!contexts.length) {
             // 游戏还没建任何音频上下文(cpal 流没开起来):手势里当场建一个
@@ -390,7 +482,9 @@ setInterval(() => {
     }
     if (!badge) return;
     const st = contexts.map((c) => c.state).join(",") || "无上下文";
-    badge.textContent = `音${contexts.length}: ${st}${errors.length ? `\n${errors[errors.length - 1]}` : ""}`;
+    const ss = audioSession();
+    badge.textContent = `音${contexts.length}: ${st} 会话:${ss == null ? "无API" : ss} 伴播:${mediaPlaying() ? "播" : "停"}` +
+        (errors.length ? `\n${errors[errors.length - 1]}` : "");
 }, 1000);
 
 if (globalThis.AudioNode) {

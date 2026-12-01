@@ -1,4 +1,17 @@
-// MCPE(基岩版)像素复古触屏操控层 v12(监听器生命周期对齐引擎)。
+// MCPE(基岩版)像素复古触屏操控层 v14(输入法按钮 + 实时差量输入)。
+//
+// ============ v14 核心:输入法按钮(hz-kbd)+ 输入实时进游戏 ============
+// 玩家要求:“推荐个输入法按钮,可以打开键盘自定义输入东西”。原聊天按钮
+// 只在聊天场景给键盘;v14 在顶栏加一个像素键盘图标按钮:
+//   - 游戏内:先 KeyT 开聊天屏再弹输入条(防字母误触动作键);
+//   - 菜单/界面:直接弹输入条,字符实时打进游戏焦点输入框
+//     (世界名、服务器地址、告示牌…都能打);
+//   - 发送按钮在 kbd 模式变“回车”,用于确认游戏对话框。
+// 输入链路重做:不再攒到提交一次性发,而是“差量实时”发送 —— 输入框
+// input 事件时,把相对上次已发送内容的增减逐字符打进游戏(删字发
+// Backspace);IME 组合中(isComposing)不发,compositionend 提交后把
+// 整段候选词一次性送进去 —— 拼音过程中页面输入框随便变,游戏里只有
+// 最终汉字,与桌面端 IME 行为一致(含英文逐字上屏)。
 //
 // ============ v12 核心:死闭包免疫(“按键/点屏报错重启”的根治) ============
 // 沙箱真机复现:游戏拆除窗口/事件循环时,winit 逐个 removeEventListener。
@@ -568,6 +581,16 @@
             "##....##",
             "##....##",
         ],
+        kbd: [
+            "........",
+            ".######.",
+            "#.#.#.#.",
+            "#......#",
+            "#.#.#.#.",
+            ".######.",
+            "..###...",
+            "........",
+        ],
     };
     var css = [
         "#hzui{--hzs:1;--hzop:.42;position:fixed;inset:0;pointer-events:none;z-index:2147483000;",
@@ -596,13 +619,14 @@
         "#hz-view{right:calc(162px*var(--hzs) + env(safe-area-inset-right));bottom:calc(78px*var(--hzs) + env(safe-area-inset-bottom));width:calc(46px*var(--hzs));height:calc(46px*var(--hzs))}",
         // 背包:快捷栏上方居中(MCPE 在快捷栏右端,这里居中避免与右键簇相撞)。
         "#hz-inv{left:50%;transform:translateX(-50%);bottom:calc(46px + env(safe-area-inset-bottom) + 7.5vh);width:calc(46px*var(--hzs));height:calc(46px*var(--hzs))}",
-        // 顶部:左上暂停+聊天;右上疾跑/全屏/设置。
+        // 顶部:左上暂停+聊天+输入法;右上疾跑/全屏/设置。
         "#hz-pause{left:calc(8px*var(--hzs) + env(safe-area-inset-left));top:calc(8px*var(--hzs) + env(safe-area-inset-top));width:calc(40px*var(--hzs));height:calc(40px*var(--hzs))}",
         "#hz-chat{left:calc(64px*var(--hzs) + env(safe-area-inset-left));top:calc(8px*var(--hzs) + env(safe-area-inset-top));width:calc(40px*var(--hzs));height:calc(40px*var(--hzs))}",
+        "#hz-kbd{left:calc(120px*var(--hzs) + env(safe-area-inset-left));top:calc(8px*var(--hzs) + env(safe-area-inset-top));width:calc(40px*var(--hzs));height:calc(40px*var(--hzs))}",
         "#hz-sprint{right:calc(8px*var(--hzs) + env(safe-area-inset-right));top:calc(64px*var(--hzs) + env(safe-area-inset-top));width:calc(44px*var(--hzs));height:calc(44px*var(--hzs))}",
         "#hz-full{right:calc(8px*var(--hzs) + env(safe-area-inset-right));top:calc(8px*var(--hzs) + env(safe-area-inset-top));width:calc(40px*var(--hzs));height:calc(40px*var(--hzs))}",
         "#hz-gear{right:calc(64px*var(--hzs) + env(safe-area-inset-right));top:calc(8px*var(--hzs) + env(safe-area-inset-top));width:calc(40px*var(--hzs));height:calc(40px*var(--hzs))}",
-        // 聊天输入条(MCPE 式)+提示条。
+        // 聊天/输入法输入条(MCPE 式)+提示条。发送按钮文字随模式变(发送/回车)。
         "#hz-chatbar{position:absolute;left:50%;transform:translateX(-50%);",
         "  bottom:calc(120px*var(--hzs) + env(safe-area-inset-bottom));width:min(86vw,560px);",
         "  display:none;gap:8px;align-items:center;pointer-events:auto;z-index:2}",
@@ -638,6 +662,7 @@
         "#hzui.hz-lefty #hz-view{right:auto;left:calc(162px*var(--hzs) + env(safe-area-inset-left))}",
         "#hzui.hz-lefty #hz-pause{left:auto;right:calc(8px*var(--hzs) + env(safe-area-inset-right));top:calc(8px*var(--hzs) + env(safe-area-inset-top))}",
         "#hzui.hz-lefty #hz-chat{left:auto;right:calc(64px*var(--hzs) + env(safe-area-inset-right));top:calc(8px*var(--hzs) + env(safe-area-inset-top))}",
+        "#hzui.hz-lefty #hz-kbd{left:auto;right:calc(120px*var(--hzs) + env(safe-area-inset-right));top:calc(8px*var(--hzs) + env(safe-area-inset-top))}",
         "#hzui.hz-lefty #hz-sprint{right:auto;left:calc(8px*var(--hzs) + env(safe-area-inset-left));top:calc(64px*var(--hzs) + env(safe-area-inset-top))}",
         "#hzui.hz-lefty #hz-full{right:auto;left:calc(8px*var(--hzs) + env(safe-area-inset-left));top:calc(8px*var(--hzs) + env(safe-area-inset-top))}",
         "#hzui.hz-lefty #hz-gear{right:auto;left:calc(64px*var(--hzs) + env(safe-area-inset-left));top:calc(8px*var(--hzs) + env(safe-area-inset-top))}",
@@ -662,6 +687,7 @@
         '<div id="hz-inv" class="hz-b"></div>' +
         '<div id="hz-pause" class="hz-b"></div>' +
         '<div id="hz-chat" class="hz-b"></div>' +
+        '<div id="hz-kbd" class="hz-b"></div>' +
         '<div id="hz-sprint" class="hz-b"></div>' +
         '<div id="hz-full" class="hz-b"></div>' +
         '<div id="hz-gear" class="hz-b"></div>' +
@@ -690,7 +716,7 @@
     (document.body || document.documentElement).appendChild(ui);
     [["hz-jump", "jump"], ["hz-sneak", "sneak"], ["hz-break", "break"], ["hz-place", "place"],
      ["hz-drop", "drop"], ["hz-view", "view"], ["hz-inv", "inv"], ["hz-pause", "pause"],
-     ["hz-chat", "chat"], ["hz-sprint", "sprint"], ["hz-full", "full"], ["hz-gear", "gear"]]
+     ["hz-chat", "chat"], ["hz-kbd", "kbd"], ["hz-sprint", "sprint"], ["hz-full", "full"], ["hz-gear", "gear"]]
         .forEach(function (p) {
             var el = document.getElementById(p[0]);
             if (el) el.appendChild(pixIcon(ICONS[p[1]], 3));
@@ -852,10 +878,16 @@
         clearTimeout(toastTimer);
         toastTimer = setTimeout(function () { t.style.display = "none"; }, 3200);
     }
-    // 游戏聊天靠键盘事件收文字(触屏没键盘):先 tap("KeyT") 让游戏开聊天屏,
-    // 提交时把文字逐字符合成 KeyboardEvent 打进游戏,再回车发送(含中文);
-    // 取消则发 Escape 关掉游戏聊天屏。
-    var chatOpen = false;
+    // 游戏聊天靠键盘事件收文字(触屏没键盘)。v14 输入链路:实时差量发送 ——
+    // 输入框 input 事件时把相对上次已发送内容的增减逐字符打进游戏(删字发
+    // Backspace);IME 组合中(isComposing)不发,compositionend 提交后把整段
+    // 候选词一次送入 —— 拼音过程游戏里不会看到字母,与桌面 IME 行为一致。
+    // 模式:"chat"=聊天按钮(先 KeyT 开游戏聊天屏);"kbd"=输入法按钮
+    // (游戏内也先 KeyT 防字母误触动作键;菜单里直接往焦点输入框打字),
+    // 发送按钮在 kbd 模式显示“回车”。取消发 Escape 关掉游戏聊天屏。
+    var chatMode = null;
+    var sentLen = 0;          // 已打进游戏的字符数(差量游标)
+    var kbdToastShown = false;
     function typeKey(c, key, code, kc) {
         try {
             c.dispatchEvent(new KeyboardEvent("keydown", { key: key, code: code, keyCode: kc, which: kc, bubbles: true, cancelable: true }));
@@ -865,31 +897,58 @@
             throw err;
         }
     }
-    function chatSend() {
+    function sendDelta(e) {
         var inp = document.getElementById("hz-chatinput");
-        var text = inp ? inp.value : "";
+        if (!inp || chatMode == null) return;
+        // IME 组合中的 input 事件(e.isComposing=true)跳过:拼音字母不能进游戏;
+        // compositionend 的 e.isComposing=false,整段候选词在这里一次送入。
+        if (e && e.isComposing) return;
+        var c = canvasEl();
+        if (!c) { sentLen = 0; return; }
+        var text = inp.value;
+        var i;
+        if (text.length < sentLen) {
+            for (i = 0; i < sentLen - text.length; i++) typeKey(c, "Backspace", "Backspace", 8);
+        } else if (text.length > sentLen) {
+            for (i = sentLen; i < text.length; i++) typeKey(c, text.charAt(i), "", 0);
+        }
+        sentLen = text.length;
+    }
+    function chatSend() {
+        sendDelta();   // 冲刷可能还没发的差量(个别 WebKit 的 compositionend 时序)
         closeChatbar(true);
         var c = canvasEl();
-        if (!c || !text) return;
-        for (var i = 0; i < text.length; i++) typeKey(c, text.charAt(i), "", 0);
-        typeKey(c, "Enter", "Enter", 13);
+        if (c) typeKey(c, "Enter", "Enter", 13);
     }
     function closeChatbar(sent) {
-        chatOpen = false;
+        chatMode = null;
+        sentLen = 0;
         var bar = document.getElementById("hz-chatbar");
         if (bar) bar.style.display = "none";
         var inp = document.getElementById("hz-chatinput");
         if (inp) inp.value = "";
         focusGame();
-        if (!sent) tap("Escape");   // 关掉游戏里已打开的聊天屏
+        if (!sent) tap("Escape");   // 关掉游戏里已打开的聊天屏/输入屏
     }
-    function openChatbar() {
-        chatOpen = true;
+    function openChatbar(mode) {
         var bar = document.getElementById("hz-chatbar");
         var inp = document.getElementById("hz-chatinput");
         if (!bar || !inp) return;
+        chatMode = mode;
+        sentLen = 0;
         releaseAll();               // 松开移动/挖掘,别让走跑卡键
+        var sendBtn = document.getElementById("hz-chatsend");
+        if (sendBtn) sendBtn.textContent = mode === "kbd" ? "回车" : "发送";
+        if (!inp.dataset.hzLive) {  // 实时输入监听只挂一次
+            inp.dataset.hzLive = "1";
+            inp.addEventListener("input", sendDelta);
+            inp.addEventListener("compositionend", sendDelta);
+        }
         bar.style.display = "flex";
+        if (mode === "kbd" && !kbdToastShown) {
+            kbdToastShown = true;
+            toast("键盘已打开:输入实时进入游戏;“回车”确认,“×”收起");
+        }
         setTimeout(function () { try { inp.focus({ preventScroll: true }); } catch (e) {} }, 60);
     }
 
@@ -967,8 +1026,14 @@
                 break;
             case "inv": tap("KeyE"); break;
             case "chat":
-                if (isGameplay()) { tap("KeyT"); openChatbar(); }
+                if (isGameplay()) { tap("KeyT"); openChatbar("chat"); }
                 else tap("KeyT");
+                break;
+            case "kbd":
+                // 输入法按钮:游戏内先开聊天屏(防字母误触动作键),菜单里
+                // 直接弹输入条,实时打进游戏焦点输入框(世界名/服务器地址等)。
+                if (isGameplay()) tap("KeyT");
+                openChatbar("kbd");
                 break;
             case "pause": tap("Escape"); break;
             case "drop": tap("KeyQ"); break;
@@ -1030,9 +1095,9 @@
             return;
         }
         if (panelOpen) panel.style.display = "none";
-        // 0b) 聊天输入条:条内的点按要么直接处理(发送/关闭),要么放行给输入框
+        // 0b) 聊天/输入法输入条:条内的点按要么直接处理(发送/关闭),要么放行给输入框
         //     (软键盘、光标);条外的点按关闭输入条(同时 Escape 关掉游戏聊天屏)。
-        if (chatOpen) {
+        if (chatMode) {
             if (inRect(rect("hz-chatbar"), x, y, 6)) {
                 var tc = e.target;
                 if (tc && tc.id === "hz-chatsend") {
@@ -1057,7 +1122,7 @@
         // 1) 固定按钮:独占处理,掐断传播(按钮在画布之上,事件本也到不了画布)。
         var btn = [["hz-jump", "jump"], ["hz-sneak", "sneak"], ["hz-break", "break"],
                    ["hz-place", "place"], ["hz-drop", "drop"], ["hz-view", "view"],
-                   ["hz-inv", "inv"], ["hz-chat", "chat"], ["hz-pause", "pause"],
+                   ["hz-inv", "inv"], ["hz-chat", "chat"], ["hz-kbd", "kbd"], ["hz-pause", "pause"],
                    ["hz-sprint", "sprint"], ["hz-gear", "gear"], ["hz-full", "full"]];
         for (var i = 0; i < btn.length; i++) {
             if (inRect(rect(btn[i][0]), x, y, 12)) {
@@ -1117,7 +1182,7 @@
                 break;
             }
             case "jump": case "sneak": case "break": case "place": case "inv": case "chat":
-            case "pause": case "drop": case "view": case "sprint": case "full": case "gear":
+            case "kbd": case "pause": case "drop": case "view": case "sprint": case "full": case "gear":
                 e.preventDefault();
                 e.stopPropagation();
                 break;
