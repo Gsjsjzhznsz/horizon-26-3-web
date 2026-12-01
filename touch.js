@@ -1,17 +1,28 @@
-// MCPE(基岩版)像素复古触屏操控层 v14(输入法按钮 + 实时差量输入)。
+// MCPE(基岩版)像素复古触屏操控层 v15(输入法去输入条,直开系统键盘)。
+//
+// ============ v15 核心:干掉可见输入条 ============
+// v14 的输入法按钮会从屏幕底部弹一条 MCPE 式输入条(输入框+发送+×)。
+// 玩家反馈:“输入法能不能不显示那个栏,就正常点击打开键盘,输入就行。”
+// v15 把输入条整个拆掉,只留一个 1px 透明、不可见的媒介输入框:
+//   - 点 ⌨(或聊天)按钮 → 手势内同步 focus 隐藏输入框 → 系统软键盘
+//     直接弹出(浏览器只在手势里聚焦可编辑元素才弹键盘,不变);
+//   - 打的字仍走 v14 的实时差量链路逐字符进游戏——游戏自己的聊天行/
+//     输入框就是显示层,页面不再叠加任何 UI;
+//   - 软键盘的 回车/发送 键 = 提交(Enter 进游戏并收起);用户手动收起
+//     键盘(blur)= 静默收摊(Escape 关掉游戏聊天屏);打字时点屏幕任意
+//     处同样收摊,不打断游戏。
 //
 // ============ v14 核心:输入法按钮(hz-kbd)+ 输入实时进游戏 ============
 // 玩家要求:“推荐个输入法按钮,可以打开键盘自定义输入东西”。原聊天按钮
 // 只在聊天场景给键盘;v14 在顶栏加一个像素键盘图标按钮:
-//   - 游戏内:先 KeyT 开聊天屏再弹输入条(防字母误触动作键);
-//   - 菜单/界面:直接弹输入条,字符实时打进游戏焦点输入框
+//   - 游戏内:先 KeyT 开聊天屏(防字母误触动作键);
+//   - 菜单/界面:直接打字进游戏焦点输入框
 //     (世界名、服务器地址、告示牌…都能打);
-//   - 发送按钮在 kbd 模式变“回车”,用于确认游戏对话框。
-// 输入链路重做:不再攒到提交一次性发,而是“差量实时”发送 —— 输入框
-// input 事件时,把相对上次已发送内容的增减逐字符打进游戏(删字发
-// Backspace);IME 组合中(isComposing)不发,compositionend 提交后把
-// 整段候选词一次性送进去 —— 拼音过程中页面输入框随便变,游戏里只有
-// 最终汉字,与桌面端 IME 行为一致(含英文逐字上屏)。
+//   - 提交 = 软键盘回车键,用于确认游戏聊天/对话框。
+// 输入链路:“差量实时”发送 —— 输入框 input 事件时,把相对上次已发送
+// 内容的增减逐字符打进游戏(删字发 Backspace);IME 组合中(isComposing)
+// 不发,compositionend 提交后把整段候选词一次性送进去 —— 拼音过程中
+// 游戏里只有最终汉字,与桌面端 IME 行为一致(含英文逐字上屏)。
 //
 // ============ v12 核心:死闭包免疫(“按键/点屏报错重启”的根治) ============
 // 沙箱真机复现:游戏拆除窗口/事件循环时,winit 逐个 removeEventListener。
@@ -387,8 +398,8 @@
     });
     ["touchstart", "touchmove", "touchend"].forEach(function (t) {
         RAW_ADD.call(document, t, function (e) {
-            // 聊天输入条里放行:拦了 preventDefault iOS 就不弹软键盘了。
-            if (e.cancelable && !(e.target && e.target.closest && e.target.closest("#hz-chatbar"))) e.preventDefault();
+            // 隐藏键盘媒介输入框上放行:拦了 preventDefault iOS 就不弹软键盘了。
+            if (e.cancelable && !(e.target && e.target.closest && e.target.closest("#hz-chatinput"))) e.preventDefault();
         }, { capture: true, passive: false });
     });
     RAW_ADD.call(document, "dblclick", function (e) { e.preventDefault(); }, { capture: true });
@@ -626,17 +637,13 @@
         "#hz-sprint{right:calc(8px*var(--hzs) + env(safe-area-inset-right));top:calc(64px*var(--hzs) + env(safe-area-inset-top));width:calc(44px*var(--hzs));height:calc(44px*var(--hzs))}",
         "#hz-full{right:calc(8px*var(--hzs) + env(safe-area-inset-right));top:calc(8px*var(--hzs) + env(safe-area-inset-top));width:calc(40px*var(--hzs));height:calc(40px*var(--hzs))}",
         "#hz-gear{right:calc(64px*var(--hzs) + env(safe-area-inset-right));top:calc(8px*var(--hzs) + env(safe-area-inset-top));width:calc(40px*var(--hzs));height:calc(40px*var(--hzs))}",
-        // 聊天/输入法输入条(MCPE 式)+提示条。发送按钮文字随模式变(发送/回车)。
-        "#hz-chatbar{position:absolute;left:50%;transform:translateX(-50%);",
-        "  bottom:calc(120px*var(--hzs) + env(safe-area-inset-bottom));width:min(86vw,560px);",
-        "  display:none;gap:8px;align-items:center;pointer-events:auto;z-index:2}",
-        "#hz-chatinput{flex:1;min-width:0;height:calc(40px*var(--hzs));box-sizing:border-box;",
-        "  background:rgba(0,0,0,.62);border:2px solid rgba(255,255,255,.7);color:#fff;",
-        "  font:600 calc(14px*var(--hzs))/1 system-ui,sans-serif;padding:0 10px;border-radius:0;",
+        // v15:隐藏的键盘媒介输入框(1px 透明,不可见、不可点)。软键盘由
+        // 它唤起,游戏自己的聊天行/输入框就是显示层,页面不再叠加输入条。
+        // font-size:16px 防 iOS 聚焦自动放大;opacity:0 不拦焦点、不拦键盘。
+        "#hz-chatinput{position:fixed;left:0;bottom:0;width:1px;height:1px;opacity:0;",
+        "  border:0;padding:0;margin:0;background:transparent;color:transparent;",
+        "  caret-color:transparent;font-size:16px;pointer-events:none;z-index:1;",
         "  -webkit-appearance:none;appearance:none}",
-        "#hz-chatinput::placeholder{color:rgba(255,255,255,.55)}",
-        "#hz-chatsend,#hz-chatclose{height:calc(40px*var(--hzs));padding:0 calc(12px*var(--hzs));",
-        "  display:flex;align-items:center;color:#fff;font:600 calc(14px*var(--hzs))/1 system-ui,sans-serif;white-space:nowrap}",
         "#hz-toast{position:absolute;left:50%;top:calc(120px + env(safe-area-inset-top));transform:translateX(-50%);",
         "  max-width:86vw;color:#fff;font:600 13px/1.5 system-ui,sans-serif;text-align:center;",
         "  background:rgba(12,12,14,.88);border:2px solid rgba(255,255,255,.55);padding:8px 12px;",
@@ -691,11 +698,7 @@
         '<div id="hz-sprint" class="hz-b"></div>' +
         '<div id="hz-full" class="hz-b"></div>' +
         '<div id="hz-gear" class="hz-b"></div>' +
-        '<div id="hz-chatbar">' +
-        '  <input id="hz-chatinput" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="输入消息或命令…">' +
-        '  <div id="hz-chatsend" class="hz-b">发送</div>' +
-        '  <div id="hz-chatclose" class="hz-b">×</div>' +
-        '</div>' +
+        '<input id="hz-chatinput" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send">' +
         '<div id="hz-toast"></div>' +
         '<div id="hz-panel">' +
         '  <div class="hz-row"><span class="hz-lab">控件大小</span><span class="hz-opts" data-set="scale">' +
@@ -883,8 +886,9 @@
     // Backspace);IME 组合中(isComposing)不发,compositionend 提交后把整段
     // 候选词一次送入 —— 拼音过程游戏里不会看到字母,与桌面 IME 行为一致。
     // 模式:"chat"=聊天按钮(先 KeyT 开游戏聊天屏);"kbd"=输入法按钮
-    // (游戏内也先 KeyT 防字母误触动作键;菜单里直接往焦点输入框打字),
-    // 发送按钮在 kbd 模式显示“回车”。取消发 Escape 关掉游戏聊天屏。
+    // (游戏内也先 KeyT 防字母误触动作键;菜单里直接往焦点输入框打字)。
+    // v15 提交 = 软键盘自己的 回车/发送 键;取消 = 用户收起键盘(blur)
+    // 或打字时点屏幕任意处,发 Escape 关掉游戏聊天屏。
     var chatMode = null;
     var sentLen = 0;          // 已打进游戏的字符数(差量游标)
     var kbdToastShown = false;
@@ -921,35 +925,51 @@
         if (c) typeKey(c, "Enter", "Enter", 13);
     }
     function closeChatbar(sent) {
-        chatMode = null;
+        chatMode = null;           // 先清状态:随后 blur 不再二次收摊
         sentLen = 0;
-        var bar = document.getElementById("hz-chatbar");
-        if (bar) bar.style.display = "none";
         var inp = document.getElementById("hz-chatinput");
-        if (inp) inp.value = "";
+        if (inp) {
+            inp.value = "";
+            try { inp.blur(); } catch (e) {}   // 收起软键盘(若还开着)
+        }
         focusGame();
         if (!sent) tap("Escape");   // 关掉游戏里已打开的聊天屏/输入屏
     }
     function openChatbar(mode) {
-        var bar = document.getElementById("hz-chatbar");
         var inp = document.getElementById("hz-chatinput");
-        if (!bar || !inp) return;
+        if (!inp) return;
         chatMode = mode;
         sentLen = 0;
         releaseAll();               // 松开移动/挖掘,别让走跑卡键
-        var sendBtn = document.getElementById("hz-chatsend");
-        if (sendBtn) sendBtn.textContent = mode === "kbd" ? "回车" : "发送";
         if (!inp.dataset.hzLive) {  // 实时输入监听只挂一次
             inp.dataset.hzLive = "1";
             inp.addEventListener("input", sendDelta);
             inp.addEventListener("compositionend", sendDelta);
+            // 软键盘的 回车/发送 键 = 确认:冲刷差量、Enter 进游戏、收键盘。
+            inp.addEventListener("keydown", function (ev) {
+                if (ev.key === "Enter" || ev.keyCode === 13) {
+                    ev.preventDefault();
+                    chatSend();
+                }
+            });
+            // 键盘被用户手动收起(没按回车):静默收摊;Escape 关掉游戏
+            // 聊天屏。chatSend 路径已先置 chatMode=null,不会走到这里。
+            inp.addEventListener("blur", function () {
+                if (chatMode != null) closeChatbar(false);
+            });
         }
-        bar.style.display = "flex";
+        inp.value = "";
+        // iOS/Android 只在用户手势里 focus 可编辑元素才弹软键盘:这里
+        // 本身就在 pointerdown 手势里,同步先聚焦;60ms 后再补一刀,
+        // 兜住被引擎/其他代码抢走的焦点(部分 WebKit 手势窗口更宽)。
+        try { inp.focus({ preventScroll: true }); } catch (e) {}
+        setTimeout(function () {
+            try { if (chatMode != null && document.activeElement !== inp) inp.focus({ preventScroll: true }); } catch (e) {}
+        }, 60);
         if (mode === "kbd" && !kbdToastShown) {
             kbdToastShown = true;
-            toast("键盘已打开:输入实时进入游戏;“回车”确认,“×”收起");
+            toast("键盘已打开:输入实时进游戏;回车键发送");
         }
-        setTimeout(function () { try { inp.focus({ preventScroll: true }); } catch (e) {} }, 60);
     }
 
     // 世界手势状态机的一个手指。
@@ -1031,7 +1051,7 @@
                 break;
             case "kbd":
                 // 输入法按钮:游戏内先开聊天屏(防字母误触动作键),菜单里
-                // 直接弹输入条,实时打进游戏焦点输入框(世界名/服务器地址等)。
+                // 直接开键盘,实时打进游戏焦点输入框(世界名/服务器地址等)。
                 if (isGameplay()) tap("KeyT");
                 openChatbar("kbd");
                 break;
@@ -1095,25 +1115,11 @@
             return;
         }
         if (panelOpen) panel.style.display = "none";
-        // 0b) 聊天/输入法输入条:条内的点按要么直接处理(发送/关闭),要么放行给输入框
-        //     (软键盘、光标);条外的点按关闭输入条(同时 Escape 关掉游戏聊天屏)。
+        // 0b) 键盘输入中(v15 已无输入条):点屏幕任意处 = 收摊 —— 收起
+        //     软键盘、Escape 关掉游戏聊天屏,焦点还给游戏。媒介输入框是
+        //     1px 不可见元素,无需任何命中检测;真打字路径是软键盘→input
+        //     事件,不走 pointerdown。
         if (chatMode) {
-            if (inRect(rect("hz-chatbar"), x, y, 6)) {
-                var tc = e.target;
-                if (tc && tc.id === "hz-chatsend") {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    chatSend();
-                    return;
-                }
-                if (tc && tc.id === "hz-chatclose") {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    closeChatbar(false);
-                    return;
-                }
-                return;   // 点在输入框上:交给浏览器(聚焦/光标/软键盘)
-            }
             e.preventDefault();
             e.stopPropagation();
             closeChatbar(false);
