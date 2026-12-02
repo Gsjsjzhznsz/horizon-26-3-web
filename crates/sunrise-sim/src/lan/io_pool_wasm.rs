@@ -376,7 +376,7 @@ impl Worker {
     pub(super) fn wake(&self) {
         // The serve loop that would answer is parked; drained below so the inbox
         // cannot grow without bound while the module has no thread to drain it.
-        let _ = self.inbox.lock().unwrap_or_else(PoisonError::into_inner);
+        drop(self.inbox.lock().unwrap_or_else(PoisonError::into_inner));
     }
 }
 
