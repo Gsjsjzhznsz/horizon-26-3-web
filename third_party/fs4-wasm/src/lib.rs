@@ -1,4 +1,4 @@
-#![doc = include_str!("../README.md")]
+//! Filesystem-lock and stats helpers (wasm32 shim over the patched std VFS; API-compatible with the `fs4` crate).
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(docsrs, allow(unused_attributes))]
 // The `cfg_<feature>!` macros below are only invoked inside
