@@ -1,0 +1,127 @@
+# Sunrise → WebAssembly 移植进度（可续）
+
+日期：2026-12-02。目标：把最新 `sunrise-org/sunrise`（main，含 `sunrise-mod-runtime` 模组运行时）构建为
+`wasm32-unknown-unknown` 浏览器版本。**不使用 horizon-26.3 的任何旧代码**；所有移植层均为本次新写。
+
+## 已完成（全部就绪，勿重做）
+
+### 1. 工具链（/home/z/my-project/tools/nightly/tool）
+- nightly 1.101.0-nightly (2026-10-14)：rustc/cargo/rust-src 已拼装；直接 `PATH=…/tool/bin:$PATH` 使用（无 rustup，别用 `+nightly`）。
+- std 打补丁：原 `web/patch-std.py` 应用脚本已随旧工作树丢失，但**完整补丁已固化为 diff**：`download/sunrise-std-wasm32-补丁.diff`（由 pristine nightly-2026-10-14 rust-src 与已补丁 std 生成；复现命令 `cd <组件>/rust && patch -p1 --forward < sunrise-std-wasm32-补丁.diff`，已 dry-run 验证）。当前已装工具链内的 std **已含补丁**，无需重打。补丁内容：
+  - 新模块（`web/patch/*.rs`）：`sys/pal/wasm/{abi,vfs}.rs`、`sys/{args,env,paths,fs,time,stdio,thread}/wasm.rs`
+  - 架构：**VFS 在 wasm 共享内存内（Rust 实现，`vfs.rs` ~600 行）**，页面经导出函数 `sr_vfs_seed_file/dir/sealed/dump` + `sr_seed_alloc` 播种；线程 = 每线程一个 Worker 实例化同一模块（`sr_thread_spawn` 导入 + `sr_tls_alloc` 池 + `__stack_pointer` 导出**必须**在 Worker 里最先设置）；时钟 = `sr_now/sr_epoch`；退出 = `sr_exit`；stdout/stderr = `sr_write(1/2)`。
+  - 关键教训（已修）：主实例 `__stack_pointer` 需预留栈顶 64KB（worker 实例化的 start section `__wasm_init_memory` 会在初始 sp 上压帧）。
+- 验证：`tmp/spike`（Node 运行器 `run.js`：tar 播种 VFS + Worker 启动）全绿 **SPIKE-OK**（fs/线程/时钟/env）。
+
+### 2. sunrise 源码适配清单（⚠️ 基线已重新克隆到 /home/z/my-project/tmp/sunrise-src，以下适配需在基线上重做）
+- `.cargo/config.toml`：wasm32 rustflags（atomics+simd128+共享内存+8MB 栈+全部 sr_* 导出）。
+- `crates/sunrise-game/src/main.rs`：wasm 入口（页面调 `main` 导出）。
+- `crates/sunrise-threads`：mimalloc→`std::alloc::System`；`alloc_count` 支持可换 backing；`HeapTag` 别名；`configure_allocator/release_free_memory/allocator_commit` wasm 版。
+- getrandom 0.2/0.3/0.4 在 sunrise-game 加 js/wasm_js features（feature 统一生效全图）。
+- `[patch.crates-io]`：fs4、fs-set-times（rustix 门控到 unix 族）；io-extras/io-lifetimes 打补丁（wasm stub backend）。
+- **cap-std/cap-fs-ext wasm 替身**：`third_party/cap-std-wasm`、`cap-fs-ext-wasm`（PathBuf 版 Dir，std 后端；`.sr-*` 文件 VFS 隐藏）。sunrise-mod-package / sunrise-gameplay-common / sunrise-client 按 target 表换依赖 + crate 根 `use cap_std_wasm as cap_std`（子模块统一路径改 `crate::cap_std`）。
+- **ureq wasm 替身**：`third_party/ureq-wasm-stub`（请求一律 Transport 离线失败）。sunrise-client / -client-lib / -client-render / -mod-render / -server-profiles-http 五个 crate 同法处理。
+- os_pipe/socket2/mio/arboard → 仅 native；`runtime-web` feature（mod-package）替代 wasm 的 `runtime-process`；sunrise-sim `lan::io_pool` 目前 wasm 关闭。
+- sunrise-hdr、winit（vendored，`third_party/winit`：modifier_supplement/scancode 扩展到 web_platform + web 实现）。
+- mod-package：Capture/install wasm 版、set_times stub、retained 直通。
+- `cargo check --target wasm32-unknown-unknown -p sunrise-game --bin sunrise-client --no-default-features --features audio -Z build-std=std,panic_abort`（需 `RUSTC_BOOTSTRAP=1`，`CARGO_TARGET_DIR=/home/z/my-project/tmp/sunrise-target`，`CARGO_INCREMENTAL=0`）——**已推进到 sunrise-sim/lan 一带**，前面所有 crate 均已通过。
+
+## 剩余工作（按序）
+
+1. **`crates/sunrise-sim/src/lan/io_pool.rs` 的 wasm 实现（唯一硬骨头）**。mio 无 unknown-unknown 后端。方案：wasm 版用「每连接阻塞读写线程 + condvar 唤醒」替代 mio Poll 轮询；Tcp 分支在 wasm 运行时本来就用不了（std socket stub），**只需让 `Pipe`（内置服务器内存管道）路径工作**即可单机可玩。对外 API 不变（conn.rs/hub.rs 依赖 Outbox/Session/MAX_PENDING/charge/Worker/adopt 等约 20 个符号）。可先 `#[cfg(wasm32)] mod io_pool { …stub… }` 让全树先编译通过，再实现管道路径。
+2. 之后逐个消掉残余 error（此时大多是同模式：sunrise-bench probes、sim control.rs alloc_count、client_render social/auth 已换 `crate::ureq` 等）。
+3. **音频**：`audio` feature 的后端（查 sunrise-client-render/audio 用什么 crate；cpal 需 wasm-bindgen feature）→ wasm 用 Web Audio 桥（JS shell 提供 sr_audio_* 导入或 web-sys）。
+4. **winit/wgpu web 入口**：确认 sunrise-client-render 的 wgpu features 在 wasm32 启用 `webgpu`（可能需在 Cargo.toml 加 target 表）；winit web backend 需要页面 canvas + wasm-bindgen event loop（wasm-bindgen CLI **0.2.129**，与 Cargo.lock 一致；可用 GitHub 预编译二进制，别现场编译）。
+5. **JS 运行时壳（全新代码）**：index.html + main.js（VFS 播种：fetch boot.tar.gz → DecompressionStream('gzip') → JS 解 tar → `sr_vfs_seed_*`；args/env/cwd 播种；sr_* 导入；Worker 池 + `__stack_pointer`/`__tls_alloc` 引导顺序=**先 sp 后 tls**）、worker.js、audio.js、MCPE 风格触屏 UI（中文默认）。服务：`python3 -m http.server` + COEP/COOP 头（SharedArrayBuffer 必须）。
+6. **构建脚本**：`web/build.sh`（参考已删除的 horizon 版流程但全新写）：nightly build-std release + wasm-bindgen --target web + 片段 hash 戳 + build.json。
+7. 资源包：`sunrise-resources`（准备流程见 `xtask`/`docs/pregeneration.md`；旧 horizon 的 boot.tar.gz 结构相同但内容须来自 sunrise 的 prepare 流程）。
+8. Chromium 无头验证（WebGPU flag）→ 交付到 `download/`。
+
+## 快速命令
+```bash
+export PATH=/home/z/my-project/tools/nightly/tool/bin:$PATH
+export CARGO_TARGET_DIR=/home/z/my-project/tmp/sunrise-target
+export CARGO_INCREMENTAL=0
+cd /home/z/my-project/tmp/sunrise-src
+RUSTC_BOOTSTRAP=1 cargo check --target wasm32-unknown-unknown -p sunrise-game \
+  --bin sunrise-client --no-default-features --features audio \
+  -Z build-std=std,panic_abort
+# std 补丁（换工具链后重跑一次即可）：
+python3 web/patch-std.py /home/z/my-project/tools/nightly/tool/lib/rustlib/src/rust/library/std/src
+```
+
+## 注意
+- `download/` 里当前没有可玩产物（本轮为移植基础设施+文档）；旧 horizon 产物已全部弃用（tmp/mirror* 仅为历史参考，可删）。
+- 模组运行时（sunrise-mod-runtime/mod-host/mod-package）**全程在编译目标里**（用户硬性要求）；native dylib 类模组在浏览器不可加载属平台限制，内容模组与注册表路径照常工作。
+
+## 里程碑（2026-12-02 第二轮会话）
+
+**`cargo check --target wasm32-unknown-unknown -p sunrise-game --bin sunrise-client --no-default-features --features audio -Z build-std=std,panic_abort` 全绿（rc=0, 0 error）。** 模组运行时（mod-host/mod-package/mod-runtime）全程在编译目标内。
+
+本轮新写的 wasm 适配（都已落盘在 /home/z/my-project/tmp/sunrise-src，native 不受影响）：
+1. `crates/sunrise-sim/src/lan/io_pool_wasm.rs`（新文件，API 兼容存根；`lan/mod.rs` cfg 分流）；sim 的 `mio` 移入 not-wasm 表。
+2. `crates/sunrise-mod-package`：新增 `locks_wasm.rs`、`local_control_wasm.rs`（wasm 模块，lib.rs cfg 分流）；`holder.rs` 的 `Program` 字段用 `OsStringBox` 别名（wasm=PathBuf，serde 无 OsString 实现）；`output.rs` 的 Rotating/drain/Stream/Capture(install) 原生门控 + wasm 空实现；`output/stdio.rs` 加 wasm platform 块；`runtime_leases.rs`/`cleanup.rs`/`gc.rs` 的 `Dir::from_std_file(retained(...))` 链在 wasm 直通（VFS 无描述符可保留）。
+3. `third_party/cap-std-wasm`：`Dir::rename` 三参跨目录版、`symlink_metadata`、`try_clone`、`&File` 的 Read/Write/Seek、MetadataExt 加 nlink。`third_party/cap-fs-ext-wasm`：`MetadataExt`（dev/ino/nlink 恒定值）+ `DirExt::open_dir_nofollow`。
+4. `third_party/fs4-wasm`：`used_space` 的 moved-value 修复。
+5. `third_party/ureq-wasm-stub`：`AgentBuilder::timeout_read`、`SendBody` 加 `ReadBody<R>`（coherence 不允许 blanket From<R: Read> 与 From<&str> 并存）；`sunrise-client/src/realms/client.rs:1738` 的 `send(counted)` wasm 侧包 `crate::ureq::ReadBody`。
+6. 剪贴板：`sunrise-client-input` 的 arboard 移入 not-wasm 表；`clipboard.rs` 的 `SystemClipboard` wasm 变体（游戏内记忆，后续 JS 壳可桥 navigator.clipboard）。
+7. `sunrise-bench`：wasm 探针回退（load_average/power_source/cpu_seconds/rss_bytes 全 None）+ `Report::new` 用 `Hardware::default`；`sunrise-sim/server_perf/system.rs` 两处 detect 同步。
+8. `sunrise-hdr`：`open_vulkan_device`/`set_metadata`/`metadata` 全部加 `not(wasm32)` 门控 + wasm 返回 None 的 `open_vulkan_device`。
+9. `sunrise-friends`：socket2/if-addrs 移入 not-wasm 表；`direct` 模块 wasm 关闭；`set_tcp_keepalive`/`interface_addresses` wasm 直通。`sunrise-client` 的 socket2 从 wasm 表误挂改为 not-wasm 表。`sunrise-client-lib` 的 mio 同样移入 not-wasm 表。
+10. **winit web 后端时钟**：third_party/winit 的 4 个文件（event.rs、event_loop.rs、platform_impl/web/{event_loop/state.rs,runner.rs}）`web_time::Instant` → `std::time::Instant`。理由：我们的补丁 std 在 wasm 的 Instant 走 `sr_now`（JS performance.now），不会像原生 Safari wasm 那样 panic；若保留 web_time 会把整个 gameplay 状态机（common.previous 等全部 Instant 字段）级联改型。**若换上游 winit 版本需重做此补丁。**
+11. `sunrise-client-gameplay`：window_handler 的 `key_without_modifiers` wasm 用 `logical_key` 回退（keybinds.rs 的 learn_layout/raw_key_code 同样处理）。
+12. `sunrise-mod-host`：`native_libraries_wasm.rs`（libloading/object 装载器 wasm 关闭，load 恒空集、main 空操作；内容模组不受影响——既定平台限制）。
+13. `sunrise-game/src/main.rs`：wasm 入口为普通 `fn main()`（rustc 自动导出 `_start`；本 nightly 禁 `#[no_mangle]` 于 forbid(unsafe_code) crate）。
+
+## 下一步（按序）
+1. `cargo build`（同参数）→ 链接出 `tmp/sunrise-target/wasm32-unknown-unknown/debug/sunrise-client.wasm`（或 release + LTO）。
+2. `/home/z/my-project/tools/wbcli/wasm-bindgen`（0.2.129 预编译）`--target web` 生成 JS 胶水；`--keep-debug` 可选。
+3. JS 壳：VFS 播种（fetch boot.tar.gz → DecompressionStream → 解 tar → `sr_vfs_seed_file/dir/sealed/dump`）、args/env/cwd 播种、sr_* 导入表、Worker 引导（**先 `__stack_pointer` 后 `__wasm_init_tls`/`sr_tls_alloc`**）、COOP/COEP 头服务。
+4. 音频（sr_audio_* 导入或 web-sys）、触屏 UI、build.json 哈希、Chromium 无头验证 → 交付 download/。
+
+## 灾难恢复快照（2026-12-02 会话回收后核实）
+
+沙箱回收导致 `/home/z/my-project/tmp/sunrise-src` 工作树**丢失**（含全部 sunrise 侧 wasm 适配、third_party 垫片、web/patch-std.py）。已从 `/tmp/my-project` 旧副本核实并抢救以下资产（现均在持久区）：
+
+| 资产 | 现路径 | 状态 |
+| --- | --- | --- |
+| 补丁 std 工具链（nightly-2026-10-14） | `tools/nightly/tool/` | ✅ 完整；std 内 args/env/fs/thread/pal(wasm abi+vfs) 全部 wasm 模块在位 |
+| pristine rust-src（同版本） | `tools/nightly/rust-src-nightly/rust-src/lib/rustlib/src/rust/library` | ✅ 用于 diff 基线 |
+| std wasm 补丁 diff（19 文件 / 76KB） | `download/sunrise-std-wasm32-补丁.diff` | ✅ 已对 pristine dry-run 验证 |
+| wasm-bindgen 0.2.129 预编译 | `tools/wbcli/wasm-bindgen` | ✅ |
+| spike（Node 运行器 run.js + 测试 crate，SPIKE-OK 基线） | `tmp/spike/` | ✅ |
+| sunrise wasm32 编译缓存 | `tmp/sunrise-target/` | ✅ 推进到 sunrise-sim/lan 一带 |
+| winit-0.30.13 基线（无 web 扩展） | `repos/winit/` | ✅ 扩展需重做 |
+| 关键资产打包 | `download/sunrise-wasm-关键资产快照.tar.gz`（spike+wbcli+env.sh+winit 基线） | ✅ |
+
+**丢失待重建**（重做内容以"已完成 2"小节清单为准，逐条照做即可）：
+1. 基线已克隆 ✅（`tmp/sunrise-src`，main @ 2026-12-02，pristine 无适配）。剩余：按上文"已完成 2"清单重做全部 wasm 适配（.cargo/config.toml、main.rs 入口、sunrise-threads 分配器、getrandom features、[patch.crates-io]、cap-std/cap-fs-ext/ureq 三个替身 crate、os_pipe 等 native 门控、mod-package wasm 版、third_party/winit 扩展）。
+2. 垫片 crate 无源码残留，需按上文架构描述重写（cap-std-wasm：PathBuf 版 Dir、std 后端、`.sr-*` VFS 隐藏；ureq-wasm-stub：Transport 一律离线失败）。
+3. `web/patch-std.py` 不再需要（用 diff 重放即可）；若换新 nightly，用 pristine rust-src 重新生成 diff 前先核对版本。
+4. `scripts/` 诊断脚本未救（horizon 时代产物，按指令弃用，无需恢复）。
+
+启动新会话后第一步：核对上表资产存在性，然后执行重建 1-2，再按"剩余工作"小节从 sunrise-sim/lan/io_pool 继续。
+
+## 里程碑（2026-12-02 第三轮会话）：cargo check 再次全绿，且已 git 固化
+
+第二轮的全绿树在回收中丢失后，本轮自基线**完整重建并全绿**：分支 `wasm-port` @ `567ffa8b`，`cargo check --target wasm32-unknown-unknown -p sunrise-game --bin sunrise-client --no-default-features --features audio -Z build-std=std,panic_abort` **rc=0**（模组运行时全程在编译目标内）。进度已固化：
+- 全部 24+ 个 wasm commit：`download/sunrise-wasm-port-commits.txt`
+- 完整分支备份（含基线历史）：`download/sunrise-wasm-port.bundle`（恢复：`git clone sunrise-wasm-port.bundle`）
+- GitHub 推送：✅ **已于第四轮会话完成**（见文末第四轮小节）。历史重根化后提交 SHA 全部改变（wasm-port @ 5ff7c121），上文 commit SHA 均为旧值，以 `git log` 为准。
+
+本轮相对第二轮文档的实现差异/新增要点：
+1. runtime-web feature 经 6 个 crate 的 target 表接线（脚本 `scripts/fix-modpkg-features.py`）；lock_file wasm 无锁直通；local_control wasm 用 PathBuf 序列化；mod-host 新增 `native_libraries_wasm.rs`（load 恒空集、main 空操作）。
+2. 全部 wgpu !Send/!Sync 点两批内联化：client-render（submitted 宏双展开去 Send、free_later、PackBuild 包装 struct、Presenter `present_in_place`、screenshot/post_chain worker 内联、AfterSubmit wasm 去 Send）、gameplay（memory census wasm 内联执行——wgpu 状态不出主域，from_server 分支返回 Unsupported 由调用方优雅降级，闭包 Send 界按 cfg 拆分）。
+3. ureq-wasm-stub：`into_reader` 改回真 ureq 的 `impl Read` 签名；上传路径 wasm 用 `send_bytes` 缓冲（借用计数器无法 'static）。
+4. 输入：keybinds/window_handler 的 `key_without_modifiers`/`to_scancode` wasm 用 `logical_key`/`PhysicalKey::Code` 回退（raw scancode wasm 恒 0，依赖它的 mod 绑定会塌缩——已知限制）。
+5. 其余：sunrise-hdr Vulkan 全门控+wasm None；bench 探针 wasm 全 None+Hardware::default；fs4-wasm 去 README include；cap-std-wasm DirBuilder 手写 Clone/Default；threads work.rs 32 位黄金比例常数；allocator_stats take_json native 门控。
+
+下一步（按序）：`cargo build`（同参数）→ 链接出 wasm → `tools/wbcli/wasm-bindgen --target web` → JS 壳（VFS 播种/Worker 引导/触屏 UI）→ boot 资源包（sunrise prepare 流程）→ Chromium 无头验证 → 交付。
+
+## 第四轮会话（2026-12-03）：GitHub 持久化完成 + 第二次资产丢失 + 重建启动
+
+- **GitHub 推送完成**：`https://github.com/Gsjsjzhznsz/horizon-26-3-web` 新分支 **`wasm-port`（@ 5ff7c121）**，28 个提交 = 27 个 wasm 适配 + 重根化的 sunrise 上游基线。原 bundle 因浅克隆基线（16514498 上游父对象缺失）无法独立 clone，已用 graft + fast-export/import 重根化后推送；`download/sunrise-wasm-port.bundle` 已替换为重根化后的可用 bundle。远端 `main`（旧 horizon-26.3 代码）与 `wasm-port` 互不影响。
+- **第二次丢失清单**（本轮沙箱回收，`tools/` 整目录消失）：补丁 std 工具链、pristine rust-src、**std wasm 补丁 diff（未及时入仓）**、wasm-bindgen 0.2.129 预编译、spike、env.sh、repos/winit 基线——全部需重建。
+- **幸存**：GitHub 远端 `wasm-port`（28 提交全量源码 + 全部适配）、`tmp/sunrise-src` 工作树（本轮已从重根化历史恢复）、`tmp/sunrise-target` 1.1G wasm32 编译缓存、本文档。
+- **重建顺序**：rustup 装 nightly-2026-10-14（rust-src + wasm32-unknown-unknown）→ **按本文档设计重写 std wasm 补丁（全部源文件入仓 `web/patch/`，随 git 永久固化，不再只放 download/）** → 重做 spike 验证（SPIKE-OK）→ `cargo build` 链接 wasm → wasm-bindgen → 全新 JS 壳 → 交付。
+- **防丢策略（用户硬性要求）**：此后每个里程碑立即 `git commit + push`；std 补丁、spike、JS 壳、构建脚本全部进仓库，不再只存 download/ 或 tmp/。
