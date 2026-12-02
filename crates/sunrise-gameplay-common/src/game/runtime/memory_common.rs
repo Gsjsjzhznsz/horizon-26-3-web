@@ -522,6 +522,7 @@ impl PendingMemory {
             cost: cost.clone(),
         });
         let (publish, rows) = sync_channel(1);
+        #[cfg(not(target_arch = "wasm32"))]
         let worker = Builder::new().name("perf-memory".into()).spawn({
             let cancelled = cancelled.clone();
             move || {
@@ -543,6 +544,28 @@ impl PendingMemory {
                 }
             }
         })?;
+        // wasm: the census closure captures wgpu state, which cannot leave the main realm
+        // (no `Send` on WebGPU), so it runs inline instead of on a worker thread. Waiting
+        // for the server snapshot would block the main thread, so that flavor is refused;
+        // the caller logs it like any other spawn failure. The pending slot still carries
+        // a joinable handle (an instantly-finishing thread) to keep `PendingMemory`'s
+        // contract: `stop` cancels and joins.
+        #[cfg(target_arch = "wasm32")]
+        let worker = {
+            if from_server {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "the memory census cannot wait for the server snapshot without a worker thread",
+                ));
+            }
+            let cancelled = cancelled.clone();
+            sunrise_sim::server_perf::profiler_thread();
+            let completed = cost.measure(|| report(None, &cancelled));
+            if let Some(rows) = completed.filter(|_| !cancelled.load(Ordering::Acquire)) {
+                let _ = publish.send(rows);
+            }
+            Builder::new().name("perf-memory".into()).spawn(|| {})?
+        };
         let cancel = MemoryCancellation {
             cancelled,
             wake_worker: from_server.then_some(reply),

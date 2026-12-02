@@ -572,15 +572,20 @@ impl ApplicationHandler for crate::game::ClientGame<'_> {
         };
         self.handle_window_event(event_loop, id, event, input_trace::InputOrigin::User);
         if let Some((event, modifiers)) = key {
+            #[cfg(not(target_arch = "wasm32"))]
             use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
             let name = match event.physical_key {
                 PhysicalKey::Code(code) => sunrise_client::keybinds::key_name(code),
                 PhysicalKey::Unidentified(_) => None,
             };
-            let layout_key = sunrise_client::keybinds::layout_key_name(
-                event.physical_key,
-                &event.key_without_modifiers(),
-            );
+            // wasm's vendored winit has no modifier-supplement extension; `logical_key`
+            // is the same `Key` type the desktop extension yields.
+            #[cfg(not(target_arch = "wasm32"))]
+            let layout_key_src = &event.key_without_modifiers();
+            #[cfg(target_arch = "wasm32")]
+            let layout_key_src = &event.logical_key.clone();
+            let layout_key =
+                sunrise_client::keybinds::layout_key_name(event.physical_key, layout_key_src);
             let raw_code = sunrise_client::keybinds::raw_key_code(event.physical_key);
             let action = match (event.state, event.repeat) {
                 (winit::event::ElementState::Released, _) => mod_api::KeyAction::Release,
