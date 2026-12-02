@@ -11,7 +11,6 @@ sunrise-core = { path = "../sunrise-core" }
 sunrise-client = { path = "../sunrise-client", default-features = false }
 # Named only so `default` below can turn on its `default`: see there.
 sunrise-client-lib = { path = "../sunrise-client-lib", optional = true, default-features = false }
-sunrise-mod-package = { path = "../sunrise-mod-package", default-features = false, features = ["runtime-process"] }
 
 sunrise-mod-host = { path = "../sunrise-mod-host", default-features = false }
 
@@ -51,6 +50,7 @@ winresource = "0.1"
 # release in the graph needs its browser backend feature enabled once here, which
 # unifies across all consumers for this target (getrandom 0.2 calls it `js`).
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+sunrise-mod-package = { path = "../sunrise-mod-package", default-features = false, features = ["runtime-web"] }
 getrandom-02 = { package = "getrandom", version = "0.2", features = ["js"] }
 getrandom-03 = { package = "getrandom", version = "0.3", features = ["wasm_js"] }
 getrandom-04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
@@ -60,3 +60,6 @@ sunrise-protocol = { path = "../sunrise-protocol" }
 tempfile = "3"
 sunrise-core = { path = "../sunrise-core" }
 serde_json = "1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+sunrise-mod-package = { path = "../sunrise-mod-package", default-features = false, features = ["runtime-process"] }

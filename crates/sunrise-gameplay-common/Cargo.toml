@@ -12,10 +12,12 @@ tempfile = { version = "3", optional = true }
 # cap-std on native; the std-backed wasm shims (third_party/*-wasm) under the same
 # dep keys on wasm32, so `cap_std::` paths are target-independent.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+sunrise-mod-package = { path = "../sunrise-mod-package", default-features = false, features = ["index-read", "runtime-process"] }
 cap-std = "3.4.6"
 cap-fs-ext = "3.4.6"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+sunrise-mod-package = { path = "../sunrise-mod-package", default-features = false, features = ["index-read", "runtime-web"] }
 # The std-backed wasm shims: the crate-root aliases map them to the code's
 # `cap_std::`/`cap_fs_ext::` paths (one dep key cannot span two packages).
 cap-std-wasm = { path = "../../third_party/cap-std-wasm" }
@@ -29,7 +31,6 @@ png = "0.18"
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.10.9"
 sunrise-assets = { path = "../sunrise-assets" }
-sunrise-mod-package = { path = "../sunrise-mod-package", default-features = false, features = ["index-read", "runtime-process"] }
 sunrise-perf-format = { path = "../sunrise-perf-format" }
 sunrise-threads = { path = "../sunrise-threads" }
 log = "0.4"

@@ -16,7 +16,6 @@ serde = { version = "1", features = ["derive"] }
 sunrise-bench = { path = "../sunrise-bench" }
 sunrise-command = { path = "../sunrise-command" }
 sunrise-mod-api-macros = { path = "../sunrise-mod-api-macros" }
-sunrise-mod-package = { path = "../sunrise-mod-package", default-features = false, features = ["runtime-process"] }
 sunrise-perf-format = { path = "../sunrise-perf-format" }
 sunrise-server-files = { path = "../sunrise-server-files" }
 toml = "1.1"
@@ -64,3 +63,9 @@ state-digest = ["sunrise-sim/state-digest"]
 rng-count = ["sunrise-core/rng-count"]
 net-trace = ["sunrise-sim/net-trace"]
 test-support = ["sunrise-gameplay-common/test-support", "sunrise-gameplay-common/test-owner-requests", "sunrise-game-data/test-language-publication", "sunrise-game-data/test-effect-registry", "sunrise-mod-runtime/test-work-count", "sunrise-threads/test-allocation-count", "sunrise-threads/test-game-dir", "mod_api/testing", "sunrise-items/test-support", "sunrise-world/test-support", "sunrise-sim/test-dry-side", "sunrise-sim/test-menu-validity", "sunrise-sim/test-mob-kind", "sunrise-sim/test-payload-probe", "sunrise-sim/test-publication-scope", "sunrise-sim/test-residency-observer", "sunrise-sim/test-still-clock", "sunrise-sim/test-support", "sunrise-level/test-support"]
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+sunrise-mod-package = { path = "../sunrise-mod-package", default-features = false, features = ["runtime-process"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+sunrise-mod-package = { path = "../sunrise-mod-package", default-features = false, features = ["runtime-web"] }

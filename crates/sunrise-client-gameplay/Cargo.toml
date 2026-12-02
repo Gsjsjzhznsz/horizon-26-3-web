@@ -30,7 +30,6 @@ sunrise-game-data = { path = "../sunrise-game-data" }
 sunrise-hooks = { path = "../sunrise-hooks" }
 sunrise-items = { path = "../sunrise-items" }
 sunrise-java-properties = { path = "../sunrise-java-properties" }
-sunrise-mod-package = { path = "../sunrise-mod-package", default-features = false, features = ["index-read", "runtime-process"] }
 sunrise-mod-runtime = { path = "../sunrise-mod-runtime" }
 sunrise-narrator = { path = "../sunrise-narrator" }
 sunrise-perf-format = { path = "../sunrise-perf-format" }
@@ -91,3 +90,9 @@ wgpu = { version = "30.0.1", default-features = false, features = ["dx12"], opti
 
 [target."cfg(not(target_os = \"macos\"))".dependencies]
 wgpu = { version = "30.0.1", default-features = false, features = ["gles"], optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+sunrise-mod-package = { path = "../sunrise-mod-package", default-features = false, features = ["index-read", "runtime-process"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+sunrise-mod-package = { path = "../sunrise-mod-package", default-features = false, features = ["index-read", "runtime-web"] }

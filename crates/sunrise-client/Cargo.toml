@@ -49,7 +49,6 @@ sunrise-java-properties = { path = "../sunrise-java-properties" }
 sunrise-narrator = { path = "../sunrise-narrator", optional = true }
 # Sunrise mods: native code and content packages (docs/modding/src/how-to/content-mods.md).
 # Their runtime is the `mods` feature.
-sunrise-mod-package = { path = "../sunrise-mod-package", default-features = false, features = ["runtime-process"] }
 winit = { version = "0.30.13", optional = true }
 glam = { version = "0.30", optional = true }
 png = { version = "0.18", optional = true }
@@ -91,6 +90,7 @@ fs4 = { version = "1.1.0", default-features = false, features = ["sync"], option
 # same dep keys on wasm32, so `cap_std::` paths are target-independent.
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+sunrise-mod-package = { path = "../sunrise-mod-package", default-features = false, features = ["runtime-process"] }
 socket2 = { version = "0.6", default-features = false, features = ["all"], optional = true }
 ureq = { version = "2", default-features = false, features = ["tls"], optional = true }
 cap-std = { version = "3.4.6", optional = true }
@@ -217,3 +217,6 @@ sunrise-items = { path = "../sunrise-items", features = ["test-support"] }
 sunrise-world = { path = "../sunrise-world", features = ["test-support"] }
 sunrise-perf = { path = "../sunrise-perf" }
 # Every WGSL shader translated as wgpu's DirectX 12 backend does (gfx.rs tests).
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+sunrise-mod-package = { path = "../sunrise-mod-package", default-features = false, features = ["runtime-web"] }
