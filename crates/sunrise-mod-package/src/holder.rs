@@ -14,6 +14,13 @@ use std::{
     process::{Command, ExitStatus},
     time::{Duration, Instant},
 };
+/// The launch program's path-typed strings. serde has no `OsString` impl outside
+/// unix/windows, so the wasm build carries these as `PathBuf`: the browser VFS's
+/// paths are plain UTF-8 anyway, and `Command` accepts them unchanged.
+#[cfg(target_arch = "wasm32")]
+type OsStringBox = PathBuf;
+#[cfg(not(target_arch = "wasm32"))]
+type OsStringBox = OsString;
 pub const ENV: &str = "SUNRISE_RUNTIME_HOLDER";
 pub const ENTRY: &str = "SUNRISE_RUNTIME_ENTRY";
 // Keep the scanner's wire bytes contiguous even when release optimization lowers
@@ -136,16 +143,16 @@ impl Tree {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Program {
-    pub executable: OsString,
-    pub arguments: Vec<OsString>,
-    pub environment: Vec<(OsString, OsString)>,
+    pub executable: OsStringBox,
+    pub arguments: Vec<OsStringBox>,
+    pub environment: Vec<(OsStringBox, OsStringBox)>,
     #[serde(
         serialize_with = "crate::local_control::path_out",
         deserialize_with = "crate::local_control::path_in"
     )]
     pub directory: PathBuf,
     /// Lossless cmd.exe syntax from its owning wrapper planner, never recovered from args.
-    pub raw_windows: Option<OsString>,
+    pub raw_windows: Option<OsStringBox>,
 }
 impl Program {
     fn command(&self) -> io::Result<Command> {

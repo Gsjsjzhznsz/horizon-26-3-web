@@ -35,6 +35,12 @@ pub mod guest_list;
 pub mod handoff;
 pub mod hub;
 pub mod import;
+// Native: the mio poll pool (lan/io_pool.rs). wasm32: the API-compatible
+// parked stand-in (lan/io_pool_wasm.rs) — mio has no unknown-unknown backend.
+#[cfg(target_arch = "wasm32")]
+#[path = "io_pool_wasm.rs"]
+mod io_pool;
+#[cfg(not(target_arch = "wasm32"))]
 mod io_pool;
 pub mod login_profile;
 pub mod menu;

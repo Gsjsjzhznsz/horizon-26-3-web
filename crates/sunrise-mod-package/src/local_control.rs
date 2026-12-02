@@ -56,6 +56,7 @@ impl Marker {
 
 #[cfg_attr(unix, path = "local_control/unix.rs")]
 #[cfg_attr(windows, path = "local_control/windows.rs")]
+#[cfg_attr(target_arch = "wasm32", path = "local_control/wasm.rs")]
 mod platform;
 pub use platform::{Endpoint, Stream, connect};
 

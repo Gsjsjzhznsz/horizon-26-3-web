@@ -43,7 +43,7 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use smol_str::SmolStr;
 #[cfg(web_platform)]
-use web_time::Instant;
+use std::time::Instant;
 
 use crate::dpi::{PhysicalPosition, PhysicalSize};
 use crate::error::ExternalError;

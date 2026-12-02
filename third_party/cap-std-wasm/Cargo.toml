@@ -1,0 +1,9 @@
+[package]
+name = "cap-std-wasm"
+version = "3.4.6"
+edition = "2021"
+license = "Apache-2.0 WITH LLVM-exception"
+description = "cap-std's fs surface for the wasm32 browser build, on std paths (sunrise's wasm port shim)"
+publish = false
+
+[dependencies]

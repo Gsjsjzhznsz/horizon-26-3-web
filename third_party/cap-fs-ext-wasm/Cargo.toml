@@ -1,0 +1,10 @@
+[package]
+name = "cap-fs-ext-wasm"
+version = "3.4.6"
+edition = "2021"
+license = "Apache-2.0 WITH LLVM-exception"
+description = "cap-fs-ext's extension traits for cap-std-wasm (sunrise's wasm port shim)"
+publish = false
+
+[dependencies]
+cap-std-wasm = { path = "../cap-std-wasm" }

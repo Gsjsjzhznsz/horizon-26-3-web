@@ -46,6 +46,15 @@ windows-segment-heap = ["sunrise-mod-host/windows-segment-heap"]
 [build-dependencies]
 winresource = "0.1"
 
+# The random sources of the whole graph (mod-package's install tokens, telemetry's
+# install ID, the LAN host's seed, friends' key exchange): on wasm32 every getrandom
+# release in the graph needs its browser backend feature enabled once here, which
+# unifies across all consumers for this target (getrandom 0.2 calls it `js`).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom-02 = { package = "getrandom", version = "0.2", features = ["js"] }
+getrandom-03 = { package = "getrandom", version = "0.3", features = ["wasm_js"] }
+getrandom-04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
+
 [dev-dependencies]
 sunrise-protocol = { path = "../sunrise-protocol" }
 tempfile = "3"

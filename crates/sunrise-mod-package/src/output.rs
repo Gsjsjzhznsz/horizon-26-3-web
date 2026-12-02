@@ -164,6 +164,13 @@ impl Drop for Stream {
 pub struct Capture(Vec<Stream>);
 impl Capture {
     /// Leave attached terminal streams inherited; redirect other streams to in-game readers.
+    /// wasm32: the browser owns stdout/stderr and there are no pipes to install, so the
+    /// capture stays empty (the game's logs go to the patched std's sr_write console).
+    #[cfg(target_arch = "wasm32")]
+    pub fn install(_directory: &Dir) -> io::Result<Self> {
+        Ok(Self(Vec::new()))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn install(directory: &Dir) -> io::Result<Self> {
         let mut capture = Self(Vec::new());
         for (fd, name, tty) in [
@@ -193,6 +200,7 @@ impl Drop for Capture {
         let _ = io::stdout().flush();
         let _ = io::stderr().flush();
         // SAFETY: flush C streams before restoring their descriptors; readers are still alive.
+        #[cfg(not(target_arch = "wasm32"))]
         unsafe {
             libc::fflush(std::ptr::null_mut());
         }

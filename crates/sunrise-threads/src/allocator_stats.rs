@@ -27,8 +27,17 @@ fn in_use(json: &str) -> Option<usize> {
 }
 
 fn stats_json() -> Option<String> {
-    // SAFETY: a null buffer asks mimalloc for one of its own, which `take_json` frees.
-    take_json(unsafe { libmimalloc_sys::mi_stats_get_json(0, std::ptr::null_mut()) }.cast())
+    #[cfg(target_arch = "wasm32")]
+    {
+        // mimalloc does not build for wasm32; the process allocator is std's and
+        // reports no JSON stats. The browser's own console tracks memory instead.
+        None
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // SAFETY: a null buffer asks mimalloc for one of its own, which `take_json` frees.
+        take_json(unsafe { libmimalloc_sys::mi_stats_get_json(0, std::ptr::null_mut()) }.cast())
+    }
 }
 
 /// The text of a JSON buffer mimalloc allocated for a stats call given no buffer, which this frees.

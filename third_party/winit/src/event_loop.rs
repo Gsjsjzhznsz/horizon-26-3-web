@@ -16,7 +16,7 @@ use std::{error, fmt};
 #[cfg(not(web_platform))]
 use std::time::{Duration, Instant};
 #[cfg(web_platform)]
-use web_time::{Duration, Instant};
+use std::time::{Duration, Instant};
 
 use crate::application::ApplicationHandler;
 use crate::error::{EventLoopError, OsError};

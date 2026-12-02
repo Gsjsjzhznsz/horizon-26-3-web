@@ -8,8 +8,17 @@ description = "Portable gameplay rules and data shared across both logical sides
 
 [dependencies]
 tempfile = { version = "3", optional = true }
-cap-fs-ext = "3.4.6"
+# Mod file roots are descriptor-bound: no symlink race can leave a mod's area.
+# cap-std on native; the std-backed wasm shims (third_party/*-wasm) under the same
+# dep keys on wasm32, so `cap_std::` paths are target-independent.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 cap-std = "3.4.6"
+cap-fs-ext = "3.4.6"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+cap-std = { path = "../../third_party/cap-std-wasm", package = "cap-std-wasm" }
+cap-fs-ext = { path = "../../third_party/cap-fs-ext-wasm", package = "cap-fs-ext-wasm" }
+
 sunrise-hooks = { path = "../sunrise-hooks" }
 chrono = { version = "0.4.42", default-features = false, features = ["clock", "std"] }
 glam = "0.30"

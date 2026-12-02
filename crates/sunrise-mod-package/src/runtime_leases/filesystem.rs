@@ -73,7 +73,14 @@ pub(super) fn local(directory: &Dir) -> Result<(), Error> {
             Err(Error::UnsupportedFilesystem)
         }
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    #[cfg(target_arch = "wasm32")]
+    {
+        // The browser VFS is shared memory owned by this tab: no remote or
+        // process-emulated locking exists to distrust.
+        let _ = directory;
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows, target_arch = "wasm32")))]
     {
         let _ = directory;
         Err(Error::UnsupportedFilesystem)

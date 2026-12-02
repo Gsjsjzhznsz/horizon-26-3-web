@@ -151,6 +151,11 @@ impl Registry {
                 Err(error) => return Err(error.into()),
             }
         }
+        // Native: keep the descriptor chain retained and descriptor-bound. The wasm VFS
+        // has no descriptors to retain, so the directory passes through as its path.
+        #[cfg(target_arch = "wasm32")]
+        let directory = data.open_dir_nofollow("run-leases")?;
+        #[cfg(not(target_arch = "wasm32"))]
         let directory = Dir::from_std_file(retained(
             data.open_dir_nofollow("run-leases")?.into_std_file(),
         )?);
@@ -353,6 +358,12 @@ pub fn open_directory(path: &Path) -> Result<Dir, Error> {
         };
         directory = directory.open_dir_nofollow(name)?;
     }
+    // Native: retained and descriptor-bound. wasm32: the path-backed Dir passes through.
+    #[cfg(target_arch = "wasm32")]
+    {
+        return Ok(directory);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
     Ok(Dir::from_std_file(retained(directory.into_std_file())?))
 }
 

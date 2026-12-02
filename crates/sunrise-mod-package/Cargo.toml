@@ -41,13 +41,25 @@ same-file = { version = "1", optional = true }
 # `prebuilt`): the launcher's fit test.
 
 # Bounded, checksummed prebuilt metadata; used only by the launcher and mod tools.
+# cap-std on native; the std-backed wasm shims (third_party/*-wasm) under the same
+# dep keys on wasm32, so `cap_std::` paths are target-independent.
 cap-std = { version = "3.4.6", optional = true }
 cap-fs-ext = { version = "3.4.6", optional = true }
-os_pipe = { version = "1.2.3", optional = true }
-# Process liveness (`durable`) on Unix, and the descriptor work of the runtime process.
-libc = "0.2"
+# The local control endpoint's key material and the holder marker's constant-time
+# compare (both compile for wasm; getrandom 0.4's wasm backend feature unifies in
+# from sunrise-game's target table).
 getrandom = { version = "0.4", optional = true }
 subtle = { version = "2.6", optional = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+cap-std = { path = "../../third_party/cap-std-wasm", package = "cap-std-wasm", optional = true }
+cap-fs-ext = { path = "../../third_party/cap-fs-ext-wasm", package = "cap-fs-ext-wasm", optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# The runtime process's stdout/stderr pipes: no child processes exist in the browser.
+os_pipe = { version = "1.2.3", optional = true }
+# Process liveness (`durable`) on Unix: the unix/windows cfg arms never match the browser.
+libc = "0.2"
 tar = { version = "0.4", default-features = false, optional = true }
 # The SDK's `.tar.xz` assets (`sdk::unpack`): pure Rust, streaming through a bounded dictionary.
 xz4rust = { version = "0.2.3", default-features = false, features = ["std", "crc64"], optional = true }
@@ -73,6 +85,10 @@ references = ["dep:sunrise-assets"]
 # build, never the game, which reads a `.smod` or a folder as it is.
 folder = ["sunrise-mod-source/folder"]
 runtime-process = ["dep:cap-std", "dep:cap-fs-ext", "dep:os_pipe", "windows-sys/Win32_Foundation", "windows-sys/Win32_System_Console", "windows-sys/Win32_Security_Authorization", "windows-sys/Win32_System_Pipes", "windows-sys/Win32_System_IO", "windows-sys/Win32_System_Threading", "dep:getrandom", "dep:subtle", "dep:socket2", "dep:rustix"]
+# runtime-process's wasm32 twin: the same feature set minus the process-only deps
+# (os_pipe is native-only; socket2/rustix are cfg(unix) and never match the browser).
+# The `locks`/`output`/`runtime_leases`/`local_control` modules cfg on either feature.
+runtime-web = ["dep:cap-std", "dep:cap-fs-ext", "dep:getrandom", "dep:subtle"]
 prebuilt = ["dep:cap-std", "dep:cap-fs-ext", "dep:tar", "dep:xz4rust", "sunrise-mod-surface/scan", "sdk"]
 sdk = []
 # Reading `index.json`, `browser_state`, and native `.smod` bundles without registry-building tools (`tar`, `xz4rust`, `object`, `page`).

@@ -125,6 +125,10 @@ naga = { path = "third_party/naga" }
 libmimalloc-sys = { path = "third_party/libmimalloc-sys" }
 # winit 0.30.13 whose X11 raw motion comes from the slave pointers, once each under its pointer grab (#3022; THIRD_PARTY_NOTICES.md).
 winit = { path = "third_party/winit" }
+# fs4 1.1.0 whose rustix backend cannot build for wasm32-unknown-unknown and whose volume stats
+# have no browser counterpart: rustix is gated to the unix family and a wasm `statvfs` stub
+# reports a constant VFS budget (third_party/fs4-wasm). Native backends are unchanged.
+fs4 = { path = "third_party/fs4-wasm" }
 
 # Line tables keep file:line in backtraces; full debug info made every
 # example and test binary hundreds of megabytes and slow to link.

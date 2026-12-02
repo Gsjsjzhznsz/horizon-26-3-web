@@ -13,6 +13,10 @@ sunrise-core = { path = "../sunrise-core" }
 winit = "0.30.13"
 log = "0.4"
 png = "0.18"
+
+# The system clipboard (arboard's X11/Wayland/macOS/Windows backends); native only.
+# The wasm build keeps an in-memory clipboard (clipboard.rs's wasm variant).
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 arboard = { version = "3.6.1", default-features = false, features = ["wayland-data-control"] }
 
 [dev-dependencies]

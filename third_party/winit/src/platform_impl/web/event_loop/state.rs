@@ -1,6 +1,6 @@
 use super::backend;
 
-use web_time::Instant;
+use std::time::Instant;
 
 #[derive(Debug)]
 pub enum State {

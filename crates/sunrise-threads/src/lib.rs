@@ -468,10 +468,14 @@ pub fn catch_stop_signals() {}
 /// World generation, meshing and the tick allocate and free small blocks on
 /// every worker at once; the system heaps serialise them (Windows' heap was
 /// 16% of a chunk's generation time), mimalloc keeps a heap per thread.
-/// On Linux it samples allocations while a capture runs (`heap_sample`).
-#[cfg(all(target_os = "linux", not(feature = "test-allocation-count")))]
+/// On Linux it samples allocations while a capture runs (`heap_sample`). wasm32
+/// keeps the process allocator (the patched std's VFS-shared heap; mimalloc has
+/// no wasm build and one heap per Worker would fragment the shared memory).
+#[cfg(target_arch = "wasm32")]
+pub type Allocator = std::alloc::System;
+#[cfg(all(target_os = "linux", not(target_arch = "wasm32"), not(feature = "test-allocation-count")))]
 pub type Allocator = heap_sample::SamplingAllocator;
-#[cfg(all(not(target_os = "linux"), not(feature = "test-allocation-count")))]
+#[cfg(all(not(target_os = "linux"), not(target_arch = "wasm32"), not(feature = "test-allocation-count")))]
 pub type Allocator = mimalloc::MiMalloc;
 /// The game's mimalloc allocator.
 #[cfg(not(feature = "test-allocation-count"))]
@@ -506,6 +510,7 @@ pub fn heap_tag(name: &'static str) -> Option<heap_census::Tag> {
 
 /// `mi_option_purge_delay` in mimalloc.h (index 15 in v2 and v3); the bindings
 /// don't name it.
+#[cfg(not(target_arch = "wasm32"))]
 const PURGE_DELAY: libmimalloc_sys::mi_option_t = 15;
 /// `mi_option_allow_thp` in mimalloc.h (index 43 in v3); unnamed in the bindings too.
 #[cfg(target_os = "linux")]
@@ -521,6 +526,9 @@ const ALLOW_THP: libmimalloc_sys::mi_option_t = 43;
 /// give them too), and a 2 MiB huge page stays resident whole while one
 /// 64 KiB mimalloc page in it is used: in a world at render distance 12 the
 /// game held 200 MiB more that way, at the same load time and frame rate.
+#[cfg(target_arch = "wasm32")]
+pub fn configure_allocator() {}
+#[cfg(not(target_arch = "wasm32"))]
 pub fn configure_allocator() {
     // SAFETY: sets one integer option, which mimalloc reads at each purge.
     unsafe {
@@ -537,7 +545,13 @@ pub fn configure_allocator() {
 }
 
 /// The bytes the allocator has committed now and at its peak (mimalloc's
-/// process info), for `sunrise-ctl memory`.
+/// process info), for `sunrise-ctl memory`. wasm32: the process allocator is
+/// std's, which reports nothing; the browser's own console tracks memory.
+#[cfg(target_arch = "wasm32")]
+pub fn allocator_commit() -> (usize, usize) {
+    (0, 0)
+}
+#[cfg(not(target_arch = "wasm32"))]
 pub fn allocator_commit() -> (usize, usize) {
     let mut info = [0usize; 8];
     let [
@@ -571,10 +585,17 @@ pub fn allocator_commit() -> (usize, usize) {
 /// native libraries still use: glibc keeps freed pages in the arena of the
 /// thread that allocated them, and macOS in its zones until memory runs short.
 pub fn release_free_memory() {
+    #[cfg(target_arch = "wasm32")]
+    {
+        // The browser's shared memory belongs to the whole tab; there is no
+        // allocator-private free pool to return, and no other process heaps.
+    }
+    #[cfg(not(target_arch = "wasm32"))]
     // SAFETY: frees only pages no allocation uses (this thread's heap, shared arenas).
     unsafe {
         libmimalloc_sys::mi_collect(true);
     }
+    #[cfg(not(target_arch = "wasm32"))]
     release();
 }
 

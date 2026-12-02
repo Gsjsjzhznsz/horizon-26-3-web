@@ -1,0 +1,9 @@
+[package]
+name = "ureq-wasm-stub"
+version = "2.0.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "ureq 2's API surface for the wasm32 browser build: every request fails offline (sunrise's wasm port shim)"
+publish = false
+
+[dependencies]
