@@ -92,6 +92,16 @@ impl Hardware {
     }
 }
 
+/// The web has no machine probes (`sunrise-system` is native-only): the blank hardware, for
+/// the program to fill in its GPU and display (`Report::with_hardware`).
+#[cfg(target_arch = "wasm32")]
+impl Hardware {
+    /// The minimal machine: nothing detected.
+    pub fn detect() -> Hardware {
+        Hardware::default()
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 /// What `sunrise_system::Machine` reads.
 struct Probes {
@@ -117,6 +127,12 @@ fn probes() -> Probes {
 /// `ac` or `battery`; `None` where it can't be read (and on machines without a battery on Linux).
 pub fn power_source() -> Option<&'static str> {
     sunrise_system::power()
+}
+
+/// The web has no power probe: unreadable.
+#[cfg(target_arch = "wasm32")]
+pub fn power_source() -> Option<&'static str> {
+    None
 }
 
 #[cfg(not(target_arch = "wasm32"))]

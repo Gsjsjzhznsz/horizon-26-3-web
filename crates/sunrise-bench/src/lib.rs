@@ -14,12 +14,29 @@ use serde::{Deserialize, Serialize};
 pub mod compare;
 mod hardware;
 
-#[cfg(not(target_arch = "wasm32"))]
 pub use hardware::power_source;
 pub use hardware::{Display, Gpu, Hardware};
 /// The process probes, from the platform (`sunrise-system`).
 #[cfg(not(target_arch = "wasm32"))]
 pub use sunrise_system::{cpu_seconds, load_average, rss_bytes};
+
+/// The web has no process to probe (`sunrise-system` is native-only): no reading.
+#[cfg(target_arch = "wasm32")]
+pub fn cpu_seconds(_pid: u32) -> Option<f64> {
+    None
+}
+
+/// The web's load average: no reading.
+#[cfg(target_arch = "wasm32")]
+pub fn load_average() -> Option<f64> {
+    None
+}
+
+/// The web's process memory: no reading.
+#[cfg(target_arch = "wasm32")]
+pub fn rss_bytes(_pid: u32) -> Option<u64> {
+    None
+}
 
 pub const FORMAT: &str = "sunrise-benchmark-report";
 pub const VERSION: u32 = 1;
@@ -260,6 +277,13 @@ impl Report {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn new(kind: Kind, app: App) -> Report {
         Self::with_hardware(kind, app, Hardware::detect())
+    }
+
+    /// An empty report, created now; the web has no machine probes, so the hardware is blank
+    /// and the program fills in its GPU and display ([`Report::with_hardware`]).
+    #[cfg(target_arch = "wasm32")]
+    pub fn new(kind: Kind, app: App) -> Report {
+        Self::with_hardware(kind, app, Hardware::default())
     }
 
     /// Starts a report using supplied hardware, without running system probes.
