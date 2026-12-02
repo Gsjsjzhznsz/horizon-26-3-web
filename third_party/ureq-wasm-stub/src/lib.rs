@@ -289,8 +289,10 @@ impl Response {
     }
 
     /// The body as a reader.
-    pub fn into_reader(self) -> Result<Box<dyn Read + Send + Sync + 'static>, io::Error> {
-        Ok(Box::new(io::empty()))
+    pub fn into_reader(self) -> impl Read {
+        // Real ureq returns a plain reader (errors surface on read); the stub always
+        // failed at transport, so callers just see an immediately-ending stream.
+        io::empty()
     }
 }
 
