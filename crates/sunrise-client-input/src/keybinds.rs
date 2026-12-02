@@ -246,7 +246,6 @@ pub use sunrise_game_data::key_display::{
 /// Q key shows A.
 pub fn learn_layout(event: &winit::event::KeyEvent) {
     use winit::keyboard::{Key, PhysicalKey};
-    use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
     let PhysicalKey::Code(code) = event.physical_key else {
         return;
     };
@@ -254,7 +253,17 @@ pub fn learn_layout(event: &winit::event::KeyEvent) {
         return;
     };
     let learn = sunrise_game_data::key_display::learn_layout;
-    match event.key_without_modifiers() {
+    #[cfg(not(target_arch = "wasm32"))]
+    let without_modifiers = {
+        use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+        event.key_without_modifiers()
+    };
+    #[cfg(target_arch = "wasm32")]
+    // The modifier-supplement trait has no web backend, and the browser has
+    // already applied the layout and its modifiers to the event: its
+    // `logical_key` stands in for the key without modifiers.
+    let without_modifiers = event.logical_key.clone();
+    match without_modifiers {
         Key::Character(text) => learn(name, &text),
         Key::Dead(Some(c)) => learn(name, c.encode_utf8(&mut [0; 4])),
         _ => {}
@@ -299,14 +308,21 @@ pub fn layout_key_name(
 /// doesn't identify; 0 when there is neither. Stable within a platform only.
 pub fn raw_key_code(physical: winit::keyboard::PhysicalKey) -> u32 {
     use winit::keyboard::{NativeKeyCode, PhysicalKey};
-    use winit::platform::scancode::PhysicalKeyExtScancode;
     match physical {
         PhysicalKey::Unidentified(native) => match native {
             NativeKeyCode::Android(c) | NativeKeyCode::Xkb(c) => c,
             NativeKeyCode::MacOS(c) | NativeKeyCode::Windows(c) => c.into(),
             NativeKeyCode::Unidentified => 0,
         },
-        PhysicalKey::Code(_) => physical.to_scancode().unwrap_or(0),
+        #[cfg(not(target_arch = "wasm32"))]
+        PhysicalKey::Code(_) => {
+            use winit::platform::scancode::PhysicalKeyExtScancode;
+            physical.to_scancode().unwrap_or(0)
+        }
+        #[cfg(target_arch = "wasm32")]
+        // The web backend has no scan codes and no native code to fall back on:
+        // a named key reports the "neither" case of this function's contract.
+        PhysicalKey::Code(_) => 0,
     }
 }
 
