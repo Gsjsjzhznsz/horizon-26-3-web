@@ -763,26 +763,34 @@ pub fn compile(
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Option<(String, String)> {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    let threads = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .clamp(1, 8)
-        .min(jobs.len().max(1));
     let next = AtomicUsize::new(0);
     let refused = std::sync::Mutex::new(None);
-    std::thread::scope(|scope| {
-        for _ in 0..threads {
-            scope.spawn(|| {
-                while !cancel.load(Ordering::Relaxed)
-                    && let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed))
-                {
-                    if let Err(e) = checked(device, || job.create(device)) {
-                        let mut refused = refused.lock().unwrap_or_else(|e| e.into_inner());
-                        refused.get_or_insert((job.label().to_owned(), e));
-                    }
-                }
-            });
+    // One worker's loop over the jobs handed out by `next`: spawned on the machine's threads
+    // natively, run in place on the web, whose wgpu types cannot cross a thread.
+    let worker = || {
+        while !cancel.load(Ordering::Relaxed)
+            && let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed))
+        {
+            if let Err(e) = checked(device, || job.create(device)) {
+                let mut refused = refused.lock().unwrap_or_else(|e| e.into_inner());
+                refused.get_or_insert((job.label().to_owned(), e));
+            }
         }
-    });
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let threads = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .clamp(1, 8)
+            .min(jobs.len().max(1));
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| worker());
+            }
+        });
+    }
+    #[cfg(target_arch = "wasm32")]
+    worker();
     refused.into_inner().unwrap_or_else(|e| e.into_inner())
 }
 

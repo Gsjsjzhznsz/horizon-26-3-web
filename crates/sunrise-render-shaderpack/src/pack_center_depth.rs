@@ -38,6 +38,29 @@ struct Slot {
     state: Arc<AtomicU8>,
 }
 
+/// The slots' copies to map, as the one call that starts their readbacks. The closure moves
+/// the buffers, so it is `Send` only where wgpu's buffers are (`not(wasm32)`).
+fn readback(slots: &mut [Slot]) -> Option<impl FnOnce() + 'static> {
+    let copied: Vec<_> = slots
+        .iter()
+        .filter(|s| s.state.load(Ordering::Acquire) == COPIED)
+        .map(|s| {
+            s.state.store(PENDING, Ordering::Release);
+            (s.buffer.clone(), s.state.clone())
+        })
+        .collect();
+    (!copied.is_empty()).then_some(move || {
+        for (buffer, state) in copied {
+            buffer
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, move |result| {
+                    let next = if result.is_ok() { MAPPED } else { FREE };
+                    state.store(next, Ordering::Release);
+                });
+        }
+    })
+}
+
 pub struct CenterDepth {
     slots: Vec<Slot>,
     pipeline: wgpu::RenderPipeline,
@@ -199,26 +222,16 @@ impl CenterDepth {
 
     /// The readback of what the frame copied, to start by calling it right after the frame's
     /// submission: on the submit thread when the frame goes there, as culling's readback.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn submitted(&mut self) -> Option<impl FnOnce() + Send + 'static> {
-        let copied: Vec<_> = self
-            .slots
-            .iter()
-            .filter(|s| s.state.load(Ordering::Acquire) == COPIED)
-            .map(|s| {
-                s.state.store(PENDING, Ordering::Release);
-                (s.buffer.clone(), s.state.clone())
-            })
-            .collect();
-        (!copied.is_empty()).then_some(move || {
-            for (buffer, state) in copied {
-                buffer
-                    .slice(..)
-                    .map_async(wgpu::MapMode::Read, move |result| {
-                        let next = if result.is_ok() { MAPPED } else { FREE };
-                        state.store(next, Ordering::Release);
-                    });
-            }
-        })
+        readback(&mut self.slots)
+    }
+
+    /// As the native readback, on the web: its wgpu types are `!Send` and its frames are never
+    /// submitted on a thread (`submit::wanted`), so the readback runs where the frame does.
+    #[cfg(target_arch = "wasm32")]
+    pub fn submitted(&mut self) -> Option<impl FnOnce() + 'static> {
+        readback(&mut self.slots)
     }
 
     /// Once the GPU has finished the frame (`screenshot-sequence`), the depth it copied, as

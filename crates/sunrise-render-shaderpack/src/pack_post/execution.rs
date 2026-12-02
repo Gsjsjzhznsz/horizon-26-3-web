@@ -274,7 +274,15 @@ impl PackPost {
 
     /// The centre depth the frame copied: its readback, started by calling it right after the
     /// frame's submission.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn submitted(&mut self) -> Option<impl FnOnce() + Send + 'static> {
+        self.center_depth.as_mut()?.submitted()
+    }
+
+    /// The web's readback is not `Send` (its wgpu types are `!Send`) and runs in place, where
+    /// the frame was submitted.
+    #[cfg(target_arch = "wasm32")]
+    pub fn submitted(&mut self) -> Option<impl FnOnce() + 'static> {
         self.center_depth.as_mut()?.submitted()
     }
 
