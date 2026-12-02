@@ -237,6 +237,34 @@ pub(super) fn packed_lookup(source: &str, name: &str, n: usize) -> Vec<u32> {
 /// Qualcomm's PCI vendor id, which wgpu reports for Adreno GPUs.
 const ADRENO: u32 = 0x5143;
 
+/// The frame's readback to run right after its submission: `Send` where it runs on the submit
+/// thread, away from the frame's (native); wasm32 runs it in place, so the closure keeps only
+/// `FnOnce` (wgpu's buffers are !Send there).
+macro_rules! submitted {
+    ($($send:tt)*) => {
+        /// The frame's results to read back, started by calling it right after the frame's
+        /// submission (on the submit thread, when the frame goes there; in place otherwise).
+        pub fn submitted(&mut self) -> Option<impl FnOnce() $($send)* + 'static> {
+            let i = self.current.take()?;
+            let r = &self.readbacks[i];
+            let state = r.state.clone();
+            state.store(PENDING, Ordering::Release);
+            let (buffer, bytes) = (r.buffer.clone(), r.slots.len() as u64 * 4);
+            self.next = (i + 1) % READBACKS;
+            Some(move || {
+                buffer
+                    .slice(..bytes)
+                    .map_async(wgpu::MapMode::Read, move |result| {
+                        state.store(
+                            if result.is_ok() { MAPPED } else { FREE },
+                            Ordering::Release,
+                        );
+                    });
+            })
+        }
+    };
+}
+
 impl Cull {
     /// The device feature culling needs, where the adapter has it.
     pub fn features(adapter: &wgpu::Adapter) -> wgpu::Features {
@@ -693,25 +721,11 @@ impl Cull {
     }
 
     /// The frame's results to read back, started by calling it right after the frame's
-    /// submission (on the submit thread, when the frame goes there).
-    pub fn submitted(&mut self) -> Option<impl FnOnce() + Send + 'static> {
-        let i = self.current.take()?;
-        let r = &self.readbacks[i];
-        let state = r.state.clone();
-        state.store(PENDING, Ordering::Release);
-        let (buffer, bytes) = (r.buffer.clone(), r.slots.len() as u64 * 4);
-        self.next = (i + 1) % READBACKS;
-        Some(move || {
-            buffer
-                .slice(..bytes)
-                .map_async(wgpu::MapMode::Read, move |result| {
-                    state.store(
-                        if result.is_ok() { MAPPED } else { FREE },
-                        Ordering::Release,
-                    );
-                });
-        })
-    }
+    /// submission (on the submit thread, when the frame goes there; in place otherwise).
+    #[cfg(not(target_arch = "wasm32"))]
+    submitted!(+ Send);
+    #[cfg(target_arch = "wasm32")]
+    submitted!();
 
     fn make_group(
         &self,

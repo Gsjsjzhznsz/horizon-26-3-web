@@ -14,7 +14,31 @@ pub(crate) type PackBuilt = (
 
 /// The thread a `shaders/` pack builds on: what it builds (`PackBuilt`), or the panic that
 /// stopped it.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) type PackBuild = std::thread::JoinHandle<std::result::Result<PackBuilt, String>>;
+
+/// wasm32 builds the pack on the calling thread (`load_shader_pack`): wgpu's device, queue
+/// and pipelines are !Send there, so no build thread exists. What a native build's thread
+/// is, finished as soon as it exists, with the pack or the contained panic in it.
+#[cfg(target_arch = "wasm32")]
+pub(crate) struct PackBuild(std::result::Result<PackBuilt, String>);
+
+#[cfg(target_arch = "wasm32")]
+impl PackBuild {
+    /// The in-place build is done as soon as it exists.
+    pub(crate) fn is_finished(&self) -> bool {
+        true
+    }
+
+    /// What the build made, or its contained panic; never a detached panic, which the
+    /// native thread's `Err` arm holds.
+    pub(crate) fn join(
+        self,
+    ) -> std::result::Result<std::result::Result<PackBuilt, String>, Box<dyn std::any::Any + Send>>
+    {
+        Ok(self.0)
+    }
+}
 
 /// What a pack's programs will draw, as the built pack's `has_terrain`, `has_shadow` and
 /// `draws_sections` will say.

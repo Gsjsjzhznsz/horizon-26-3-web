@@ -25,9 +25,12 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
-    thread,
     time::{Duration, Instant},
 };
+// The present thread has no wasm32 build: wgpu's device, queue and surface are !Send there,
+// so wasm32 copies to the surface and presents in place (see `Presenter::start`).
+#[cfg(not(target_arch = "wasm32"))]
+use std::thread;
 
 /// Frames to draw into: a pair being drawn, a pair waiting and a pair being shown.
 const FRAMES: usize = 6;
@@ -415,9 +418,8 @@ impl FrameGen {
             self.made_share = Some(self.made as f32 / self.real as f32);
             (self.real, self.made, self.shown_since) = (0, 0, now);
         }
-        let Some(send) = self.presenter.as_ref().and_then(|p| p.send.as_ref()) else {
-            return;
-        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let send = self.presenter.as_ref().and_then(|p| p.send.as_ref());
         let pair = if generated_only() {
             Pair {
                 first: None,
@@ -440,7 +442,17 @@ impl FrameGen {
                 interval: self.interval,
             }
         };
-        let _ = send.send(pair);
+        // The native present thread takes the pair (the renderer waits as for a swapchain
+        // image while it paces the last one); wasm32 presents it in place, both frames at
+        // once, since wgpu's handles are !Send and no present thread exists.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(send) = send {
+            let _ = send.send(pair);
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Some(presenter) = self.presenter.as_ref() {
+            presenter.present_in_place(pair);
+        }
     }
 }
 
@@ -553,6 +565,9 @@ struct Pair {
     first: Option<wgpu::Texture>,
     second: wgpu::Texture,
     spare: Option<wgpu::Texture>,
+    /// The half-interval the made frame waits for before the real one shows. Native only;
+    /// wasm32 presents in place, both frames at once.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     interval: Duration,
 }
 
@@ -570,13 +585,28 @@ fn notify_before_present(vsync: bool) -> bool {
 /// The thread that copies frames to the swapchain and presents them on time.
 struct Presenter {
     config: wgpu::SurfaceConfiguration,
+    #[cfg(not(target_arch = "wasm32"))]
     send: Option<mpsc::SyncSender<Pair>>,
     free: mpsc::Receiver<wgpu::Texture>,
     /// The surface gave something other than a frame: the renderer takes it back.
     failed: Arc<AtomicBool>,
     /// A frame was presented.
     shown: Arc<AtomicBool>,
+    #[cfg(not(target_arch = "wasm32"))]
     thread: Option<thread::JoinHandle<()>>,
+    /// wasm32 presents in place: the frames' way back, and what showing one needs.
+    #[cfg(target_arch = "wasm32")]
+    give: mpsc::Sender<wgpu::Texture>,
+    #[cfg(target_arch = "wasm32")]
+    device: wgpu::Device,
+    #[cfg(target_arch = "wasm32")]
+    queue: wgpu::Queue,
+    #[cfg(target_arch = "wasm32")]
+    surface: Arc<wgpu::Surface<'static>>,
+    #[cfg(target_arch = "wasm32")]
+    window: Arc<winit::window::Window>,
+    #[cfg(target_arch = "wasm32")]
+    vsync: bool,
 }
 
 impl Presenter {
@@ -588,90 +618,166 @@ impl Presenter {
         config: &wgpu::SurfaceConfiguration,
     ) -> Self {
         // One pair waiting at most: the renderer then waits as for a swapchain image.
+        #[cfg(not(target_arch = "wasm32"))]
         let (send, receive) = mpsc::sync_channel::<Pair>(1);
         let (give, free) = mpsc::channel();
         for _ in 0..FRAMES {
             let _ = give.send(frame(device, config));
         }
-        let (device, queue) = (device.clone(), queue.clone());
         let vsync = config.present_mode == wgpu::PresentMode::Fifo;
         let failed = Arc::new(AtomicBool::new(false));
-        let failed_here = failed.clone();
         let shown = Arc::new(AtomicBool::new(false));
-        let shown_here = shown.clone();
-        let thread = thread::Builder::new()
-            .name("Frame generation present".into())
-            .spawn(move || {
-                let show = |texture: &wgpu::Texture| {
-                    if failed_here.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    // Anything but a frame (outdated, lost, occluded...): the renderer
-                    // stops this thread and acquires itself, handling it as it does
-                    // without frame generation. A suboptimal frame still shows.
-                    // This runs off the main thread. On macOS the Metal acquire must
-                    // not call into AppKit here, and `nextDrawable` must be able to
-                    // time out: the main thread waits on this thread for targets.
-                    let target = match surface.get_current_texture() {
-                        wgpu::CurrentSurfaceTexture::Success(t) => t,
-                        wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
-                            failed_here.store(true, Ordering::Relaxed);
-                            t
-                        }
-                        _ => {
-                            failed_here.store(true, Ordering::Relaxed);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (device, queue) = (device.clone(), queue.clone());
+            let failed_here = failed.clone();
+            let shown_here = shown.clone();
+            let thread = thread::Builder::new()
+                .name("Frame generation present".into())
+                .spawn(move || {
+                    let show = |texture: &wgpu::Texture| {
+                        if failed_here.load(Ordering::Relaxed) {
                             return;
                         }
+                        // Anything but a frame (outdated, lost, occluded...): the renderer
+                        // stops this thread and acquires itself, handling it as it does
+                        // without frame generation. A suboptimal frame still shows.
+                        // This runs off the main thread. On macOS the Metal acquire must
+                        // not call into AppKit here, and `nextDrawable` must be able to
+                        // time out: the main thread waits on this thread for targets.
+                        let target = match surface.get_current_texture() {
+                            wgpu::CurrentSurfaceTexture::Success(t) => t,
+                            wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
+                                failed_here.store(true, Ordering::Relaxed);
+                                t
+                            }
+                            _ => {
+                                failed_here.store(true, Ordering::Relaxed);
+                                return;
+                            }
+                        };
+                        let mut encoder = device.create_command_encoder(&Default::default());
+                        encoder.copy_texture_to_texture(
+                            texture.as_image_copy(),
+                            target.texture.as_image_copy(),
+                            target.texture.size(),
+                        );
+                        queue.submit([encoder.finish()]);
+                        if notify_before_present(vsync) {
+                            window.pre_present_notify();
+                        }
+                        queue.present(target);
+                        shown_here.store(true, Ordering::Relaxed);
                     };
-                    let mut encoder = device.create_command_encoder(&Default::default());
-                    encoder.copy_texture_to_texture(
-                        texture.as_image_copy(),
-                        target.texture.as_image_copy(),
-                        target.texture.size(),
-                    );
-                    queue.submit([encoder.finish()]);
-                    if notify_before_present(vsync) {
-                        window.pre_present_notify();
-                    }
-                    queue.present(target);
-                    shown_here.store(true, Ordering::Relaxed);
-                };
-                while let Ok(pair) = receive.recv() {
-                    if let Some(first) = pair.first {
-                        let shown = Instant::now();
-                        show(&first);
-                        let _ = give.send(first);
-                        // ponytail: sleep pacing; a spin for the last half millisecond
-                        // if it shows uneven on some systems.
-                        let due = shown + pair.interval / 2;
-                        if let Some(wait) = due.checked_duration_since(Instant::now()) {
-                            thread::sleep(wait);
+                    while let Ok(pair) = receive.recv() {
+                        if let Some(first) = pair.first {
+                            let shown = Instant::now();
+                            show(&first);
+                            let _ = give.send(first);
+                            // ponytail: sleep pacing; a spin for the last half millisecond
+                            // if it shows uneven on some systems.
+                            let due = shown + pair.interval / 2;
+                            if let Some(wait) = due.checked_duration_since(Instant::now()) {
+                                thread::sleep(wait);
+                            }
+                        }
+                        show(&pair.second);
+                        let _ = give.send(pair.second);
+                        if let Some(spare) = pair.spare {
+                            let _ = give.send(spare);
                         }
                     }
-                    show(&pair.second);
-                    let _ = give.send(pair.second);
-                    if let Some(spare) = pair.spare {
-                        let _ = give.send(spare);
-                    }
-                }
-            })
-            .expect("spawn the frame generation present thread");
+                })
+                .expect("spawn the frame generation present thread");
+            return Self {
+                config: config.clone(),
+                send: Some(send),
+                free,
+                failed,
+                shown,
+                thread: Some(thread),
+            };
+        }
+        // wasm32 has no present thread (wgpu's handles are !Send): the frames present
+        // in place, at [`Presenter::present_in_place`], the moment the renderer hands
+        // them over, and come back through the same channel.
+        #[cfg(target_arch = "wasm32")]
         Self {
             config: config.clone(),
-            send: Some(send),
             free,
             failed,
             shown,
-            thread: Some(thread),
+            give,
+            device: device.clone(),
+            queue: queue.clone(),
+            surface,
+            window,
+            vsync,
+        }
+    }
+
+    /// Copies the pair's frames to the surface and presents them, in place, in the order
+    /// the native thread would: the made frame, then the real one. wasm32 has no present
+    /// thread to pace them (wgpu's handles are !Send), so both show at once, without the
+    /// half-interval sleep, and every texture goes back for the next pair.
+    #[cfg(target_arch = "wasm32")]
+    fn present_in_place(&self, pair: Pair) {
+        let show = |texture: &wgpu::Texture| {
+            if self.failed.load(Ordering::Relaxed) {
+                return;
+            }
+            // Anything but a frame (outdated, lost, occluded...): the renderer stops frame
+            // generation and acquires itself, handling it as it does without it. A
+            // suboptimal frame still shows. This is the browser's main thread.
+            let target = match self.surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(t) => t,
+                wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
+                    self.failed.store(true, Ordering::Relaxed);
+                    t
+                }
+                _ => {
+                    self.failed.store(true, Ordering::Relaxed);
+                    return;
+                }
+            };
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            encoder.copy_texture_to_texture(
+                texture.as_image_copy(),
+                target.texture.as_image_copy(),
+                target.texture.size(),
+            );
+            self.queue.submit([encoder.finish()]);
+            if notify_before_present(self.vsync) {
+                self.window.pre_present_notify();
+            }
+            self.queue.present(target);
+            self.shown.store(true, Ordering::Relaxed);
+        };
+        if let Some(first) = pair.first {
+            show(&first);
+            let _ = self.give.send(first);
+        }
+        show(&pair.second);
+        let _ = self.give.send(pair.second);
+        if let Some(spare) = pair.spare {
+            let _ = self.give.send(spare);
         }
     }
 
     /// The surface failed it or the thread died (a panic).
+    #[cfg(target_arch = "wasm32")]
+    fn failed(&self) -> bool {
+        self.failed.load(Ordering::Relaxed)
+    }
+    /// The surface failed it or the thread died (a panic).
+    #[cfg(not(target_arch = "wasm32"))]
     fn failed(&self) -> bool {
         self.failed.load(Ordering::Relaxed) || self.thread.as_ref().is_none_or(|t| t.is_finished())
     }
 }
 
+// wasm32 has no present thread to close out and join.
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for Presenter {
     fn drop(&mut self) {
         self.send = None;

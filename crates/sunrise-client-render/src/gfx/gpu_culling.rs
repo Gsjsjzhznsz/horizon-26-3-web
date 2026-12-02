@@ -1097,6 +1097,34 @@ pub(crate) struct GpuCulling {
     hidden: Option<[usize; 2]>,
 }
 
+/// The frame's statistics readback to run right after its submission: `Send` where it runs on
+/// the submit thread, away from the frame's (native); wasm32 runs it in place, so the closure
+/// keeps only `FnOnce` (wgpu's buffers are !Send there).
+macro_rules! submitted {
+    ($($send:tt)*) => {
+        /// The frame's statistics to read back, started by calling it right after
+        /// the frame's submission (gfx's after-submit hook, on the submit thread
+        /// when the frame goes there, in place otherwise), as `cull::Cull::submitted`.
+        pub fn submitted(&mut self) -> Option<impl FnOnce() $($send)* + 'static> {
+            let i = self.current.take()?;
+            let r = &self.readbacks[i];
+            let (buffer, state) = (r.buffer.clone(), r.state.clone());
+            state.store(PENDING, Ordering::Release);
+            self.next = (i + 1) % READBACKS;
+            Some(move || {
+                buffer
+                    .slice(..)
+                    .map_async(wgpu::MapMode::Read, move |result| {
+                        state.store(
+                            if result.is_ok() { MAPPED } else { FAILED },
+                            Ordering::Release,
+                        );
+                    });
+            })
+        }
+    };
+}
+
 impl GpuCulling {
     /// `None` when the device fails to make the pipelines or the memory for the
     /// buffers is missing (caught, not raised: raised errors are fatal). `test`:
@@ -1626,24 +1654,11 @@ impl GpuCulling {
 
     /// The frame's statistics to read back, started by calling it right after
     /// the frame's submission (gfx's after-submit hook, on the submit thread
-    /// when the frame goes there), as `cull::Cull::submitted`.
-    pub fn submitted(&mut self) -> Option<impl FnOnce() + Send + 'static> {
-        let i = self.current.take()?;
-        let r = &self.readbacks[i];
-        let (buffer, state) = (r.buffer.clone(), r.state.clone());
-        state.store(PENDING, Ordering::Release);
-        self.next = (i + 1) % READBACKS;
-        Some(move || {
-            buffer
-                .slice(..)
-                .map_async(wgpu::MapMode::Read, move |result| {
-                    state.store(
-                        if result.is_ok() { MAPPED } else { FAILED },
-                        Ordering::Release,
-                    );
-                });
-        })
-    }
+    /// when the frame goes there, in place otherwise), as `cull::Cull::submitted`.
+    #[cfg(not(target_arch = "wasm32"))]
+    submitted!(+ Send);
+    #[cfg(target_arch = "wasm32")]
+    submitted!();
 
     /// The statistics that came back, their readbacks freed: every ready
     /// frame's, oldest first, as (frame, [sections drawn, section draws, draw

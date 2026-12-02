@@ -1045,6 +1045,7 @@ impl<T> Graveyard<T> {
 
 /// Drops `items` on a short-lived thread of its own, as `chunk::free_columns` does for
 /// unloaded chunks; should the thread not start, they drop here.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn free_later<T: Send + 'static>(items: Vec<T>) {
     if items.is_empty() {
         return;
@@ -1052,6 +1053,13 @@ pub(crate) fn free_later<T: Send + 'static>(items: Vec<T>) {
     let _ = std::thread::Builder::new()
         .name("Buffer freeing".into())
         .spawn(move || drop(items));
+}
+
+/// wasm32 drops the pages in place: wgpu's buffers and surfaces are !Send there, so no
+/// freeing thread can take them, and the driver free happens on the frame's thread.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn free_later<T>(items: Vec<T>) {
+    drop(items);
 }
 
 /// `create_buffer` with an out-of-memory failure returned instead of raised

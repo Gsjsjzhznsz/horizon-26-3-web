@@ -391,13 +391,14 @@ impl Renderer {
             // The ids and the mod pipelines' state come back with it, for `install_shader_pack`.
             (post, block_ids, mod_pack_state)
         };
-        #[cfg(feature = "test-support")]
+        #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
         let (watch, running) = {
             let watch = self.retired_pack_builds.watch.clone();
             let running = watch.started();
             (watch, running)
         };
         // A pack is not the game's code: a panic building it turns the pack off (#3525).
+        #[cfg(not(target_arch = "wasm32"))]
         let thread = std::thread::Builder::new()
             .name("Shader pack".into())
             .stack_size(sunrise_threads::GAME_THREAD_STACK_BYTES)
@@ -408,6 +409,12 @@ impl Renderer {
                 watch.wait_gate();
                 crate::crash::contain(build)
             });
+        // wasm32 builds the pack on this thread: wgpu's device, queue and pipelines are
+        // !Send there, so the build cannot cross a thread; `poll_shader_pack` finds it
+        // finished at once, as a thread that already ended.
+        #[cfg(target_arch = "wasm32")]
+        let thread: std::result::Result<super::pack_builds::PackBuild, std::io::Error> =
+            Ok(super::pack_builds::PackBuild(crate::crash::contain(build)));
         match thread {
             Ok(thread) => {
                 // The last pack doesn't draw this dimension meanwhile.
