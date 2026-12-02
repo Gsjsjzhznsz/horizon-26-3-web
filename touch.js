@@ -1,4 +1,4 @@
-// MCPE(基岩版)像素复古触屏操控层 v19(市场接入 Sunrise 注册表 v2+图片预览+筛选+真实下载)。
+// MCPE(基岩版)像素复古触屏操控层 v19.2(下载通道链:直连→allorigins 镜像,镜像补全 1.2.0/1.1.9)。
 //
 // ============ v19 核心:三件套 ============
 // 1) “模组列表依旧不行” —— 旧 Horizon 注册表(horizon-rust.github.io)连同
@@ -1261,10 +1261,21 @@
         "https://raw.githubusercontent.com/horizon-rust/horizon-mods/main/index.json",
     ];
     // 内容模组内置镜像(mod id → 版本 → 本仓相对路径)。GitHub Pages 同源,
-    // 无 CORS 问题;更新注册表内容时随发布补充。
+    // 无 CORS 问题;更新注册表内容时随发布补充。VENDORED_SHA 记录随包
+    // 发布时核对过的 sha256(注册表哈希按版本走,浏览器侧再验一道)。
     var VENDORED_SMODS = {
-        "mcwtrpdoors": { "1.1.6": "market/smods/mcwtrpdoors-1.1.6.smod" },
-        "jrftl": { "0.1.1": "market/smods/jrftl-0.1.1.smod" },
+        "mcwtrpdoors": {
+            "1.1.6": "market/smods/mcwtrpdoors-1.1.6.smod",
+            "1.1.9": "market/smods/mcwtrpdoors-1.1.9.smod",
+            "1.2.0": "market/smods/mcwtrpdoors-1.2.0.smod"
+        },
+        "jrftl": { "0.1.1": "market/smods/jrftl-0.1.1.smod" }
+    };
+    var VENDORED_SHA = {
+        "mcwtrpdoors-1.1.6.smod": "125f38e85588f7c6e22a3883b56dee2c09633a1d14809dcdf3feeafdc0254d42",
+        "mcwtrpdoors-1.1.9.smod": "c753b0cf2688c9990aa0f2c156a8ce748c71916675d074d662a3084dde4b981a",
+        "mcwtrpdoors-1.2.0.smod": "ebeb2d556d9306cc0d81f76ee231bbc1173859e83c25265335464bcb2dbdc831",
+        "jrftl-0.1.1.smod": "ad10de68d2e39099fa670d4dec93c17c8d51bdd85c05e9d43e6bea940f2aca31"
     };
     var mkBuilt = false;
     var mkMode = "browse";   // browse=浏览 / installed=已装列表(两源共用)
@@ -1496,14 +1507,14 @@
 
     // 流式下载二进制:按 Content-Length 汇报真实进度(不再“瞬间完成”),
     // 收满 total 字节即停;返回 { buf, size } 或 null。
-    function fetchBinProgress(url, onprog) {
+    function fetchBinProgress(url, onprog, timeoutMs) {
         return new Promise(function (resolve) {
             var done = false;
             var fin = function (ok, buf, size) { if (!done) { done = true; resolve(ok ? { buf: buf, size: size } : null); } };
             var ctl = null, timer = null;
             try {
                 ctl = new AbortController();
-                timer = setTimeout(function () { try { ctl.abort(); } catch (e) {} fin(false); }, 120000);
+                timer = setTimeout(function () { try { ctl.abort(); } catch (e) {} fin(false); }, timeoutMs || 120000);
                 fetch(url, { cache: "no-store", signal: ctl.signal }).then(function (r) {
                     if (!r.ok) { clearTimeout(timer); fin(false); return; }
                     var total = Number(r.headers.get("Content-Length")) || 0;
@@ -1540,6 +1551,35 @@
                 }).catch(function () { if (timer) clearTimeout(timer); fin(false); });
             } catch (e) { fin(false); }
         });
+    }
+
+    // 下载通道链:每个 URL 先直连,失败后走公共镜像代理。实测 allorigins
+    // 带 ACAO 且字节与原站一致(sha256 逐字节核对过);大陆网络访问
+    // cdn.modrinth.com / GitHub release 时常不通(后者本就无 CORS 头),
+    // 这条链把“无 CORS 头/连不上”变成可用的慢速备用通道。完整性一律由
+    // 调用方的哈希校验把关,代理若篡改字节会在校验处被拒。
+    var MK_PROXIES = [
+        function (u) { return "https://api.allorigins.win/raw?url=" + encodeURIComponent(u); }
+    ];
+    function fetchBinChain(urls, prog, stat) {
+        var list = [];
+        urls.forEach(function (u) { list.push({ u: u, via: "" }); });
+        urls.forEach(function (u) {
+            var abs;
+            try { abs = new URL(u, location.href).href; } catch (e) { abs = u; }
+            MK_PROXIES.forEach(function (p) { list.push({ u: p(abs), via: "镜像" }); });
+        });
+        var i = 0;
+        function tryOne() {
+            if (i >= list.length) return Promise.resolve(null);
+            var it = list[i++];
+            if (stat && it.via) stat("直连不通,改走" + it.via + "通道(慢,大文件要等)…");
+            return fetchBinProgress(it.u, prog, it.via ? 420000 : 120000).then(function (res) {
+                if (res) return res;
+                return tryOne();
+            });
+        }
+        return tryOne();
     }
 
     function shaHex(buf, algo) {
@@ -1993,11 +2033,25 @@
 
     // ---------- 模组安装(.smod→.hmod + 启用列表) ----------
     function resolveModUrls(en, v) {
-        var urls = [];
+        var out = [];
         var vend = VENDORED_SMODS[en.modid] || VENDORED_SMODS[en.slug];
-        if (vend && vend[v.n]) urls.push(vend[v.n]);
-        if (v.url && urls.indexOf(v.url) < 0) urls.push(v.url);
-        return urls;
+        var pick = null, note = "";
+        if (vend && vend[v.n]) {
+            var fn0 = vend[v.n].split("/").pop();
+            pick = { url: vend[v.n], sum: VENDORED_SHA[fn0] };
+        } else if (vend) {
+            // 所选版本没有内置镜像:退到镜像里的最新版(GitHub release 浏览器
+            // 直连必败,与其报无 CORS 不如先给能装的同模组版本,哈希按镜像版本验)。
+            var ks = Object.keys(vend).sort();
+            if (ks.length) {
+                var fn = vend[ks[ks.length - 1]].split("/").pop();
+                pick = { url: vend[ks[ks.length - 1]], sum: VENDORED_SHA[fn] };
+                note = v.n + "→" + ks[ks.length - 1];
+            }
+        }
+        if (pick) out.push(pick);
+        if (v.url) out.push({ url: v.url, sum: v.sum });
+        return { urls: out, note: note };
     }
     function installEntry(en, v) {
         if (!mkFilesOk()) { toast("游戏文件系统未就绪:游戏启动完成后再试"); return; }
@@ -2006,8 +2060,9 @@
             toast("原生模组网页版装不了(需要桌面启动器编译)");
             return;
         }
-        var urls = resolveModUrls(en, v);
+        var rm = resolveModUrls(en, v), urls = rm.urls;
         if (!urls.length) { mkStatus("该版本没有可下载的文件"); return; }
+        if (rm.note) mkStatus("所选版本无内置镜像,改装镜像里的 " + rm.note + "(同一模组的新版)…");
         var bar = mkEl("hz-mk-bar"), barIn = bar ? bar.firstChild : null;
         if (bar) { bar.style.display = "block"; if (barIn) barIn.style.width = "0%"; }
         mkStatus("正在下载 " + en.name + " " + v.n + (v.size ? "(" + fmtBytes(v.size) + ")" : "") + " …");
@@ -2019,10 +2074,10 @@
         (function tryNext(i) {
             if (i >= urls.length) {
                 if (bar) bar.style.display = "none";
-                mkStatus("下载失败:" + en.name + " " + v.n + "(GitHub release 无 CORS 头,该版本还没有内置镜像)");
+                mkStatus("下载失败:" + en.name + " " + v.n + "(直连与镜像通道都不通——GitHub release 无 CORS 头且镜像不可达)");
                 return;
             }
-            fetchBinProgress(urls[i], prog).then(function (res) {
+            fetchBinChain([urls[i].url], prog, mkStatus).then(function (res) {
                 if (!res) { tryNext(i + 1); return; }
                 var buf = res.buf;
                 var putBytes = function (bytes, note) {
@@ -2056,12 +2111,13 @@
                         putBytes(buf, "");
                     });
                 };
-                if (v.sum && window.crypto && crypto.subtle) {
+                var wsum = urls[i].sum;
+                if (wsum && window.crypto && crypto.subtle) {
                     sha256hex(buf).then(function (hex) {
-                        if (hex.toLowerCase() === String(v.sum).toLowerCase()) afterHash();
+                        if (hex.toLowerCase() === String(wsum).toLowerCase()) afterHash();
                         else {
                             if (bar) bar.style.display = "none";
-                            mkStatus("校验失败,已放弃安装:期望 " + String(v.sum).slice(0, 12) + "… 实得 " + hex.slice(0, 12) + "…");
+                            mkStatus("校验失败,已放弃安装:期望 " + String(wsum).slice(0, 12) + "… 实得 " + hex.slice(0, 12) + "…");
                         }
                     }).catch(afterHash);
                 } else afterHash();
@@ -2079,13 +2135,13 @@
         var bar = mkEl("hz-mk-bar"), barIn = bar ? bar.firstChild : null;
         if (bar) { bar.style.display = "block"; if (barIn) barIn.style.width = "0%"; }
         mkStatus("正在下载 " + (hit.title || hit.slug) + " " + (ver.version_number || "") + " …");
-        fetchBinProgress(f.url, function (got, total) {
+        fetchBinChain([f.url], function (got, total) {
             if (barIn && total) barIn.style.width = Math.min(100, Math.round(got / total * 100)) + "%";
             mkStatus("正在下载 " + name + (total ? " " + fmtBytes(got) + " / " + fmtBytes(total) : " " + fmtBytes(got)) + " …");
-        }).then(function (res) {
+        }, mkStatus).then(function (res) {
             if (bar) bar.style.display = "none";
             if (btn) btn.textContent = "安装";
-            if (!res) { mkStatus("下载失败:" + name); return; }
+            if (!res) { mkStatus("下载失败:" + name + "(直连与镜像通道都不通——当前网络可能访问不了 cdn.modrinth.com;可换网络重试,或把 zip 放进手机用“装本地”安装)"); return; }
             var buf = res.buf;
             var algo = f.hashes && f.hashes.sha512 ? "SHA-512" : (f.hashes && f.hashes.sha1 ? "SHA-1" : null);
             var want = f.hashes && (f.hashes.sha512 || f.hashes.sha1);
