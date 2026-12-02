@@ -30,9 +30,20 @@ pub(crate) fn path_out<S: serde::Serializer>(
     path: &std::path::Path,
     output: S,
 ) -> Result<S::Ok, S::Error> {
+    // Native: the OsString round-trips losslessly (bytes on unix, WTF-16 on
+    // windows). serde has no OsString impl on wasm32, where the VFS's paths
+    // are plain UTF-8 anyway, so the Path's string form serializes there.
+    #[cfg(target_arch = "wasm32")]
+    return path.serialize(output);
+    #[cfg(not(target_arch = "wasm32"))]
     path.as_os_str().serialize(output)
 }
 pub(crate) fn path_in<'de, D: serde::Deserializer<'de>>(input: D) -> Result<PathBuf, D::Error> {
+    // Native: OsString round-trips losslessly. wasm32 has no OsString serde
+    // impl, so the UTF-8 string form deserializes straight into a PathBuf.
+    #[cfg(target_arch = "wasm32")]
+    let path = PathBuf::deserialize(input)?;
+    #[cfg(not(target_arch = "wasm32"))]
     let path = PathBuf::from(std::ffi::OsString::deserialize(input)?);
     if !path.is_absolute() {
         return Err(serde::de::Error::custom("control path must be absolute"));
