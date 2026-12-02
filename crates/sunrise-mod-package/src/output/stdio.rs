@@ -1,22 +1,7 @@
 use std::io;
 
-#[cfg(target_arch = "wasm32")]
-mod platform {
-    use super::*;
-    /// The browser owns stdout/stderr and there is no descriptor to save or restore,
-    /// so `Restore` is a zero-sized guard and `redirect` always reports unsupported.
-    /// (wasm `Capture::install` never calls it; the writer type is generic because
-    /// the native os_pipe types do not exist for this target.)
-    pub struct Restore {
-        _private: (),
-    }
-    pub fn redirect<R>(_target: i32, _writer: &R) -> io::Result<Restore> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "the browser build has no stdio descriptors to redirect",
-        ))
-    }
-}
+// Native-only: wasm32 never compiles this module (the browser owns
+// stdout/stderr and there are no descriptors to redirect or restore).
 
 #[cfg(unix)]
 mod platform {

@@ -1,18 +1,28 @@
 //! Game-owned raw stdout/stderr capture: eight fixed 16 KiB frames per stream, drop newest on overflow.
 //! Dropped-byte notices share the rotating file cap. Unix files are created/tightened to 0600.
 //! The caller supplies a private launch directory; attached CLI streams must not install capture.
+#[cfg(not(target_arch = "wasm32"))]
 use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
-use cap_std::fs::{Dir, File, OpenOptions};
-use std::io::{self, IsTerminal, Read, Write};
+use cap_std::fs::Dir;
+#[cfg(not(target_arch = "wasm32"))]
+use cap_std::fs::{File, OpenOptions};
+use std::io::{self, Write};
+#[cfg(not(target_arch = "wasm32"))]
+use std::io::{IsTerminal, Read};
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
     mpsc::{self, Receiver},
 };
 
+// wasm32: the browser owns stdout/stderr and there is no descriptor
+// redirection to save or restore, so the platform module is native-only.
+#[cfg(not(target_arch = "wasm32"))]
 mod stdio;
 pub(crate) const LIMIT: u64 = 16 * 1024 * 1024;
 
+#[cfg(not(target_arch = "wasm32"))]
 struct Rotating {
     directory: Dir,
     name: &'static str,
@@ -20,6 +30,7 @@ struct Rotating {
     file: File,
     written: u64,
 }
+#[cfg(not(target_arch = "wasm32"))]
 impl Rotating {
     fn open(directory: Dir, name: &'static str) -> io::Result<Self> {
         let previous = format!("{name}.1");
@@ -68,6 +79,7 @@ impl Rotating {
         Ok(file)
     }
 }
+#[cfg(not(target_arch = "wasm32"))]
 impl Write for Rotating {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         if self.written == LIMIT {
@@ -90,6 +102,7 @@ impl Write for Rotating {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn notice(sink: &mut impl Write, dropped: &AtomicU64) {
     let count = dropped.swap(0, Ordering::Relaxed);
     if count != 0 && writeln!(sink, "\n[sunrise.output.dropped_bytes={count}]").is_err() {
@@ -97,6 +110,7 @@ fn notice(sink: &mut impl Write, dropped: &AtomicU64) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn drain(
     mut reader: impl Read + Send + 'static,
     mut sink: impl Write + Send + 'static,
@@ -147,10 +161,17 @@ fn drain(
     Ok(completed)
 }
 
+/// The browser owns stdout/stderr and nothing is ever captured, but the guard
+/// type keeps `Capture`'s shape uniform with the native build.
+#[cfg(target_arch = "wasm32")]
+#[allow(dead_code)]
+struct Stream;
+#[cfg(not(target_arch = "wasm32"))]
 struct Stream {
     original: Option<stdio::Restore>,
     done: Receiver<()>,
 }
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for Stream {
     fn drop(&mut self) {
         drop(self.original.take());
@@ -192,7 +213,7 @@ impl Capture {
         Ok(capture)
     }
 }
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
 impl Drop for Capture {
