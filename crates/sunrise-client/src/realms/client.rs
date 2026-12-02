@@ -1735,6 +1735,11 @@ impl RealmsClient {
                         .unwrap_or(0)
                         .to_string(),
                 );
+            // A blanket `From<R: Read>` would collide with `From<&str>` in the wasm stub
+            // (readers go through the newtype, as real ureq 2.10 does).
+            #[cfg(target_arch = "wasm32")]
+            let result = request.send(ureq::ReadBody(counted));
+            #[cfg(not(target_arch = "wasm32"))]
             let result = request.send(counted);
             if cancel.load(Ordering::Relaxed) {
                 return Err(UploadFailure::Cancelled);
