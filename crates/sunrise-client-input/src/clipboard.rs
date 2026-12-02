@@ -3,7 +3,9 @@
 //! `isCopy`, `isPaste` and `isCut`, `StringUtil.filterText` and
 //! `ChatFormatting.stripFormatting`.
 
-use std::cell::{RefCell, RefMut};
+use std::cell::RefCell;
+#[cfg(not(target_arch = "wasm32"))]
+use std::cell::RefMut;
 use winit::keyboard::{Key, KeyCode, PhysicalKey};
 
 /// A text-editing shortcut (`InputWithModifiers.isSelectAll`, `isCopy`,
@@ -96,6 +98,7 @@ pub trait Clipboard {
 /// game can still be pasted in the game.
 ///
 /// It reads and writes through `&self`, as a mod's `ClientHost` reaches it.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 pub struct SystemClipboard {
     system: RefCell<Option<arboard::Clipboard>>,
@@ -103,6 +106,7 @@ pub struct SystemClipboard {
     copied: RefCell<Option<String>>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl SystemClipboard {
     /// The text last copied by the game.
     pub fn copied(&self) -> Option<String> {
@@ -153,6 +157,47 @@ impl Clipboard for SystemClipboard {
     }
     fn set(&mut self, text: &str) {
         self.set_text(text);
+    }
+}
+
+/// The browser links no arboard: the game keeps its clipboard in a module
+/// global until a JS shell bridges `navigator.clipboard` to [`text`] and
+/// [`set_text`]. What Sunrise copies in the game can be pasted in the game.
+///
+/// Like the native one, it reads and writes through `&self`.
+///
+/// [`text`]: SystemClipboard::text
+/// [`set_text`]: SystemClipboard::set_text
+#[cfg(target_arch = "wasm32")]
+#[derive(Default)]
+pub struct SystemClipboard {
+    /// The text Sunrise last copied (`sunrise-ctl status`).
+    copied: RefCell<Option<String>>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl SystemClipboard {
+    /// The text last copied by the game.
+    pub fn copied(&self) -> Option<String> {
+        self.copied.borrow().clone()
+    }
+    /// The session's in-memory clipboard, shared by every [`SystemClipboard`].
+    fn memory() -> std::sync::MutexGuard<'static, Option<String>> {
+        use std::sync::{Mutex, PoisonError};
+        static MEMORY: Mutex<Option<String>> = Mutex::new(None);
+        MEMORY.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+    /// `KeyboardHandler.getClipboard`: empty when there is no text.
+    pub fn text(&self) -> String {
+        Self::memory().clone().unwrap_or_default()
+    }
+    /// `KeyboardHandler.setClipboard`: empty text is not copied.
+    pub fn set_text(&self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        *self.copied.borrow_mut() = Some(text.to_owned());
+        *Self::memory() = Some(text.to_owned());
     }
 }
 
