@@ -4,6 +4,11 @@ use crate::runtime_leases::cleanup::Cleanup;
 use cap_fs_ext::DirExt;
 
 fn retained_dir(dir: Dir) -> io::Result<Dir> {
+    // Native: keep the descriptor chain retained and descriptor-bound. wasm32:
+    // the VFS has no descriptors to retain, so the path-backed Dir passes through.
+    #[cfg(target_arch = "wasm32")]
+    return Ok(dir);
+    #[cfg(not(target_arch = "wasm32"))]
     Ok(Dir::from_std_file(crate::runtime_leases::retained(
         dir.into_std_file(),
     )?))
