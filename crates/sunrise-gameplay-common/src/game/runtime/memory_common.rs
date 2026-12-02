@@ -512,7 +512,11 @@ impl PendingMemory {
     pub fn spawn(
         cost: MemoryCost,
         from_server: bool,
+        // wasm runs the census inline (the closure captures wgpu state that cannot be `Send`).
+        #[cfg(not(target_arch = "wasm32"))]
         report: impl FnOnce(Option<ServerSide>, &AtomicBool) -> Option<MemoryRows> + Send + 'static,
+        #[cfg(target_arch = "wasm32")]
+        report: impl FnOnce(Option<ServerSide>, &AtomicBool) -> Option<MemoryRows> + 'static,
     ) -> std::io::Result<(Self, Option<ServerMemoryRequest>)> {
         let cancelled = Arc::new(AtomicBool::new(false));
         let (reply, snapshot) = channel();
