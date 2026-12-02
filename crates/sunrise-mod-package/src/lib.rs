@@ -38,7 +38,14 @@ pub mod library_identity;
     feature = "runtime-web"
 ))]
 pub mod local_control;
-#[cfg(any(feature = "prebuilt", feature = "runtime-process"))]
+// runtime-web shares the no-follow lock-file opens: the module itself never
+// locks (the wasm VFS has no second instance to exclude, and its patched std
+// releases every file lock immediately), so it compiles unchanged there.
+#[cfg(any(
+    feature = "prebuilt",
+    feature = "runtime-process",
+    feature = "runtime-web"
+))]
 pub mod lock_file;
 #[cfg(any(feature = "runtime-process", feature = "runtime-web"))]
 pub mod locks;
