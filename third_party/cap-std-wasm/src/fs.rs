@@ -34,9 +34,23 @@ impl Default for OpenOptions {
 }
 
 /// A directory-entry builder mirroring `cap-std::fs::DirBuilder`.
-#[derive(Clone, Debug, Default)]
+// The patched wasm std's `DirBuilder` is a stateless unit struct without `Clone`/`Default`,
+// so both are implemented by rebuilding it: cloning loses nothing.
+#[derive(Debug)]
 pub struct DirBuilder {
     builder: fs::DirBuilder,
+}
+
+impl Clone for DirBuilder {
+    fn clone(&self) -> Self {
+        Self { builder: fs::DirBuilder::new() }
+    }
+}
+
+impl Default for DirBuilder {
+    fn default() -> Self {
+        Self { builder: fs::DirBuilder::new() }
+    }
 }
 
 /// Metadata with a stable in-process identity for paths (`File`-derived
