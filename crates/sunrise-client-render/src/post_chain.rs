@@ -1081,6 +1081,7 @@ impl PostEffects {
         let (tx, rx) = mpsc::channel();
         let (device, queue, root) = (device.clone(), queue.clone(), root.to_owned());
         let format = format.remove_srgb_suffix();
+        #[cfg(not(target_arch = "wasm32"))]
         let spawned = std::thread::Builder::new()
             .name("Post effects".into())
             .spawn({
@@ -1099,10 +1100,26 @@ impl PostEffects {
                     }
                 }
             });
+        // wgpu's device and queue are !Send under wasm32: the chains load on this thread,
+        // handed back through the same channel `collect_preloaded` drains.
+        #[cfg(target_arch = "wasm32")]
+        let spawned: Result<(), std::io::Error> = {
+            for id in &ids {
+                let mut chain = Self::load(&root, &device, &queue, id, &Extras::default());
+                if let Ok(Some(loaded)) = &mut chain
+                    && let Err(e) = loaded.ensure_pipelines(&device, format)
+                {
+                    chain = Err(e);
+                }
+                let _ = tx.send((id.clone(), chain));
+            }
+            drop(tx);
+            Ok(())
+        };
         if let Ok(worker) = spawned {
-            #[cfg(test)]
+            #[cfg(all(test, not(target_arch = "wasm32")))]
             self.test_workers.push(worker);
-            #[cfg(not(test))]
+            #[cfg(any(not(test), target_arch = "wasm32"))]
             drop(worker);
             self.pending.extend(ids);
             self.preloading = Some((self.root.clone(), rx));

@@ -14,7 +14,7 @@ use crate::sound_engine::{
     Sounds, TickContext,
 };
 use crate::sound_events::{Sound, SoundRegistry};
-#[cfg(feature = "audio")]
+#[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 #[cfg(any(feature = "audio", test))]
 use std::path::Path;
@@ -472,10 +472,11 @@ fn attach(mixer: &Mutex<Mixer>, channel: ChannelId, samples: Samples, looping: b
     }
 }
 /// The open output stream. A build without the `audio` feature (the server build, which must not
-/// need libasound) never has one.
-#[cfg(feature = "audio")]
+/// need libasound) never has one; under wasm32 neither has the `audio` build, whose decode and
+/// mix run but whose cpal backend has no wasm compile path.
+#[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
 type Stream = cpal::Stream;
-#[cfg(not(feature = "audio"))]
+#[cfg(any(not(feature = "audio"), target_arch = "wasm32"))]
 type Stream = std::convert::Infallible;
 pub use sunrise_level::audio_capture::CapturedSound;
 
@@ -1107,6 +1108,7 @@ fn hrtf_stop(c: &mut Channel, n: usize, rate: u32, h: &mut hrtf::Hrtf, muffling:
 /// the device asks for. One piece, the whole buffer, for every usual buffer size, and whenever no
 /// sound has effects and no reverb is ringing: then nothing uses the send buffer, and the output
 /// is the one `mix` it was before effects existed.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 fn mix_pieces(mixer: &mut Mixer, data: &mut [f32], channels: usize, rate: u32) {
     let most = MAX_MIX_FRAMES * channels.max(1);
     if data.len() <= most || !mixer.effects_heard() {
@@ -1118,8 +1120,9 @@ fn mix_pieces(mixer: &mut Mixer, data: &mut [f32], channels: usize, rate: u32) {
     }
     streams::request_pull(&mixer.streams, data.len() / channels, rate);
 }
-// Only the output stream mixes; a build without one (no `audio` feature) never does.
-#[cfg_attr(not(feature = "audio"), allow(dead_code))]
+// Only the output stream mixes; a build without one (no `audio` feature, or wasm32, which
+// opens no device) never does.
+#[cfg_attr(any(not(feature = "audio"), target_arch = "wasm32"), allow(dead_code))]
 fn mix(mixer: &mut Mixer, data: &mut [f32], channels: usize, rate: u32) {
     data.fill(0.0);
     // Every active listener's camera, in the mixer's scratch buffer.
@@ -1469,6 +1472,7 @@ fn mix(mixer: &mut Mixer, data: &mut [f32], channels: usize, rate: u32) {
 /// harnesses run the game and must stay off the user's speakers.
 /// `SUNRISE_AUDIO=1` opens the output anyway (testing into a null sink).
 #[cfg(any(feature = "audio", test))]
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 fn output_disabled(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<String> {
     if var("SUNRISE_NO_AUDIO").is_some() {
         return Some("audio off: SUNRISE_NO_AUDIO is set".into());
@@ -1491,7 +1495,7 @@ fn capture_disabled(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
 }
 /// An output stream on `device` in its default configuration, whatever its
 /// sample format: the mixer works in f32 and converts.
-#[cfg(feature = "audio")]
+#[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
 fn open_device(
     device: &cpal::Device,
     mixer: Arc<Mutex<Mixer>>,
@@ -1529,7 +1533,7 @@ fn open_device(
 }
 /// Try one output device for `open`: skip it when it was already tried, log it
 /// when it opens, and keep its error when it does not.
-#[cfg(feature = "audio")]
+#[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
 fn try_open_device(
     device: &cpal::Device,
     mixer: Arc<Mutex<Mixer>>,
@@ -1560,9 +1564,17 @@ fn try_open_device(
 /// The name of the system's default output device.
 #[cfg(feature = "audio")]
 fn default_output_name() -> Option<String> {
-    cpal::default_host()
-        .default_output_device()
-        .and_then(|d| d.name().ok())
+    // The browser build opens no output device, so there is no default to track.
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        cpal::default_host()
+            .default_output_device()
+            .and_then(|d| d.name().ok())
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        None
+    }
 }
 /// A cheap fingerprint of what `output_devices` can list. On Linux, the ALSA
 /// cards: the rest are `cpal`'s fixed names. On macOS, every Core Audio
@@ -1607,7 +1619,7 @@ fn cards_changed(seen: Option<&str>, cards: Option<&str>) -> bool {
 /// An environment override `SUNRISE_AUDIO_BUFFER` can specify `default` or a
 /// custom frame count (e.g. 2048) when the default short buffer underruns
 /// (e.g. PipeWire min-quantum >= 1024).
-#[cfg(feature = "audio")]
+#[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
 fn target_buffer_size(
     range: (u32, u32),
     var: impl Fn(&str) -> Option<std::ffi::OsString>,
@@ -1634,7 +1646,7 @@ fn target_buffer_size(
 /// backend's `BufferSize::Default` means a ~100 ms buffer, so sound effects
 /// come out about 100 ms late: request a short fixed buffer there. Other
 /// platforms keep cpal's default behaviour.
-#[cfg(feature = "audio")]
+#[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
 fn audio_stream_config(config: &cpal::SupportedStreamConfig) -> cpal::StreamConfig {
     let mut sc = config.config();
     let range = match config.buffer_size() {
@@ -1647,7 +1659,7 @@ fn audio_stream_config(config: &cpal::SupportedStreamConfig) -> cpal::StreamConf
     sc
 }
 
-#[cfg(feature = "audio")]
+#[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
 fn build_stream<T: cpal::SizedSample + cpal::FromSample<f32> + 'static>(
     device: &cpal::Device,
     config: &cpal::SupportedStreamConfig,
@@ -1668,7 +1680,7 @@ fn build_stream<T: cpal::SizedSample + cpal::FromSample<f32> + 'static>(
     Ok(stream)
 }
 
-#[cfg(feature = "audio")]
+#[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
 fn output_callbacks<T: cpal::SizedSample + cpal::FromSample<f32>>(
     rate: u32,
     channels: usize,
@@ -1721,7 +1733,7 @@ pub fn test_output_callbacks() -> (impl FnMut(&mut [f32]), impl FnMut()) {
 }
 
 /// Available audio output device names.
-#[cfg(feature = "audio")]
+#[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
 pub fn output_devices() -> Vec<String> {
     if output_disabled(|name| std::env::var_os(name)).is_some() {
         return Vec::new();
@@ -1740,7 +1752,7 @@ pub fn output_devices() -> Vec<String> {
     names
 }
 
-#[cfg(not(feature = "audio"))]
+#[cfg(any(not(feature = "audio"), target_arch = "wasm32"))]
 pub fn output_devices() -> Vec<String> {
     Vec::new()
 }
@@ -1833,8 +1845,9 @@ impl Audio {
         } else {
             Err("no output on a dedicated server".into())
         };
-        // Without `audio` a stream can't exist (`Infallible`), so the `Ok` arm never runs.
-        #[cfg_attr(not(feature = "audio"), allow(unreachable_code))]
+        // Without `audio` a stream can't exist (`Infallible`), so the `Ok` arm never runs;
+        // under wasm32 neither can it, with the `audio` feature but no cpal backend.
+        #[cfg_attr(any(not(feature = "audio"), target_arch = "wasm32"), allow(unreachable_code))]
         let (stream, live) = match opened {
             Ok(v) => (Some(v), true),
             Err(e) => {
@@ -1905,11 +1918,17 @@ impl Audio {
             device_probe: None,
         }
     }
-    #[cfg(not(feature = "audio"))]
+    // wasm32 with the `audio` feature opens no output either: cpal has no wasm backend,
+    // so the decode/mix-only build reports the same refusal as a build without the feature.
+    #[cfg(any(not(feature = "audio"), target_arch = "wasm32"))]
     fn open_named(_: Arc<Mutex<Mixer>>, _: &str) -> Result<Stream> {
-        Err("this build has no sound output (built without the `audio` feature)".into())
+        if cfg!(target_arch = "wasm32") {
+            Err("this build has no sound output (wasm32 has no audio device backend)".into())
+        } else {
+            Err("this build has no sound output (built without the `audio` feature)".into())
+        }
     }
-    #[cfg(feature = "audio")]
+    #[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
     fn open_named(mixer: Arc<Mutex<Mixer>>, target: &str) -> Result<Stream> {
         if let Some(reason) = output_disabled(|name| std::env::var_os(name)) {
             return Err(reason.into());
@@ -1943,7 +1962,7 @@ impl Audio {
         }
         Self::open(mixer)
     }
-    #[cfg(feature = "audio")]
+    #[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
     pub fn set_device(&mut self, name: &str) -> Result<()> {
         if !self.backend.live && self._stream.is_none() && !self.engine.loaded {
             self.device_name = name.to_owned();
@@ -1957,12 +1976,12 @@ impl Audio {
         self.engine.notify_loaded();
         Ok(())
     }
-    #[cfg(not(feature = "audio"))]
+    #[cfg(any(not(feature = "audio"), target_arch = "wasm32"))]
     pub fn set_device(&mut self, name: &str) -> Result<()> {
         self.device_name = name.to_owned();
         Ok(())
     }
-    #[cfg(feature = "audio")]
+    #[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
     fn open(mixer: Arc<Mutex<Mixer>>) -> Result<Stream> {
         if let Some(reason) = output_disabled(|name| std::env::var_os(name)) {
             return Err(reason.into());

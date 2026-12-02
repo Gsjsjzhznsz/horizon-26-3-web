@@ -7,24 +7,43 @@
 //! ([`Deref`]) first waits for that frame to be submitted, so writes, copies and
 //! submissions keep the order they had on one thread.
 use std::ops::Deref;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::AtomicBool;
+// The submit-thread state has no wasm32 build: wgpu's handles are !Send there, so no frame
+// crosses a thread and `submit_later` hands every job back for an in-place submission.
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Mutex, mpsc};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
 
 /// Whether frames go to the submit thread, unless `SUNRISE_SUBMIT_THREAD` says (`0` off, `1` on):
 /// on Linux, where it was measured faster (+32% FPS in a CPU-bound view on Vulkan, #5779). On
 /// macOS's Metal it stalled: offscreen at render distance 12, a tenth to a half of the frame rate
 /// with 20-180 ms p99 frames, against the same binary without it. Windows is not measured yet.
 pub fn wanted() -> bool {
-    match std::env::var("SUNRISE_SUBMIT_THREAD").as_deref() {
-        Ok("0") => false,
-        Ok("1") => true,
-        _ => cfg!(target_os = "linux"),
+    // No submit thread under wasm32: wgpu's handles are !Send there.
+    #[cfg(target_arch = "wasm32")]
+    {
+        return false;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        match std::env::var("SUNRISE_SUBMIT_THREAD").as_deref() {
+            Ok("0") => false,
+            Ok("1") => true,
+            _ => cfg!(target_os = "linux"),
+        }
     }
 }
 
 /// Work to start right after a frame's submission (a readback's `map_async`).
+/// Under wasm32 the closure stays on the submitting thread, so it keeps no `Send` bound.
+#[cfg(not(target_arch = "wasm32"))]
 pub type AfterSubmit = Box<dyn FnOnce() + Send>;
+#[cfg(target_arch = "wasm32")]
+pub type AfterSubmit = Box<dyn FnOnce()>;
 
 /// A frame for the submit thread: its commands and, in a window, the surface to present.
 pub struct Job {
@@ -36,12 +55,15 @@ pub struct Job {
     pub lost: Option<std::sync::Arc<AtomicBool>>,
 }
 
+/// The thread that finishes, submits and presents each frame's job.
+#[cfg(not(target_arch = "wasm32"))]
 struct Thread {
     jobs: Option<mpsc::Sender<Job>>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
 
 /// What the submit thread sent back, once it is taken in by [`Queue::wait`].
+#[cfg(not(target_arch = "wasm32"))]
 struct Landing {
     done: mpsc::Receiver<wgpu::SubmissionIndex>,
     landed: Option<wgpu::SubmissionIndex>,
@@ -50,17 +72,31 @@ struct Landing {
 /// The device's queue, with frames submitted on the submit thread when it runs.
 pub struct Queue {
     queue: wgpu::Queue,
+    #[cfg(not(target_arch = "wasm32"))]
     thread: Option<Thread>,
     /// A frame went to the submit thread and has not been waited for.
+    #[cfg(not(target_arch = "wasm32"))]
     pending: AtomicBool,
+    #[cfg(not(target_arch = "wasm32"))]
     landing: Mutex<Option<Landing>>,
     /// Nanoseconds the window's thread waited for the submit thread since the last
     /// [`take_waited`](Self::take_waited): the GPU or the display holding a frame back, not work.
+    #[cfg(not(target_arch = "wasm32"))]
     waited: AtomicU64,
 }
 
 impl Queue {
     /// `threaded`: frames may go to a submit thread (the renderer asks [`wanted`]).
+    #[cfg(target_arch = "wasm32")]
+    pub fn new(queue: wgpu::Queue, threaded: bool) -> Self {
+        let _ = threaded;
+        // Every frame finishes, submits and presents in place: `submit_later` hands the
+        // job back (`Err`) and the renderer runs it on this thread.
+        Self { queue }
+    }
+
+    /// `threaded`: frames may go to a submit thread (the renderer asks [`wanted`]).
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn new(queue: wgpu::Queue, threaded: bool) -> Self {
         let mut this = Self {
             queue,
@@ -115,17 +151,34 @@ impl Queue {
         }
         this
     }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn lock(&self) -> std::sync::MutexGuard<'_, Option<Landing>> {
         self.landing
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
     /// Whether frames can go to the submit thread.
+    #[cfg(target_arch = "wasm32")]
+    pub fn threaded(&self) -> bool {
+        false
+    }
+    /// Whether frames can go to the submit thread.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn threaded(&self) -> bool {
         self.thread.is_some()
     }
     /// Finish, submit and present the frame on the submit thread, then run its `after`;
     /// given back, with nothing done, when there is none.
+    /// Under wasm32 there is no submit thread, so every job is handed back for the caller
+    /// to finish, submit and present in place, in the order it asked.
+    #[cfg(target_arch = "wasm32")]
+    pub fn submit_later(&self, job: Job) -> Result<(), Box<Job>> {
+        Err(Box::new(job))
+    }
+    /// Finish, submit and present the frame on the submit thread, then run its `after`;
+    /// given back, with nothing done, when there is none.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn submit_later(&self, job: Job) -> Result<(), Box<Job>> {
         let Some(jobs) = self.thread.as_ref().and_then(|t| t.jobs.as_ref()) else {
             return Err(Box::new(job));
@@ -140,6 +193,12 @@ impl Queue {
         }
     }
     /// Wait until the frame on the submit thread is submitted and presented.
+    #[cfg(target_arch = "wasm32")]
+    pub fn wait(&self) {
+        // Everything submits in place; nothing to wait for.
+    }
+    /// Wait until the frame on the submit thread is submitted and presented.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn wait(&self) {
         if !self.pending.load(Ordering::Acquire) {
             return;
@@ -164,11 +223,26 @@ impl Queue {
     /// How long the window's thread waited for the submit thread since the last call: in a
     /// GPU-bound view, the previous frame's submission and present hold up every use of the
     /// queue (uploads in the frame's first half too), and that is waiting, not the frame's work.
+    #[cfg(target_arch = "wasm32")]
+    pub fn take_waited(&self) -> Duration {
+        Duration::ZERO
+    }
+    /// How long the window's thread waited for the submit thread since the last call: in a
+    /// GPU-bound view, the previous frame's submission and present hold up every use of the
+    /// queue (uploads in the frame's first half too), and that is waiting, not the frame's work.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn take_waited(&self) -> Duration {
         Duration::from_nanos(self.waited.swap(0, Ordering::Relaxed))
     }
     /// The submission of the frame [`submit_later`](Self::submit_later) took, once it is
     /// made; `None` if it was taken already.
+    #[cfg(target_arch = "wasm32")]
+    pub fn landed(&self) -> Option<wgpu::SubmissionIndex> {
+        None
+    }
+    /// The submission of the frame [`submit_later`](Self::submit_later) took, once it is
+    /// made; `None` if it was taken already.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn landed(&self) -> Option<wgpu::SubmissionIndex> {
         self.wait();
         self.lock().as_mut().and_then(|l| l.landed.take())
@@ -183,6 +257,8 @@ impl Deref for Queue {
     }
 }
 
+// wasm32 has no submit thread to wait for or join.
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for Queue {
     fn drop(&mut self) {
         self.wait();

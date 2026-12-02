@@ -14,6 +14,7 @@
 mod alsa_capture;
 #[cfg(all(
     feature = "audio",
+    not(target_arch = "wasm32"),
     not(any(
         target_os = "linux",
         target_os = "dragonfly",
@@ -32,8 +33,15 @@ mod cpal_capture;
     )
 ))]
 use alsa_capture::AlsaBackend as NativeBackend;
+// wasm32 has no cpal backend to enumerate (its device stack does not compile there): the
+// browser build keeps the capture pool's machinery with an empty, refusing backend.
+#[cfg(all(feature = "audio", target_arch = "wasm32"))]
+mod wasm_capture;
+#[cfg(all(feature = "audio", target_arch = "wasm32"))]
+use wasm_capture::NoMicBackend as NativeBackend;
 #[cfg(all(
     feature = "audio",
+    not(target_arch = "wasm32"),
     not(any(
         target_os = "linux",
         target_os = "dragonfly",
@@ -236,6 +244,7 @@ fn i16_to_f32(s: i16) -> f32 {
 /// Pure-Rust channel mapper and linear resampler for incoming OS capture callbacks.
 /// Uses a stack scratch buffer and performs zero heap allocations per callback.
 #[cfg(any(feature = "audio", test))]
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 struct InputConverter {
     in_channels: usize,
     out_channels: usize,
@@ -248,6 +257,7 @@ struct InputConverter {
 }
 
 #[cfg(any(feature = "audio", test))]
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 impl InputConverter {
     fn new(in_channels: u16, in_rate: u32, out_channels: u8, out_rate: u32) -> Self {
         Self {
@@ -428,6 +438,7 @@ impl InputConverter {
 
     #[cfg(all(
         feature = "audio",
+        not(target_arch = "wasm32"),
         not(any(
             target_os = "linux",
             target_os = "dragonfly",
@@ -447,6 +458,7 @@ impl InputConverter {
     test,
     all(
         feature = "audio",
+        not(target_arch = "wasm32"),
         not(any(
             target_os = "linux",
             target_os = "dragonfly",
@@ -460,6 +472,7 @@ mod cpal_config;
     test,
     all(
         feature = "audio",
+        not(target_arch = "wasm32"),
         not(any(
             target_os = "linux",
             target_os = "dragonfly",

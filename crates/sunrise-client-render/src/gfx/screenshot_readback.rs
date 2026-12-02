@@ -101,18 +101,30 @@ impl Readbacks {
         hdr: Option<wgpu::Buffer>,
     ) -> Result<()> {
         let (sender, receiver) = mpsc::channel();
-        let worker = std::thread::Builder::new()
-            .name("Screenshot readback".into())
-            .spawn(move || {
-                let result = reader
-                    .read_screenshot(&request, &buffer, hdr.as_ref())
-                    .map_err(|e| e.to_string());
-                let _ = sender.send(result);
-            })?;
-        #[cfg(test)]
-        self.1.push(worker);
-        #[cfg(not(test))]
-        drop(worker);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let worker = std::thread::Builder::new()
+                .name("Screenshot readback".into())
+                .spawn(move || {
+                    let result = reader
+                        .read_screenshot(&request, &buffer, hdr.as_ref())
+                        .map_err(|e| e.to_string());
+                    let _ = sender.send(result);
+                })?;
+            #[cfg(test)]
+            self.1.push(worker);
+            #[cfg(not(test))]
+            drop(worker);
+        }
+        // wgpu's device and buffers are !Send under wasm32: the readback waits and maps
+        // on this thread, handed to `poll` through the same channel.
+        #[cfg(target_arch = "wasm32")]
+        {
+            let result = reader
+                .read_screenshot(&request, &buffer, hdr.as_ref())
+                .map_err(|e| e.to_string());
+            let _ = sender.send(result);
+        }
         self.0.push(receiver);
         Ok(())
     }
