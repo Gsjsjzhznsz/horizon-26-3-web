@@ -41,6 +41,7 @@ fn stats_json() -> Option<String> {
 }
 
 /// The text of a JSON buffer mimalloc allocated for a stats call given no buffer, which this frees.
+#[cfg(not(target_arch = "wasm32"))]
 fn take_json(raw: *mut std::ffi::c_char) -> Option<String> {
     if raw.is_null() {
         return None;
