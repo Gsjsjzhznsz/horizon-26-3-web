@@ -1735,10 +1735,15 @@ impl RealmsClient {
                         .unwrap_or(0)
                         .to_string(),
                 );
-            // A blanket `From<R: Read>` would collide with `From<&str>` in the wasm stub
-            // (readers go through the newtype, as real ureq 2.10 does).
+            // The stub never uploads (transport always fails), so wasm buffers the archive
+            // instead of streaming it through `counted`, whose borrowed counters can't be
+            // `'static` for the stub's reader newtype.
             #[cfg(target_arch = "wasm32")]
-            let result = request.send(ureq::ReadBody(counted));
+            let result = {
+                let mut buf = Vec::new();
+                let _ = std::fs::File::open(archive).and_then(|mut f| f.read_to_end(&mut buf));
+                request.send_bytes(&buf)
+            };
             #[cfg(not(target_arch = "wasm32"))]
             let result = request.send(counted);
             if cancel.load(Ordering::Relaxed) {
