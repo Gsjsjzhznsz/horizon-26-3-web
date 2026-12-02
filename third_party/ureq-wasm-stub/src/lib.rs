@@ -141,10 +141,19 @@ impl Request {
 }
 
 /// A request body.
-#[derive(Debug)]
 pub enum SendBody {
     Bytes(Vec<u8>),
     Reader(Box<dyn Read + Send + Sync + 'static>),
+}
+
+// `dyn Read` is not `Debug`, so the reader variant prints as an opaque placeholder.
+impl std::fmt::Debug for SendBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SendBody::Bytes(bytes) => f.debug_tuple("Bytes").field(bytes).finish(),
+            SendBody::Reader(_) => f.write_str("Reader(<dyn Read>)"),
+        }
+    }
 }
 
 impl From<&str> for SendBody {
