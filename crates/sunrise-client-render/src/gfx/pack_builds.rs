@@ -21,7 +21,7 @@ pub(crate) type PackBuild = std::thread::JoinHandle<std::result::Result<PackBuil
 /// and pipelines are !Send there, so no build thread exists. What a native build's thread
 /// is, finished as soon as it exists, with the pack or the contained panic in it.
 #[cfg(target_arch = "wasm32")]
-pub(crate) struct PackBuild(std::result::Result<PackBuilt, String>);
+pub(crate) struct PackBuild(pub(crate) std::result::Result<PackBuilt, String>);
 
 #[cfg(target_arch = "wasm32")]
 impl PackBuild {
