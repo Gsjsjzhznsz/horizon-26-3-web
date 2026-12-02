@@ -92,13 +92,19 @@ thread_local! {
 ///
 /// The cache is two-way: each address may sit in its slot or the slot's pair, so two hot names that hash
 /// to the same slot don't evict each other on every call. A miss moves the slot's entry to its pair.
+// Fibonacci hashing multiplier: the 64-bit golden ratio on 64-bit targets, its 32-bit truncation on wasm32.
+#[cfg(target_arch = "wasm32")]
+const HASH_MULT: usize = 0x9E37_79B9;
+#[cfg(not(target_arch = "wasm32"))]
+const HASH_MULT: usize = 0x9E37_79B9_7F4A_7C15;
+
 #[inline]
 fn id_of(space: Space, name: &str, verify: bool) -> u16 {
     if !ON {
         return 0;
     }
     let (names, key) = (&NAMES[space as usize], name.as_ptr() as usize);
-    let slot = (key >> 3).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (usize::BITS - 10);
+    let slot = (key >> 3).wrapping_mul(HASH_MULT) >> (usize::BITS - 10);
     let found = |hit: (usize, usize, u16)| {
         (hit.0 == key
             && hit.1 == name.len()
