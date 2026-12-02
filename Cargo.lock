@@ -507,6 +507,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cap-fs-ext-wasm"
+version = "3.4.6"
+dependencies = [
+ "cap-std-wasm",
+]
+
+[[package]]
 name = "cap-primitives"
 version = "3.4.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -535,6 +542,10 @@ dependencies = [
  "io-lifetimes",
  "rustix 1.1.5",
 ]
+
+[[package]]
+name = "cap-std-wasm"
+version = "3.4.6"
 
 [[package]]
 name = "cargo-sunrise-mod"
@@ -1457,9 +1468,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "899def5c37c4fd7b2664648c28120ecec138e4d395b459e5ca34f9cce2dd77fd"
 dependencies = [
  "cfg-if",
+ "js-sys",
  "libc",
  "r-efi 5.3.0",
  "wasip2",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -4821,6 +4834,7 @@ dependencies = [
  "sunrise-world",
  "tempfile",
  "ureq",
+ "ureq-wasm-stub",
  "wgpu",
  "winit",
  "xxhash-rust",
@@ -4892,6 +4906,7 @@ dependencies = [
  "tempfile",
  "unicode-bidi",
  "ureq",
+ "ureq-wasm-stub",
  "wgpu",
  "winit",
  "zip",
@@ -5006,6 +5021,9 @@ dependencies = [
 name = "sunrise-game"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.2.17",
+ "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "serde_json",
  "sunrise-client",
  "sunrise-client-lib",
@@ -5084,7 +5102,9 @@ name = "sunrise-gameplay-common"
 version = "0.1.0"
 dependencies = [
  "cap-fs-ext",
+ "cap-fs-ext-wasm",
  "cap-std",
+ "cap-std-wasm",
  "chrono",
  "glam",
  "indexmap",
@@ -5348,7 +5368,9 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "cap-fs-ext",
+ "cap-fs-ext-wasm",
  "cap-std",
+ "cap-std-wasm",
  "getrandom 0.4.3",
  "libc",
  "log",
@@ -5800,6 +5822,7 @@ dependencies = [
  "sunrise-level",
  "sunrise-server-files",
  "ureq",
+ "ureq-wasm-stub",
 ]
 
 [[package]]
@@ -5889,6 +5912,7 @@ dependencies = [
  "sunrise-addresses",
  "sunrise-platform",
  "ureq",
+ "ureq-wasm-stub",
 ]
 
 [[package]]
@@ -6462,6 +6486,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ureq-wasm-stub"
+version = "2.0.0"
+
+[[package]]
 name = "url"
 version = "2.5.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6809,6 +6837,7 @@ dependencies = [
  "thiserror 2.0.21",
  "wgpu-core-deps-apple",
  "wgpu-core-deps-emscripten",
+ "wgpu-core-deps-wasm",
  "wgpu-core-deps-windows-linux-android",
  "wgpu-hal",
  "wgpu-naga-bridge",
@@ -6829,6 +6858,15 @@ name = "wgpu-core-deps-emscripten"
 version = "30.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d98b86cf4abf524a902dd35f18ca6a3f08fc2ae9847c8f10b48e30491b1f0b86"
+dependencies = [
+ "wgpu-hal",
+]
+
+[[package]]
+name = "wgpu-core-deps-wasm"
+version = "30.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b20f43aeb9962d05e61e3ccb717e2e27ba1b04e979d4ca7e361384f8ee03db56"
 dependencies = [
  "wgpu-hal",
 ]

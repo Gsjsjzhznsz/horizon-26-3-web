@@ -10,6 +10,11 @@
 //! The one exception is [`live`]: the anonymous "I'm playing" ping the game sends while it
 //! runs, for the live player count. It holds no install ID and nothing about the player.
 //! [`server_status`] asks a Minecraft server how many play on it.
+// wasm32: the std-backed shims in third_party answer these names for the whole
+// crate; the registry crates are native-only (one dep key cannot span the two).
+#[cfg(target_arch = "wasm32")]
+extern crate ureq_wasm_stub as ureq;
+
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 

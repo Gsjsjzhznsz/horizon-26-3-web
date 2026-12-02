@@ -2,6 +2,10 @@
 //! `MinecraftServicesProfileRepository.findProfileByName`,
 //! `YggdrasilMinecraftSessionService.fetchProfile`, and `MinecraftServicesKeyInfo.get`.
 #![forbid(unsafe_code)]
+// wasm32: the std-backed shims in third_party answer these names for the whole
+// crate; the registry crates are native-only (one dep key cannot span the two).
+#[cfg(target_arch = "wasm32")]
+extern crate ureq_wasm_stub as ureq;
 
 use std::{
     sync::{Arc, Mutex},

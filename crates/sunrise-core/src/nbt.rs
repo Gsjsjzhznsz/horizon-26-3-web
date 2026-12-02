@@ -1670,9 +1670,14 @@ pub fn compare_nbt(expected: &Tag, actual: Option<&Tag>) -> bool {
 }
 
 /// Run the next recursive step over a materialized tree without a binary-read depth limit.
+/// wasm32: stacker has no backend there, so the step runs on the caller's stack (the
+/// materialized tree recursion is depth-bounded by the NBT structure limits anyway).
 #[doc(hidden)]
 pub fn with_tree_stack<T>(step: impl FnOnce() -> T) -> T {
-    stacker::maybe_grow(64 * 1024, 1024 * 1024, step)
+    #[cfg(not(target_arch = "wasm32"))]
+    return stacker::maybe_grow(64 * 1024, 1024 * 1024, step);
+    #[cfg(target_arch = "wasm32")]
+    step()
 }
 
 #[path = "nbt_snbt.rs"]

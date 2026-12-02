@@ -13,8 +13,10 @@ test-support = []
 # Counts draws from the level-wide random source per tick phase.
 rng-count = []
 
+# Contain recursive comparisons before a stack overflow can abort the process:
+# stacker's probe is platform asm with no wasm32 backend, so it is native-only;
+# wasm runs `with_tree_stack` on the calling Worker's own stack (nbt.rs).
 [dependencies]
-stacker = "0.1.25"
 md-5 = { version = "0.10.6", default-features = false }
 libm = "=0.2.16"
 rustc-hash = "2"
@@ -22,6 +24,9 @@ serde_json = { version = "1.0.151", features = ["raw_value"] }
 serde = { version = "1", features = ["derive"] }
 unicode_names2 = "=2.0.0"
 crc32fast = "1.5"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+stacker = "0.1.25"
 
 [target.'cfg(any(target_arch = "aarch64", target_arch = "x86_64"))'.dependencies]
 crc-fast = { version = "=1.10.0", default-features = false, features = ["std"] }

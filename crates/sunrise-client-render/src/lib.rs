@@ -1,6 +1,10 @@
 //! The client's world data, rendering and screens: chunks, meshing, light, streaming, the renderer,
 //! the HUD, menus and settings. Gameplay (sunrise-client) builds on it; nothing here reaches gameplay.
 #![forbid(unsafe_code)]
+// wasm32: the std-backed shims in third_party answer these names for the whole
+// crate; the registry crates are native-only (one dep key cannot span the two).
+#[cfg(target_arch = "wasm32")]
+extern crate ureq_wasm_stub as ureq;
 pub mod assets;
 pub mod atlas_sources;
 pub mod audio;

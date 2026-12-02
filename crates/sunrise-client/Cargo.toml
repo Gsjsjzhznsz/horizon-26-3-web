@@ -96,10 +96,10 @@ ureq = { version = "2", default-features = false, features = ["tls"], optional =
 cap-std = { version = "3.4.6", optional = true }
 cap-fs-ext = { version = "3.4.6", optional = true }
 
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-ureq = { path = "../../third_party/ureq-wasm-stub", package = "ureq-wasm-stub", optional = true }
-cap-std = { path = "../../third_party/cap-std-wasm", package = "cap-std-wasm", optional = true }
-cap-fs-ext = { path = "../../third_party/cap-fs-ext-wasm", package = "cap-fs-ext-wasm", optional = true }
+# The dep keys above exist only for native, so their `dep:` feature references are
+# no-ops on wasm32, where the code resolves `ureq::` to third_party/ureq-wasm-stub
+# through the crate-root alias instead (cargo forbids one dep key spanning two
+# packages across target tables).
 
 [target.'cfg(unix)'.dependencies]
 # The server thread's CPU time per tick (`SUNRISE_SPIKES`, spans.rs).

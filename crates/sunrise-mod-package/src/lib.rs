@@ -1,6 +1,13 @@
 //! Sunrise's mod files (`docs/modding/src/how-to/content-mods.md`): content mods (`.smod`: blocks, items, data and
 //! assets, no code), modpacks and, with `index`, the mod registry's index. Code mods are
 //! native (docs/modding/src/how-to/native-mods.md).
+// wasm32: the std-backed shims in third_party answer these names for the whole
+// crate; the registry crates are native-only (one dep key cannot span the two).
+#[cfg(target_arch = "wasm32")]
+extern crate cap_std_wasm as cap_std;
+#[cfg(target_arch = "wasm32")]
+extern crate cap_fs_ext_wasm as cap_fs_ext;
+
 #[cfg(feature = "index")]
 mod checkout;
 pub mod content;

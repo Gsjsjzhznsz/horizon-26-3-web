@@ -18,11 +18,13 @@ ruzstd = "0.9"
 getrandom = "0.3"
 # Sending, for the launcher (and the game's "I'm playing" ping); the ingest server builds without it.
 # crates.io's ureq on native, the offline-failing wasm stub under the same dep key on wasm32.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# The offline-failing HTTP stub through the crate-root alias (one dep key cannot
+# span the registry crate and this shim across target tables).
+ureq-wasm-stub = { path = "../../third_party/ureq-wasm-stub" }
+
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ureq = { version = "2", default-features = false, features = ["tls"], optional = true }
-
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-ureq = { path = "../../third_party/ureq-wasm-stub", package = "ureq-wasm-stub", optional = true }
 
 [features]
 default = ["upload", "live"]

@@ -1,5 +1,11 @@
 //! Portable gameplay rules and data shared across both logical sides.
 #![forbid(unsafe_code)]
+// wasm32: the std-backed shims in third_party answer these names for the whole
+// crate; the registry crates are native-only (one dep key cannot span the two).
+#[cfg(target_arch = "wasm32")]
+extern crate cap_std_wasm as cap_std;
+#[cfg(target_arch = "wasm32")]
+extern crate cap_fs_ext_wasm as cap_fs_ext;
 
 #[cfg(test)]
 mod_platform::__install_engine_test_platform!();

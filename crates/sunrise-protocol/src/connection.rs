@@ -146,16 +146,26 @@ pub struct Connection {
 }
 fn configure_stream(stream: &TcpStream) -> Result<()> {
     stream.set_nodelay(true)?;
-    let sock = socket2::SockRef::from(stream);
-    let keepalive = socket2::TcpKeepalive::new()
-        .with_time(Duration::from_secs(10))
-        .with_interval(Duration::from_secs(3));
-    #[cfg(not(any(target_os = "windows", target_os = "openbsd")))]
-    let keepalive = keepalive.with_retries(3);
-    let _ = sock.set_tcp_keepalive(&keepalive);
-    #[cfg(target_os = "linux")]
+    // socket2 has no wasm32 backend (its sys layer is unix/windows/wasi only); the
+    // browser build keeps the nodelay above and skips the keepalive tuning, which
+    // the tab's own sockets do not survive long enough to matter for.
+    #[cfg(not(target_arch = "wasm32"))]
     {
-        let _ = sock.set_tcp_quickack(true);
+        let sock = socket2::SockRef::from(stream);
+        let keepalive = socket2::TcpKeepalive::new()
+            .with_time(Duration::from_secs(10))
+            .with_interval(Duration::from_secs(3));
+        #[cfg(not(any(target_os = "windows", target_os = "openbsd")))]
+        let keepalive = keepalive.with_retries(3);
+        let _ = sock.set_tcp_keepalive(&keepalive);
+        #[cfg(target_os = "linux")]
+        {
+            let _ = sock.set_tcp_quickack(true);
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = stream;
     }
     Ok(())
 }

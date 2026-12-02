@@ -13,10 +13,10 @@ sunrise-server-files = { path = "../sunrise-server-files" }
 log = "0.4"
 serde_json = { version = "1.0.151", features = ["raw_value"] }
 
-# HTTPS: crates.io's ureq on native, the offline-failing wasm stub
-# (third_party/ureq-wasm-stub) under the same dep key on wasm32.
+# HTTPS: crates.io's ureq on native; the offline-failing wasm stub through the
+# crate-root alias on wasm32 (one dep key cannot span two packages across targets).
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-ureq = { path = "../../third_party/ureq-wasm-stub", package = "ureq-wasm-stub" }
+ureq-wasm-stub = { path = "../../third_party/ureq-wasm-stub" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ureq = { version = "2", default-features = false, features = ["tls"] }

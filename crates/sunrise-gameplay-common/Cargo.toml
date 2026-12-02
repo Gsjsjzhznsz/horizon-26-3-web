@@ -16,8 +16,10 @@ cap-std = "3.4.6"
 cap-fs-ext = "3.4.6"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-cap-std = { path = "../../third_party/cap-std-wasm", package = "cap-std-wasm" }
-cap-fs-ext = { path = "../../third_party/cap-fs-ext-wasm", package = "cap-fs-ext-wasm" }
+# The std-backed wasm shims: the crate-root aliases map them to the code's
+# `cap_std::`/`cap_fs_ext::` paths (one dep key cannot span two packages).
+cap-std-wasm = { path = "../../third_party/cap-std-wasm" }
+cap-fs-ext-wasm = { path = "../../third_party/cap-fs-ext-wasm" }
 
 sunrise-hooks = { path = "../sunrise-hooks" }
 chrono = { version = "0.4.42", default-features = false, features = ["clock", "std"] }

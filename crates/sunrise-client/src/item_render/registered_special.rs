@@ -505,6 +505,9 @@ impl SpecialModelSubmission for PoseWriter<'_, '_, '_> {
         }
         // Leave room to resolve one child and unwind its renderer. A cyclic renderer can
         // make every key distinct, so the active path check alone cannot protect Rust's stack.
+        // stacker's probe is platform asm without a wasm32 backend (its Cargo.toml is
+        // native-only); wasm Workers have the fixed 8 MiB stack to run out instead.
+        #[cfg(not(target_arch = "wasm32"))]
         if stacker::remaining_stack().is_some_and(|bytes| bytes < 64 * 1024) {
             let error = "too little native stack space to resolve a nested item model";
             layer.failure = Some(SubmissionFailure::Fault(error.into()));

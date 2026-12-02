@@ -82,7 +82,9 @@ ureq = { version = "2", default-features = false, features = ["tls"] }
 stacker = "0.1.25"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-ureq = { path = "../../third_party/ureq-wasm-stub", package = "ureq-wasm-stub" }
+# The offline-failing HTTP stub: the crate-root alias maps it to the code's `ureq::`
+# paths (cargo forbids one dep key spanning the registry crate and this shim).
+ureq-wasm-stub = { path = "../../third_party/ureq-wasm-stub" }
 # Shared chunk frames are found by one keyed 128-bit hash of their body (lan/conn.rs SharedFrames).
 xxhash-rust = { version = "0.8.19", features = ["xxh3"] }
 # Opt-in data collection: the game keeps, the launcher sends (docs/telemetry.md).
