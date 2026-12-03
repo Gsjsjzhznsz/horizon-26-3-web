@@ -153,39 +153,43 @@ def main():
 
     import_sec = next((s for s in sections if s[0] == 2), None)
     memory_sec = next((s for s in sections if s[0] == 5), None)
-    if memory_sec is None:
-        sys.exit("no memory section found (nothing to do?)")
 
-    mp = memory_sec[1]
-    count, mp = read_uleb(data, mp)
-    if count != 1:
-        sys.exit(f"expected exactly 1 declared memory, found {count}")
-    old_flags = data[mp]
-    print(f"declared memory flags: {old_flags:#04x} (bindgen replaced the linker import)")
+    # bindgen 行为随输入而变：保留内存导入（无声明段）时跳过内存部分
+    convert_memory = memory_sec is not None
+    import_payload = None
+    if convert_memory:
+        mp = memory_sec[1]
+        count, mp = read_uleb(data, mp)
+        if count != 1:
+            sys.exit(f"expected exactly 1 declared memory, found {count}")
+        old_flags = data[mp]
+        print(f"declared memory flags: {old_flags:#04x} (bindgen replaced the linker import)")
 
-    # 目标 limits：与 wasm-ld --import-memory/--shared-memory/--initial-memory 一致
-    mn = int(os.environ.get("MEM_MIN_PAGES", "2048"))
-    mx = int(os.environ.get("MEM_MAX_PAGES", "65536"))
-    shared = os.environ.get("MEM_SHARED", "1") == "1"
-    has_max = 1
-    new_flags = 0x1 | (0x2 if shared else 0)
-    print(f"target memory: min={mn} max={mx} shared={shared}")
+        # 目标 limits：与 wasm-ld --import-memory/--shared-memory/--initial-memory 一致
+        mn = int(os.environ.get("MEM_MIN_PAGES", "2048"))
+        mx = int(os.environ.get("MEM_MAX_PAGES", "65536"))
+        shared = os.environ.get("MEM_SHARED", "1") == "1"
+        has_max = 1
+        new_flags = 0x1 | (0x2 if shared else 0)
+        print(f"target memory: min={mn} max={mx} shared={shared}")
 
-    limits = bytes([new_flags]) + write_uleb(mn)
-    if has_max:
-        limits += write_uleb(mx)
+        limits = bytes([new_flags]) + write_uleb(mn)
+        if has_max:
+            limits += write_uleb(mx)
 
-    entry = bytearray()
-    entry += write_uleb(len(mod_name)) + mod_name.encode()
-    entry += write_uleb(len(field)) + field.encode()
-    entry.append(0x02)
-    entry += limits
+        entry = bytearray()
+        entry += write_uleb(len(mod_name)) + mod_name.encode()
+        entry += write_uleb(len(field)) + field.encode()
+        entry.append(0x02)
+        entry += limits
 
-    ip = import_sec[1]
-    icount, ip = read_uleb(data, ip)
-    import_payload = bytearray(write_uleb(icount + 1))
-    import_payload += bytes(data[ip:import_sec[1] + import_sec[2]])
-    import_payload += entry
+        ip = import_sec[1]
+        icount, ip = read_uleb(data, ip)
+        import_payload = bytearray(write_uleb(icount + 1))
+        import_payload += bytes(data[ip:import_sec[1] + import_sec[2]])
+        import_payload += entry
+    else:
+        print("module already imports memory; only fixing exports")
 
     # 重新补齐 bindgen 丢弃的线程引导导出（函数+全局，按 name section 定位）
     wanted = [
@@ -219,11 +223,11 @@ def main():
 
     out = bytearray(data[:8])
     for sid, start, size in sections:
-        if sid == 2:
+        if sid == 2 and convert_memory:
             out.append(2)
             out += write_uleb(len(import_payload))
             out += import_payload
-        elif sid == 5:
+        elif sid == 5 and convert_memory:
             out.append(5)
             empty = bytes([0])
             out += write_uleb(len(empty))
