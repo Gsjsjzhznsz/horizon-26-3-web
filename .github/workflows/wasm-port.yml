@@ -69,8 +69,8 @@ jobs:
 
       - name: wasm-bindgen --target web
         run: |
-          mkdir -p web/out
-          /tmp/wasm-bindgen --target web --out-dir web/out \
+          mkdir -p web/shell/out
+          /tmp/wasm-bindgen --target web --out-dir web/shell/out \
             target/wasm32-unknown-unknown/debug/sunrise_client.wasm
           ls -la web/out
 
@@ -79,7 +79,7 @@ jobs:
         with:
           name: sunrise-wasm-debug
           path: |
-            web/out/sunrise_client.wasm
-            web/out/sunrise_client.js
-            web/out/sunrise_client_bg.wasm.d.ts
+            web/shell/out/sunrise_client.wasm
+            web/shell/out/sunrise_client.js
+            web/shell/out/sunrise_client_bg.wasm.d.ts
           retention-days: 30

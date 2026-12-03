@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Sunrise Web（WASM 版）</title>
+<style>
+:root { --hud: rgba(10, 12, 18, .55); --btn: rgba(20, 24, 34, .62); --edge: #3a4156; --txt: #e8ecf5; }
+* { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { width: 100%; height: 100%; overflow: hidden; background: #0b0e14; color: var(--txt);
+  font-family: 'Courier New', ui-monospace, monospace; font-size: 14px; }
+#canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block;
+  image-rendering: pixelated; touch-action: none; }
+#boot { position: absolute; inset: 0; background: #0b0e14; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 14px; z-index: 30; }
+#boot h1 { font-size: 22px; letter-spacing: 2px; color: #f4c95d; text-shadow: 2px 2px 0 #000; }
+#boot .bar { width: min(420px, 72vw); height: 18px; border: 2px solid var(--edge); background: #131826; }
+#boot .bar > i { display: block; height: 100%; width: 0%; background: #f4c95d; transition: width .25s; }
+#boot .msg { color: #9fb0cc; max-width: 80vw; text-align: center; line-height: 1.5; white-space: pre-wrap; }
+#boot .err { color: #ff8a80; }
+#boot button { display: none; font: inherit; padding: 10px 26px; background: var(--btn); color: var(--txt);
+  border: 2px solid var(--edge); cursor: pointer; letter-spacing: 1px; }
+#boot button:active { background: #f4c95d; color: #000; }
+#hud { position: absolute; inset: 0; pointer-events: none; z-index: 20; display: none; }
+.pad { position: absolute; left: 14px; bottom: 14px; width: 168px; height: 168px; pointer-events: auto; }
+.pad .k { position: absolute; width: 56px; height: 56px; background: var(--btn); border: 2px solid var(--edge);
+  color: var(--txt); display: flex; align-items: center; justify-content: center; font-size: 18px; user-select: none; }
+.pad .k:active { background: #f4c95d; color: #000; }
+.pad .up { left: 56px; top: 0; } .pad .down { left: 56px; top: 112px; }
+.pad .left { left: 0; top: 56px; } .pad .right { left: 112px; top: 56px; }
+.pad .mid { left: 56px; top: 56px; opacity: .35; }
+.acts { position: absolute; right: 14px; bottom: 14px; display: grid; gap: 10px; pointer-events: auto; }
+.acts .b { width: 64px; height: 64px; border-radius: 50%; background: var(--btn); border: 2px solid var(--edge);
+  color: var(--txt); display: flex; align-items: center; justify-content: center; font-size: 15px; user-select: none; }
+.acts .b:active { background: #f4c95d; color: #000; }
+#log { position: absolute; left: 0; right: 0; bottom: 0; max-height: 34vh; overflow-y: auto; z-index: 25;
+  background: var(--hud); font-size: 11px; padding: 6px 10px; display: none; pointer-events: auto;
+  line-height: 1.45; white-space: pre-wrap; word-break: break-all; }
+#topbar { position: absolute; top: 8px; left: 8px; right: 8px; display: none; justify-content: space-between;
+  z-index: 21; pointer-events: none; }
+#topbar .tag { background: var(--hud); border: 1px solid var(--edge); padding: 3px 10px; pointer-events: auto; }
+</style>
+</head>
+<body>
+<canvas id="canvas"></canvas>
+
+<div id="hud">
+  <div id="topbar">
+    <div class="tag" id="fpsTag">-- FPS</div>
+    <div class="tag" id="memTag">-- MB</div>
+  </div>
+  <div class="pad" id="dpad">
+    <div class="k up" data-key="KeyW">▲</div>
+    <div class="k down" data-key="KeyS">▼</div>
+    <div class="k left" data-key="KeyA">◀</div>
+    <div class="k right" data-key="KeyD">▶</div>
+    <div class="k mid">·</div>
+  </div>
+  <div class="acts">
+    <div class="b" data-key="Space">跳跃</div>
+    <div class="b" data-mouse="right">使用</div>
+    <div class="b" data-mouse="left">挖掘</div>
+    <div class="b" id="logBtn">日志</div>
+  </div>
+  <div id="log"></div>
+</div>
+
+<div id="boot">
+  <h1>Sunrise · Web 移植版</h1>
+  <div class="bar"><i id="pbar"></i></div>
+  <div class="msg" id="pmsg">正在初始化…</div>
+  <button id="retryBtn">重 试</button>
+</div>
+
+<script type="module" src="./main.js"></script>
+</body>
+</html>
