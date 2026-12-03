@@ -366,7 +366,9 @@ async function boot() {
         const a = seedStr(g, k), b = seedStr(g, v);
         g.sr_env_seed(a.p, a.n, b.p, b.n);
       }
-      const args = IS_TOUCH ? '/sunrise-client\0--mobile\0' : '/sunrise-client\0';
+      // 引擎的参数解析器对未知参数直接报错（launch_options.rs: unknown option），
+      // 且没有 --mobile 选项：触屏适配全部由壳层 HUD 完成，argv 与桌面保持一致。
+      const args = '/sunrise-client\0';
       const a = seedStr(g, args);
       g.sr_args_seed(a.p, a.n);
       const c = seedStr(g, '/tmp/sunrise');
