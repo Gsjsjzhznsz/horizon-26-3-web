@@ -1,0 +1,456 @@
+// Sunrise Web JS 壳（全新代码，简体中文默认）。
+// 架构（与 wasm-bindgen 0.2.129 新版 ESM 胶水对齐）：
+//   - import map 把裸模块 "sr" 映射到 sr-host.js；
+//   - 手动实例化：glue.getImports() 提供 wbg 导入，我们补 env.memory 与 sr；
+//   - 胶水补丁（CI 内）已把 __wbindgen_start 从 finalize 中移出——
+//     顺序=实例化 → 播种 VFS/env/args → 主栈保护帧 → __wbindgen_start → main；
+//   - Worker 共享同一 SharedArrayBuffer + 同一 WebAssembly.Module。
+'use strict';
+
+// 完整的 wasm 调用栈（默认 10 帧不够定位引擎 panic）。
+Error.stackTraceLimit = 100;
+
+import { setSrContext, sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn } from './sr-host.js';
+import * as glue from './out/sunrise_client.js';
+
+const IS_TOUCH = matchMedia('(pointer: coarse)').matches;
+
+const bootEl = document.getElementById('boot');
+const pbar = document.getElementById('pbar');
+const pmsg = document.getElementById('pmsg');
+const retryBtn = document.getElementById('retryBtn');
+const hud = document.getElementById('hud');
+const logEl = document.getElementById('log');
+const fpsTag = document.getElementById('fpsTag');
+const memTag = document.getElementById('memTag');
+
+function setProgress(pct, msg, isErr = false) {
+  pbar.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+  pmsg.textContent = msg;
+  pmsg.className = 'msg' + (isErr ? ' err' : '');
+  console.log(`[壳] ${msg}`);
+}
+
+function showRetry(err) {
+  setProgress(100, `启动失败：${err && err.message ? err.message : err}\n（展开日志查看详情，然后点“重试”）`, true);
+  retryBtn.style.display = 'block';
+}
+retryBtn.addEventListener('click', () => location.reload());
+
+function logLine(s) {
+  logEl.textContent += s + '\n';
+  while (logEl.textContent.length > 60000) logEl.textContent = logEl.textContent.slice(-40000);
+  logEl.scrollTop = logEl.scrollHeight;
+}
+document.getElementById('logBtn').addEventListener('click', () => {
+  logEl.style.display = logEl.style.display === 'block' ? 'none' : 'block';
+});
+
+class ExitSignal extends Error {
+  constructor(code) { super(`进程退出，代码 ${code}`); this.code = code; }
+}
+
+// ---------------------------------------------------------------- 内存与导入
+// 链接参数固定 initial-memory=536870912（512MiB+1 页怪）与 max 4 GiB；共享内存导入须精确匹配。
+// 注意：必须在页面 cross-origin isolated 之后才能创建共享内存（Pages 上由
+// sw.js 注入隔离头 + cacheWorker() 刷新页面保证），因此延迟到 boot() 内创建。
+let memory = null;
+const enc = new TextEncoder();
+const dec = new TextDecoder('utf-8', { fatal: false });
+
+const workers = [];
+const workerUrl = new URL('./worker.js', import.meta.url).href;
+
+function makeSpawn(module) {
+  return (tid) => {
+    const w = new Worker(workerUrl, { type: 'module', name: `sunrise-w${tid}` });
+    w.postMessage({ tid, module, memory });
+    w.onmessage = (e) => { if (e.data && e.data.type === 'log') logLine(e.data.text); };
+    w.onerror = (e) => logLine(`[worker ${tid} 错误] ${e.message}`);
+    workers.push(w);
+    return 0;
+  };
+}
+
+function hostWrite(fd, ptr, len) {
+  // SAB 视图不能直接 decode —— 拷贝一份（panic 输出路径也会走到这里）。
+  const s = dec.decode(new Uint8Array(memory.buffer, ptr, len).slice());
+  if (fd === 1) console.log(s.trimEnd()); else console.warn(s.trimEnd());
+  logLine(s);
+  return len;
+}
+
+setSrContext({
+  memory,
+  write: hostWrite,
+  exit: (code) => { throw new ExitSignal(code); },
+  spawn: null, // 实例化后由 makeSpawn 注入（需要 module 引用）
+});
+
+// ---------------------------------------------------------------- 播种工具
+function writeScratch(g, bytes) {
+  const ptr = g.sr_seed_alloc(bytes.length);
+  new Uint8Array(memory.buffer).set(bytes, ptr);
+  return ptr;
+}
+
+function seedStr(g, s) {
+  const b = enc.encode(s);
+  const p = writeScratch(g, b);
+  return { p, n: b.length };
+}
+
+async function fetchBootTar() {
+  try {
+    const res = await fetch('./boot.tar.gz?v=bd0de3ef16aa8826', { cache: 'no-cache' });
+    if (!res.ok) return null;
+    const gz = new Uint8Array(await res.arrayBuffer());
+    setProgress(30, `资源已下载（${(gz.length / 1048576).toFixed(1)} MB），解压中…`);
+    const ds = new DecompressionStream('gzip');
+    const stream = new Blob([gz]).stream().pipeThrough(ds);
+    const buf = await new Response(stream).arrayBuffer();
+    return new Uint8Array(buf);
+  } catch (e) {
+    console.warn('boot.tar.gz 获取失败（可能不存在，继续空 VFS 启动）', e);
+    return null;
+  }
+}
+
+function openIdb() {
+  return new Promise((resolve, reject) => {
+    const rq = indexedDB.open('sunrise-web', 1);
+    rq.onupgradeneeded = () => rq.result.createObjectStore('saves');
+    rq.onsuccess = () => resolve(rq.result);
+    rq.onerror = () => reject(rq.error);
+  });
+}
+
+async function loadSaveFromIdb() {
+  try {
+    const db = await openIdb();
+    return await new Promise((resolve) => {
+      const tx = db.transaction('saves', 'readonly');
+      const rq = tx.objectStore('saves').get('vfs');
+      rq.onsuccess = () => resolve(rq.result || null);
+      rq.onerror = () => resolve(null);
+    });
+  } catch { return null; }
+}
+
+async function saveToIdb(bytes) {
+  try {
+    const db = await openIdb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction('saves', 'readwrite');
+      tx.objectStore('saves').put(bytes, 'vfs');
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch (e) { console.warn('存档写入失败', e); }
+}
+
+// 解析 sr_vfs_dump（SRVD v1）为文件清单，恢复时逐文件 seed 回放。
+function parseDump(bytes) {
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const total = dv.getUint32(0, true);
+  let o = 8; // 跳过长度前缀 + "SRVD"
+  o += 4; // version
+  const count = dv.getUint32(o, true); o += 4;
+  const files = [];
+  for (let i = 0; i < count && o < total; i++) {
+    const kind = bytes[o]; o += 1;
+    const plen = dv.getUint32(o, true); o += 4;
+    const path = dec.decode(bytes.subarray(o, o + plen)); o += plen;
+    o += 8; // mtime
+    o += 1; // writable
+    let data = null;
+    if (kind === 0) {
+      const dlen = dv.getUint32(o, true); o += 4;
+      data = bytes.slice(o, o + dlen); o += dlen;
+    }
+    files.push({ path, data });
+  }
+  return files;
+}
+
+// ---------------------------------------------------------------- 触屏 HUD
+function initHud(canvas) {
+  hud.style.display = 'block';
+  document.getElementById('topbar').style.display = 'flex';
+  for (const el of document.querySelectorAll('[data-key]')) {
+    const code = el.dataset.key;
+    const down = (e) => { e.preventDefault(); canvas.dispatchEvent(new KeyboardEvent('keydown', { code, bubbles: true })); };
+    const up = (e) => { e.preventDefault(); canvas.dispatchEvent(new KeyboardEvent('keyup', { code, bubbles: true })); };
+    el.addEventListener('pointerdown', down);
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);
+    el.addEventListener('pointerleave', up);
+  }
+  for (const el of document.querySelectorAll('[data-mouse]')) {
+    const button = el.dataset.mouse === 'right' ? 2 : 0;
+    const down = (e) => {
+      e.preventDefault();
+      const r = canvas.getBoundingClientRect();
+      canvas.dispatchEvent(new MouseEvent('mousedown', { button, bubbles: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 }));
+    };
+    const up = (e) => { e.preventDefault(); canvas.dispatchEvent(new MouseEvent('mouseup', { button, bubbles: true })); };
+    el.addEventListener('pointerdown', down);
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);
+  }
+  if (IS_TOUCH) {
+    let last = null;
+    canvas.addEventListener('pointerdown', (e) => { if (e.pointerType === 'touch') last = { x: e.clientX, y: e.clientY, id: e.pointerId }; });
+    canvas.addEventListener('pointermove', (e) => {
+      if (!last || e.pointerId !== last.id || e.pointerType !== 'touch') return;
+      canvas.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, movementX: e.clientX - last.x, movementY: e.clientY - last.y, clientX: e.clientX, clientY: e.clientY }));
+      last.x = e.clientX; last.y = e.clientY;
+    });
+    canvas.addEventListener('pointerup', () => { last = null; });
+    canvas.addEventListener('pointercancel', () => { last = null; });
+  } else {
+    canvas.addEventListener('click', () => canvas.requestPointerLock?.());
+  }
+  // 画布绘制缓冲随窗口缩放（winit 监听 canvas 尺寸变化配置 surface）。
+  const sizeCanvas = () => {
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.max(1, Math.round(canvas.clientWidth * dpr));
+    const h = Math.max(1, Math.round(canvas.clientHeight * dpr));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+  };
+  window.addEventListener('resize', sizeCanvas);
+  sizeCanvas();
+  let frames = 0, last = performance.now();
+  const tick = () => {
+    frames++;
+    const now = performance.now();
+    if (now - last >= 1000) {
+      fpsTag.textContent = `${frames} FPS`;
+      frames = 0; last = now;
+      memTag.textContent = `${(memory.buffer.byteLength / 1048576).toFixed(0)} MB`;
+    }
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+
+// ---------------------------------------------------------------- 启动流程
+// 引擎导出提升到模块作用域：定时存档回调也要访问。
+let wasmExports = null;
+let spawnFn = () => -1;
+
+async function boot() {
+  try {
+    if (!memory) {
+      memory = new WebAssembly.Memory({ initial: 8193, maximum: 65536, shared: true });
+    }
+    setProgress(8, '加载 WASM 模块…');
+    // 交付形态为 gzip 压缩（部分托管平台单文件上限 100MB）；本地开发目录可放未压缩
+    // .wasm，两种文件按魔数自适应（\0asm=wasm / 1f 8b=gzip），无需区分环境。
+    // ?v= 为文件内容哈希，供 sw.js 按内容缓存。
+    async function gunzipBuf(buf) {
+      if (typeof DecompressionStream === 'undefined') {
+        throw new Error('当前浏览器不支持 DecompressionStream，无法解压 WASM 模块，请使用较新的 Chrome / Firefox / Safari');
+      }
+      return await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+    }
+    const gzUrl = new URL(`./out/sunrise_client_bg.wasm.gz?v=826da53018968cc3`, import.meta.url).href;
+    let wasmResp = await fetch(gzUrl);
+    if (!wasmResp.ok) {
+      console.log('[壳] 无 .wasm.gz（HTTP ' + wasmResp.status + '），回退未压缩 .wasm（本地开发模式）');
+      wasmResp = await fetch(new URL(`./out/sunrise_client_bg.wasm?v=c490306a67d36538`, import.meta.url).href);
+    }
+    if (!wasmResp.ok) throw new Error(`WASM 获取失败：HTTP ${wasmResp.status}`);
+    const raw = new Uint8Array(await wasmResp.arrayBuffer());
+    const isWasmMagic = raw.byteLength >= 4 && raw[0] === 0x00 && raw[1] === 0x61 && raw[2] === 0x73 && raw[3] === 0x6d;
+    const bytes = isWasmMagic ? raw : new Uint8Array(await gunzipBuf(raw));
+    const module = await WebAssembly.compile(bytes.buffer);
+    setProgress(16, `模块已编译（${(bytes.byteLength / 1048576).toFixed(1)} MB）`);
+
+    // 注入 glue 的 imports 合并钩子（保留兼容旧胶水；新胶水由下方手动合并）
+    globalThis.__sunriseImports = () => ({
+      sr: { sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn: (tid) => spawnFn(tid) },
+    });
+
+    // 实例化（手动路径，不走 initSync——start 链必须等播种完成后再由我们调用）。
+    // wasm-ld 对 --initial-memory 有 +1 页的怪癖：从 LinkError 里解析真实页数并重建内存。
+    let instance = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      setSrContext({ memory, write: hostWrite, exit: (c) => { throw new ExitSignal(c); }, spawn: null });
+      const imports = glue.getImports(memory);
+      imports['./sunrise_client_bg.js'].memory = memory; // bindgen 从自身模块导入共享内存
+      imports.sr = { sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn: (tid) => spawnFn(tid) };
+      try {
+        // 主线程对 >8MB 共享内存禁止同步实例化，必须用异步 instantiate。
+        // （传入 Module 时 Promise 直接解析为 Instance。）
+        instance = await WebAssembly.instantiate(module, imports);
+        break;
+      } catch (e) {
+        const m = /declared initial of (\d+)/.exec(e && e.message ? e.message : '');
+        if (!m || attempt === 2) throw e;
+        const pages = Number(m[1]);
+        console.log(`[壳] 内存页数需 ${pages}，重建共享内存`);
+        memory = new WebAssembly.Memory({ initial: pages, maximum: 65536, shared: true });
+      }
+    }
+    const g = glue.adoptInstance(instance, module);
+    setSrContext({ memory, spawn: (tid) => spawnFn(tid) });
+    spawnFn = makeSpawn(module);
+    wasmExports = g;
+
+    // 应用被动数据段（--shared-memory 下 wasm-ld 把全部数据段改为 passive，
+    // 由 __wasm_init_memory 原子守卫地应用；必须在任何 malloc 之前调用）。
+    g.__wasm_init_memory();
+
+    // 主线程 TLS 预初始化（dlmalloc 锁是 thread_local，先于一切分配）。
+    const tlsPtr = g.sr_tls_alloc(g.__tls_size.value);
+    if (!tlsPtr) throw new Error('主线程 TLS 池耗尽');
+    g.__wasm_init_tls(tlsPtr);
+
+    // 恢复存档（若有）
+    setProgress(20, '检查本地存档…');
+    const save = await loadSaveFromIdb();
+    if (save && save.byteLength > 16) {
+      try {
+        const files = parseDump(save);
+        let n = 0;
+        for (const f of files) {
+          if (f.data) {
+            const p = seedStr(g, f.path);
+            const d = writeScratch(g, f.data);
+            g.sr_vfs_seed_file(p.p, p.n, d, f.data.length);
+            n++;
+          } else {
+            const p = seedStr(g, f.path);
+            g.sr_vfs_seed_dir(p.p, p.n);
+          }
+        }
+        setProgress(24, `已恢复存档（${n} 个文件）`);
+      } catch (e) { console.warn('存档恢复失败，忽略', e); }
+    }
+
+    // 播种 boot.tar.gz（若存在）
+    const tar = await fetchBootTar();
+    if (tar) {
+      setProgress(48, `解压完成（${(tar.length / 1048576).toFixed(1)} MB），播种 VFS…`);
+      const tp = writeScratch(g, tar);
+      const pp = seedStr(g, '/');
+      if (g.sr_vfs_seed_sealed(pp.p, pp.n, tp, tar.length) !== 0) {
+        throw new Error('boot.tar.gz 播种失败（tar 解析错误）');
+      }
+      g.sr_seed_free(tp, tar.length);
+    }
+
+    // 游戏目录（日志/存档/崩溃报告所在）
+    {
+      for (const d of ['/tmp/sunrise', '/tmp/sunrise/logs', '/tmp/sunrise/crash-reports',
+                       '/tmp/sunrise/saves', '/home/player']) {
+        const p = seedStr(g, d);
+        g.sr_vfs_seed_dir(p.p, p.n);
+      }
+    }
+
+    // env / args / cwd
+    setProgress(62, '播种环境与参数…');
+    {
+      const envs = [
+        ['SR_PARALLELISM', String(Math.max(2, navigator.hardwareConcurrency || 4))],
+        ['HOME', '/home/player'],
+        ['LANG', 'zh_CN.UTF-8'],
+        ['TZ', Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'],
+      ];
+      for (const [k, v] of envs) {
+        const a = seedStr(g, k), b = seedStr(g, v);
+        g.sr_env_seed(a.p, a.n, b.p, b.n);
+      }
+      const args = IS_TOUCH ? '/sunrise-client\0--mobile\0' : '/sunrise-client\0';
+      const a = seedStr(g, args);
+      g.sr_args_seed(a.p, a.n);
+      const c = seedStr(g, '/tmp/sunrise');
+      g.sr_env_cwd(c.p, c.n);
+    }
+
+    setProgress(72, '引导游戏（主栈让出保护帧）…');
+    g.__stack_pointer.value -= 65536;
+    initHud(document.getElementById('canvas'));
+
+    // rt 启动。注意：wasm-ld 的 start 链会一路调用到 main——游戏的整个
+    // 生命周期都在 __wbindgen_start 内运行；winit 的 Web 事件循环用 JS
+    // 异常做控制流（良性），退出通过 sr_exit 抛出。
+    try {
+      g.__wbindgen_start();
+      setProgress(100, '游戏已退出。');
+      await persistSave(g);
+    } catch (e) {
+      if (e instanceof ExitSignal) {
+        console.log('[壳] 游戏退出，代码', e.code, '\n', (e && e.stack) || '');
+        if (e.code !== 0) throw new Error(`进程异常退出，代码 ${e.code}`);
+        setProgress(100, '游戏已退出。');
+        await persistSave(g);
+      } else if (/Using exceptions for control flow/.test(String((e && e.message) || e))) {
+        // winit 用 JS 异常解栈跨越事件循环边界，下一帧由它自己重新捕获。
+        // 游戏正在运行：切换到游戏态，不落盘、不报错。
+        console.log('[壳] 游戏进入事件循环（winit 控制流异常，属正常）');
+        window.SRShell?.showGame?.();
+        return;
+      } else {
+        throw e;
+      }
+    }
+  } catch (e) {
+    console.error(e);
+    showRetry(e);
+  }
+}
+
+async function persistSave(g) {
+  setProgress(97, '写入存档…');
+  const ptr = g.sr_vfs_dump();
+  if (!ptr) return;
+  const total = new DataView(memory.buffer, ptr, 4).getUint32(0, true);
+  const bytes = new Uint8Array(memory.buffer.slice(ptr, ptr + total));
+  g.sr_seed_free(ptr, total);
+  await saveToIdb(bytes);
+}
+
+// 定期自动存档（游戏未退出时兜底）
+setInterval(() => {
+  if (wasmExports && document.visibilityState === 'hidden') persistSave(wasmExports);
+}, 60000);
+
+// ---------------------------------------------------------------- 隔离与缓存
+// GitHub Pages 等静态托管无法设置 COOP/COEP 响应头，而引擎的共享内存
+// （WebAssembly.Memory shared）只有在页面 cross-origin isolated 时才允许创建。
+// sw.js 用 Service Worker 给每个同源响应补上这两个头：注册成功后主动刷新
+// 一次页面，第二次加载即获得隔离上下文（与旧 Horizon 壳同款机制）。
+async function cacheWorker() {
+  const sw = navigator.serviceWorker;
+  if (!sw) return;
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  let active = false;
+  try {
+    await sw.register('sw.js');
+    if (!sw.controller) {
+      await Promise.race([
+        new Promise((resolve) => sw.addEventListener('controllerchange', resolve, { once: true })),
+        wait(3000),
+      ]);
+    }
+    active = !!sw.controller ||
+      (!window.crossOriginIsolated && !!(await Promise.race([sw.ready, wait(30000)]))?.active);
+  } catch (e) {
+    console.warn('[壳] 无 Service Worker：本站将不支持共享内存线程，稍后启动可能失败', e);
+    return;
+  }
+  if (!window.crossOriginIsolated && active && !sessionStorage.getItem('sunrise-isolating')) {
+    sessionStorage.setItem('sunrise-isolating', '1');
+    location.reload();
+    await new Promise(() => {}); // 刷新中：不再返回
+  }
+  sessionStorage.removeItem('sunrise-isolating');
+}
+
+cacheWorker().then(boot);

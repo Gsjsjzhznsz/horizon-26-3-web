@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0b0e14">
+<title>Sunrise Web（WASM 版）</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%230b0e14'/%3E%3Crect x='3' y='3' width='10' height='10' fill='%23f4c95d'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="./style.css">
+</head>
+<body data-ctrl="auto">
+
+<!-- 游戏画布：main.js / wasm 引擎的渲染目标（id 必须保持为 canvas） -->
+<canvas id="canvas"></canvas>
+
+<!-- ══ 第 1 层：HUD（游戏内触屏控制；main.js initHud 会置 #hud display:block）══
+     说明：控件统一携带 data-sr-* 属性，由 ui.js 统一绑定与派发事件；
+     main.js 旧的 [data-key]/[data-mouse] 选择器将匹配到 0 个元素（无副作用）。 -->
+<div id="hud">
+  <!-- 触屏视角层：覆盖画布，把拖动换算成（灵敏度缩放后的）mousemove 派发回 canvas -->
+  <div id="look-layer" class="ctrl"></div>
+
+  <div id="topbar">
+    <div class="tag-group">
+      <div class="tag" id="fpsTag">-- FPS</div>
+      <div class="tag" id="memTag">-- MB</div>
+      <button class="tag tag-btn" id="logBtn" type="button">日志</button>
+    </div>
+    <div class="tag-group">
+      <button class="tag tag-btn" id="fsBtn" type="button">全屏</button>
+      <button class="tag tag-btn" id="menuBtn" type="button">菜单</button>
+    </div>
+  </div>
+
+  <!-- 左下：虚拟摇杆（ui.js：pointerId 跟踪 + touch-action:none，多指安全） -->
+  <div id="joy" class="ctrl">
+    <div id="joy-base"><div id="joy-knob"></div></div>
+  </div>
+
+  <!-- 右下：动作键（data-sr-key=按住；data-sr-tap=点按；data-sr-mouse=鼠标键按住） -->
+  <div id="actions">
+    <button class="act" data-sr-tap="KeyE" type="button">背包</button>
+    <button class="act" data-sr-mouse="0" type="button">挖掘</button>
+    <button class="act" data-sr-key="ShiftLeft" type="button">潜行</button>
+    <button class="act" data-sr-mouse="2" type="button">使用</button>
+    <button class="act act-jump" data-sr-key="Space" type="button">跳跃</button>
+  </div>
+</div>
+
+<!-- ══ 全局日志控制台：main.js logLine 写入 #log；多个按钮均可折叠展开 ══ -->
+<div id="log"></div>
+
+<!-- ══ 第 2 层：主菜单 ══ -->
+<div id="main-menu">
+  <div class="menu-inner">
+    <div class="menu-logo">
+      <div class="pixel-cube" aria-hidden="true"></div>
+      <h1 class="pixel-title">Sunrise Web</h1>
+    </div>
+    <div class="menu-version sr-version">Sunrise Web 移植版</div>
+    <div class="tag" id="menu-status">引擎：启动中…</div>
+
+    <nav class="menu-buttons">
+      <button class="mc-btn primary" id="btn-start" type="button">开 始 游 戏</button>
+      <button class="mc-btn" id="btn-settings" type="button">设 置</button>
+      <button class="mc-btn" id="btn-about" type="button">关 于</button>
+    </nav>
+
+    <section class="upload-box">
+      <div class="upload-title">资源包导入</div>
+      <div id="drop-zone" tabindex="0" role="button" aria-label="选择或拖入资源包">
+        拖入 .tar.gz / .tar 资源包（可多文件），或点击 <span class="file-label">选择文件</span>
+        <input type="file" id="file-input" multiple accept=".tar,.tar.gz,.tgz,.gz,application/gzip,application/x-tar">
+      </div>
+      <div id="upload-info">尚未选择资源</div>
+    </section>
+
+    <div class="menu-foot">
+      <div class="menu-credit">基于开源项目 Sunrise（Rust 版 Minecraft 客户端）移植 · 仅供学习交流</div>
+      <button class="link-btn" id="menuLogBtn" type="button">日志 ▾</button>
+    </div>
+  </div>
+</div>
+
+<!-- ══ 第 3 层：设置面板 ══ -->
+<div id="settings-panel">
+  <div class="panel">
+    <div class="panel-head">
+      <span>设 置</span>
+      <button class="link-btn" id="set-close" type="button">✕ 关闭</button>
+    </div>
+
+    <div class="set-row">
+      <label for="set-sens">触屏灵敏度 <output id="set-sens-out">1.00</output></label>
+      <input type="range" id="set-sens" min="0.5" max="2" step="0.05" value="1">
+    </div>
+
+    <div class="set-row">
+      <label for="set-scale">渲染分辨率缩放 <output id="set-scale-out">100%</output></label>
+      <input type="range" id="set-scale" min="50" max="100" step="5" value="100">
+      <div class="set-note" id="scale-note"></div>
+    </div>
+
+    <div class="set-row set-inline">
+      <label for="set-fs">全屏显示</label>
+      <button class="switch" id="set-fs" type="button" role="switch" aria-checked="false" aria-label="全屏显示"><i></i></button>
+    </div>
+
+    <div class="set-row set-inline">
+      <label for="set-ctrl">触屏控件</label>
+      <select id="set-ctrl">
+        <option value="auto">自动（触屏设备显示）</option>
+        <option value="on">始终显示</option>
+        <option value="off">隐藏</option>
+      </select>
+    </div>
+
+    <div class="panel-actions">
+      <button class="mc-btn small" id="set-reset" type="button">恢复默认</button>
+    </div>
+  </div>
+</div>
+
+<!-- ══ 第 4 层：关于对话框 ══ -->
+<div id="about-layer">
+  <div class="panel">
+    <div class="panel-head">
+      <span>关 于</span>
+      <button class="link-btn" id="about-close" type="button">✕ 关闭</button>
+    </div>
+    <div class="about-body">
+      <div class="pixel-cube" aria-hidden="true"></div>
+      <div class="pixel-title small">Sunrise Web</div>
+      <div class="menu-version sr-version">Sunrise Web 移植版</div>
+      <p>本页面是 Sunrise（Rust 编写的 Minecraft 客户端）的 WebAssembly 移植版壳层：引擎运行于共享内存多线程 WASM，渲染输出到画布；壳层负责启动画面、主菜单、触屏控制与设置。</p>
+      <p class="menu-credit">引擎：Sunrise Client（Rust）· 壳层：原生 JS ES 模块 · 界面语言：简体中文</p>
+      <p class="menu-credit">仅供学习交流使用，Minecraft 相关权利归 Mojang / Microsoft 所有。</p>
+    </div>
+  </div>
+</div>
+
+<!-- ══ 第 5 层：引导画面（main.js 写入 #pbar / #pmsg / #retryBtn，三个 id 必须保留）══ -->
+<div id="boot-screen">
+  <div id="boot">
+    <div class="pixel-cube" aria-hidden="true"></div>
+    <h1 class="pixel-title">Sunrise Web</h1>
+    <div class="bar"><i id="pbar"></i></div>
+    <div class="msg" id="pmsg">正在启动 Sunrise…</div>
+    <button id="retryBtn" type="button">重 试</button>
+    <div class="boot-links">
+      <button id="bootLogBtn" class="link-btn" type="button">日志 ▾</button>
+      <span class="sep">·</span>
+      <button id="bootSkipBtn" class="link-btn" type="button">跳过，进入主菜单 →</button>
+    </div>
+  </div>
+</div>
+
+<!-- ══ 第 6 层：错误对话框（SRShell.showError 的载体）══ -->
+<div id="dialog-layer">
+  <div class="panel" id="error-dialog">
+    <div class="panel-head err"><span id="err-title">错误</span></div>
+    <pre id="err-detail"></pre>
+    <div class="panel-actions">
+      <button class="mc-btn small" id="err-retry" type="button">重试（刷新页面）</button>
+      <button class="mc-btn small" id="err-close" type="button">关 闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- ══ 第 7 层：浮动通知 ══ -->
+<div id="toast-container"></div>
+
+<script type="importmap">
+{ "imports": { "sr": "./sr-host.js" } }
+</script>
+<script type="module" src="./main.js"></script>
+<script type="module" src="./ui.js"></script>
+</body>
+</html>
