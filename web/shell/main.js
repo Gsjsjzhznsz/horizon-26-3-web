@@ -49,7 +49,7 @@ class ExitSignal extends Error {
 
 // ---------------------------------------------------------------- 内存与导入
 // 链接参数固定 initial-memory=268435456（4096 页）、max 4 GiB；共享内存导入须精确匹配。
-let memory = new WebAssembly.Memory({ initial: 8192, maximum: 65536, shared: true });
+let memory = new WebAssembly.Memory({ initial: 8193, maximum: 65536, shared: true });
 const enc = new TextEncoder();
 const dec = new TextDecoder('utf-8', { fatal: false });
 
@@ -257,8 +257,15 @@ async function boot() {
     setSrContext({ memory, spawn: (tid) => spawnFn(tid) });
     spawnFn = makeSpawn(module);
     wasmExports = g;
-    setSrContext({ spawn: (tid) => spawnFn(tid) });
-    spawnFn = makeSpawn(module);
+
+    // 应用被动数据段（--shared-memory 下 wasm-ld 把全部数据段改为 passive，
+    // 由 __wasm_init_memory 原子守卫地应用；必须在任何 malloc 之前调用）。
+    g.__wasm_init_memory();
+
+    // 主线程 TLS 预初始化（dlmalloc 锁是 thread_local，先于一切分配）。
+    const tlsPtr = g.sr_tls_alloc(g.__tls_size.value);
+    if (!tlsPtr) throw new Error('主线程 TLS 池耗尽');
+    g.__wasm_init_tls(tlsPtr);
 
     // 恢复存档（若有）
     setProgress(20, '检查本地存档…');
@@ -327,19 +334,18 @@ async function boot() {
     g.__stack_pointer.value -= 65536;
     initHud(document.getElementById('canvas'));
 
-    // rt 启动（胶水补丁已把这一步从 finalize 中移出）
-    g.__wbindgen_start();
-    let exitCode = null;
+    // rt 启动。注意：wasm-ld 的 start 链会一路调用到 main——游戏的整个
+    // 生命周期都在 __wbindgen_start 内运行，退出通过 sr_exit 抛出。
     try {
-      const rc = g.main(0, 0);
-      if (rc !== 0) exitCode = rc;
-      console.log('[壳] main 返回', rc);
+      g.__wbindgen_start();
+      console.log('[壳] 游戏已完整运行结束');
     } catch (e) {
-      if (e instanceof ExitSignal) exitCode = e.code;
-      else throw e;
-    }
-    if (exitCode !== null && exitCode !== 0) {
-      throw new Error(`进程异常退出，代码 ${exitCode}`);
+      if (e instanceof ExitSignal) {
+        console.log('[壳] 游戏退出，代码', e.code);
+        if (e.code !== 0) throw new Error(`进程异常退出，代码 ${e.code}`);
+      } else {
+        throw e;
+      }
     }
     setProgress(100, '游戏已退出。');
     await persistSave(g);

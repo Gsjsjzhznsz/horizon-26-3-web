@@ -40,6 +40,8 @@ self.onmessage = async (e) => {
       './sunrise_client_bg.js': wbgStub,
     });
     const g = instance.exports;
+    // 数据段由主实例的 __wasm_init_memory 应用（原子守卫，重复调用安全）。
+    g.__wasm_init_memory();
     const tlsPtr = g.sr_tls_alloc(g.__tls_size.value);
     if (!tlsPtr) throw new Error(`TLS 池耗尽（tid=${tid}）`);
     g.__wasm_init_tls(tlsPtr);
