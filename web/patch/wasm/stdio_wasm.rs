@@ -94,7 +94,7 @@ pub fn is_ebadf(_err: &io::Error) -> bool {
     true
 }
 
-pub fn panic_output() -> Option<impl Write> {
+pub fn panic_output() -> Option<impl crate::io::Write> {
     // SR_WASM_PATCH: forward panic messages to the host console (sr_write,
     // fd=2). The default Vec sink silently discards them, hiding every
     // engine panic from the web shell.
