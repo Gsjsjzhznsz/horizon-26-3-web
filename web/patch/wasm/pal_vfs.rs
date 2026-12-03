@@ -1,0 +1,936 @@
+//! Shared-memory VFS for wasm32-unknown-unknown (SR_WASM_PATCH).
+//!
+//! All state lives in ordinary Rust heap structures inside the shared linear
+//! memory, so every worker (thread) sees the same filesystem. The JS shell
+//! seeds it at boot through exported functions (individual files, dirs, or a
+//! whole tar archive), and can dump it back out for persistence.
+//!
+//! Paths are absolute POSIX-style; relative paths resolve against the seeded
+//! cwd. Names starting with `.sr-` are hidden from directory listings (host
+//! bookkeeping files) but remain addressable directly.
+
+#![deny(unsafe_op_in_unsafe_fn)]
+
+use crate::collections::HashMap;
+use crate::ffi::{OsStr, OsString};
+use crate::io::{self, IoSlice, IoSliceMut, SeekFrom};
+use crate::path::{Path, PathBuf};
+use crate::sync::{Mutex, OnceLock};
+use crate::sys::pal::wasm::abi;
+
+pub struct Meta {
+    pub size: u64,
+    pub is_dir: bool,
+    pub mtime_ms: u64,
+    pub writable: bool,
+}
+
+struct Node {
+    id: u64,
+    is_dir: bool,
+    parent_path: PathBuf,
+    name: OsString,
+    data: Option<Vec<u8>>,
+    mtime_ms: u64,
+    writable: bool,
+}
+
+struct Fd {
+    id: u64,
+    pos: u64,
+    read: bool,
+    write: bool,
+    append: bool,
+}
+
+struct Fs {
+    nodes: HashMap<u64, Node>,
+    by_path: HashMap<PathBuf, u64>,
+    fds: Vec<Option<Fd>>,
+    next_id: u64,
+}
+
+impl Fs {
+    fn empty() -> Fs {
+        Fs { nodes: HashMap::new(), by_path: HashMap::new(), fds: Vec::new(), next_id: 1 }
+    }
+}
+
+static FS: OnceLock<Mutex<Fs>> = OnceLock::new();
+
+fn lock() -> crate::sync::MutexGuard<'static, Fs> {
+    FS.get_or_init(|| Mutex::new(Fs::empty()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+fn now_ms() -> u64 {
+    let v = abi::epoch_ms();
+    if v.is_finite() && v > 0.0 { v as u64 } else { 0 }
+}
+
+// ---------------------------------------------------------------------------
+// Path handling
+// ---------------------------------------------------------------------------
+
+fn normalize(p: &Path) -> PathBuf {
+    let s = p.as_os_str().to_string_lossy();
+    let absolute = s.starts_with('/');
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in s.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    if parts.is_empty() {
+        PathBuf::from("/")
+    } else {
+        let mut out = String::new();
+        if !absolute {
+            // relative paths resolve against the seeded cwd
+            let cwd = abi::getcwd().to_string_lossy().into_owned();
+            if !cwd.starts_with('/') {
+                out.push('/');
+            }
+            out.push_str(cwd.trim_end_matches('/'));
+        }
+        for part in parts {
+            out.push('/');
+            out.push_str(part);
+        }
+        PathBuf::from(out)
+    }
+}
+
+fn parent_of(p: &Path) -> PathBuf {
+    let s = p.as_os_str().to_string_lossy();
+    match s.rfind('/') {
+        Some(0) => PathBuf::from("/"),
+        Some(i) => PathBuf::from(&s[..i]),
+        None => PathBuf::from("."),
+    }
+}
+
+fn last_name(p: &Path) -> OsString {
+    p.file_name().map(|n| n.to_os_string()).unwrap_or_else(|| OsString::from("/"))
+}
+
+fn is_hidden(name: &OsStr) -> bool {
+    name.to_string_lossy().starts_with(".sr-")
+}
+
+// ---------------------------------------------------------------------------
+// Core operations (all take the FS lock)
+// ---------------------------------------------------------------------------
+
+pub fn lookup_meta(p: &Path) -> io::Result<Meta> {
+    let path = normalize(p);
+    let fs = lock();
+    let id = fs.by_path.get(&path).copied().ok_or_else(|| not_found(&path))?;
+    let n = &fs.nodes[&id];
+    Ok(Meta {
+        size: n.data.as_ref().map(|d| d.len() as u64).unwrap_or(0),
+        is_dir: n.is_dir,
+        mtime_ms: n.mtime_ms,
+        writable: n.writable,
+    })
+}
+
+fn not_found(p: &Path) -> io::Error {
+    io::Error::new(io::ErrorKind::NotFound, format!("{}: no such file or directory", p.display()))
+}
+
+fn exists_err(p: &Path) -> io::Error {
+    io::Error::new(io::ErrorKind::AlreadyExists, format!("{}: file exists", p.display()))
+}
+
+fn ensure_parent_dir(fs: &Fs, path: &Path) -> io::Result<()> {
+    let parent = parent_of(path);
+    match fs.by_path.get(&parent) {
+        Some(id) if fs.nodes[id].is_dir => Ok(()),
+        _ => Err(not_found(&parent)),
+    }
+}
+
+fn mkdir_chain(fs: &mut Fs, path: &Path, writable: bool) -> io::Result<()> {
+    // create every missing component; existing components must be dirs
+    let mut acc = PathBuf::from("/");
+    for seg in path.components().skip(1) {
+        acc.push(seg.as_os_str());
+        if let Some(id) = fs.by_path.get(&acc).copied() {
+            if !fs.nodes[&id].is_dir {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!("{}: not a directory", acc.display()),
+                ));
+            }
+        } else {
+            let id = fs.next_id;
+            fs.next_id += 1;
+            let parent = parent_of(&acc);
+            let name = last_name(&acc);
+            fs.nodes.insert(id, Node {
+                id,
+                is_dir: true,
+                parent_path: parent,
+                name,
+                data: None,
+                mtime_ms: now_ms(),
+                writable,
+            });
+            fs.by_path.insert(acc.clone(), id);
+        }
+    }
+    Ok(())
+}
+
+pub fn mkdir(p: &Path) -> io::Result<()> {
+    let path = normalize(p);
+    if path == PathBuf::from("/") {
+        return Err(exists_err(&path));
+    }
+    let mut fs = lock();
+    ensure_parent_dir(&fs, &path)?;
+    if fs.by_path.contains_key(&path) {
+        return Err(exists_err(&path));
+    }
+    let id = fs.next_id;
+    fs.next_id += 1;
+    let parent = parent_of(&path);
+    let name = last_name(&path);
+    fs.nodes.insert(id, Node {
+        id,
+        is_dir: true,
+        parent_path: parent,
+        name,
+        data: None,
+        mtime_ms: now_ms(),
+        writable: true,
+    });
+    fs.by_path.insert(path, id);
+    Ok(())
+}
+
+pub fn rmdir(p: &Path) -> io::Result<()> {
+    let path = normalize(p);
+    let mut fs = lock();
+    let id = fs.by_path.get(&path).copied().ok_or_else(|| not_found(&path))?;
+    if !fs.nodes[&id].is_dir {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{}: not a directory", path.display()),
+        ));
+    }
+    let empty = fs.by_path.keys().all(|k| k.parent().map(|p| p != path.as_path()).unwrap_or(true));
+    if !empty {
+        return Err(io::Error::new(
+            io::ErrorKind::DirectoryNotEmpty,
+            format!("{}: directory not empty", path.display()),
+        ));
+    }
+    fs.nodes.remove(&id);
+    fs.by_path.remove(&path);
+    Ok(())
+}
+
+pub fn unlink(p: &Path) -> io::Result<()> {
+    let path = normalize(p);
+    let mut fs = lock();
+    let id = fs.by_path.get(&path).copied().ok_or_else(|| not_found(&path))?;
+    if fs.nodes[&id].is_dir {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{}: is a directory", path.display()),
+        ));
+    }
+    fs.nodes.remove(&id);
+    fs.by_path.remove(&path);
+    Ok(())
+}
+
+pub fn rename(old: &Path, new: &Path, fail_if_exists: bool) -> io::Result<()> {
+    let from = normalize(old);
+    let to = normalize(new);
+    let mut fs = lock();
+    let id = fs.by_path.get(&from).copied().ok_or_else(|| not_found(&from))?;
+    if fs.by_path.contains_key(&to) {
+        if fail_if_exists {
+            return Err(exists_err(&to));
+        }
+        let to_id = fs.by_path[&to];
+        if fs.nodes[&to_id].is_dir {
+            let nonempty = fs.by_path.keys().any(|k| k.parent().map(|p| p == to.as_path()).unwrap_or(false));
+            if nonempty {
+                return Err(io::Error::new(
+                    io::ErrorKind::DirectoryNotEmpty,
+                    format!("{}: directory not empty", to.display()),
+                ));
+            }
+            fs.nodes.remove(&to_id);
+        } else if fs.nodes[&id].is_dir {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "cannot overwrite a file with a directory",
+            ));
+        } else {
+            fs.nodes.remove(&to_id);
+        }
+        fs.by_path.remove(&to);
+    }
+    let is_dir = fs.nodes[&id].is_dir;
+    // rebuild descendant paths if we're moving a directory
+    let moved: Vec<(PathBuf, u64)> = if is_dir {
+        let prefix = format!("{}/", from.as_os_str().to_string_lossy());
+        let mut v = Vec::new();
+        for (k, nid) in fs.by_path.iter() {
+            let ks = k.as_os_str().to_string_lossy();
+            if ks.starts_with(&prefix) {
+                v.push((k.clone(), *nid));
+            }
+        }
+        v
+    } else {
+        Vec::new()
+    };
+    fs.by_path.remove(&from);
+    fs.by_path.insert(to.clone(), id);
+    let parent = parent_of(&to);
+    let name = last_name(&to);
+    let node = fs.nodes.get_mut(&id).unwrap();
+    node.parent_path = parent;
+    node.name = name;
+    node.mtime_ms = now_ms();
+    for (oldp, nid) in moved {
+        let olds = oldp.as_os_str().to_string_lossy().into_owned();
+        let rest = &olds[from.as_os_str().to_string_lossy().len()..];
+        let newp = format!("{}{}", to.as_os_str().to_string_lossy(), rest);
+        fs.by_path.remove(&oldp);
+        fs.by_path.insert(PathBuf::from(newp), nid);
+    }
+    let _ = is_dir;
+    Ok(())
+}
+
+pub fn exists(p: &Path) -> io::Result<bool> {
+    let path = normalize(p);
+    let fs = lock();
+    Ok(fs.by_path.contains_key(&path))
+}
+
+pub fn canonicalize(p: &Path) -> io::Result<PathBuf> {
+    let path = normalize(p);
+    let fs = lock();
+    if fs.by_path.contains_key(&path) {
+        Ok(path)
+    } else {
+        Err(not_found(&path))
+    }
+}
+
+pub fn validate_dir(p: &Path) -> io::Result<()> {
+    let path = normalize(p);
+    let fs = lock();
+    match fs.by_path.get(&path) {
+        Some(id) if fs.nodes[id].is_dir => Ok(()),
+        Some(_) => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{}: not a directory", path.display()),
+        )),
+        None => Err(not_found(&path)),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Read / write
+// ---------------------------------------------------------------------------
+
+pub struct OpenSpec {
+    pub read: bool,
+    pub write: bool,
+    pub append: bool,
+    pub truncate: bool,
+    pub create: bool,
+    pub create_new: bool,
+}
+
+pub fn open(p: &Path, spec: &OpenSpec) -> io::Result<u32> {
+    let path = normalize(p);
+    let mut fs = lock();
+    let (id, existed, is_dir, writable) = match fs.by_path.get(&path).copied() {
+        Some(id) => {
+            let n = &fs.nodes[&id];
+            if spec.create_new {
+                return Err(exists_err(&path));
+            }
+            (id, true, n.is_dir, n.writable)
+        }
+        None => {
+            if !spec.create && !spec.create_new {
+                return Err(not_found(&path));
+            }
+            ensure_parent_dir(&fs, &path)?;
+            let id = fs.next_id;
+            fs.next_id += 1;
+            let parent = parent_of(&path);
+            let name = last_name(&path);
+            fs.nodes.insert(id, Node {
+                id,
+                is_dir: false,
+                parent_path: parent,
+                name,
+                data: Some(Vec::new()),
+                mtime_ms: now_ms(),
+                writable: true,
+            });
+            fs.by_path.insert(path.clone(), id);
+            (id, false, false, true)
+        }
+    };
+    let _ = existed;
+    let want_write = spec.write || spec.append;
+    if is_dir && want_write {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "cannot write to a directory"));
+    }
+    if existed && want_write && !writable {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "read-only file"));
+    }
+    if spec.truncate && want_write && !is_dir {
+        if let Some(d) = fs.nodes.get_mut(&id).and_then(|n| n.data.as_mut()) {
+            d.clear();
+        }
+    }
+    // allocate fd
+    if fs.fds.is_empty() {
+        fs.fds = vec![None, None, None]; // 0/1/2 reserved
+    }
+    let fd = match (3u32..u32::MAX).find(|i| {
+        let idx = *i as usize;
+        fs.fds.get(idx).map(|s| s.is_none()).unwrap_or(true)
+    }) {
+        Some(f) => f as usize,
+        None => {
+            return Err(io::Error::new(io::ErrorKind::OutOfMemory, "too many open files"));
+        }
+    };
+    let pos = if spec.append {
+        fs.nodes[&id].data.as_ref().map(|d| d.len() as u64).unwrap_or(0)
+    } else {
+        0
+    };
+    if fs.fds.len() <= fd {
+        fs.fds.resize_with(fd + 1, || None);
+    }
+    fs.fds[fd] = Some(Fd { id, pos, read: spec.read, write: want_write, append: spec.append });
+    Ok(fd as u32)
+}
+
+fn take_fd(fs: &mut Fs, fd: u32) -> io::Result<&mut Fd> {
+    fs.fds
+        .get_mut(fd as usize)
+        .and_then(|s| s.as_mut())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "bad file descriptor"))
+}
+
+pub fn read(fd: u32, buf: &mut [u8]) -> io::Result<usize> {
+    let mut fs = lock();
+    let (id, pos) = {
+        let fdp = take_fd(&mut fs, fd)?;
+        if !fdp.read {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "not open for reading"));
+        }
+        (fdp.id, fdp.pos as usize)
+    };
+    let node = fs.nodes.get(&id).ok_or_else(|| not_found(Path::new("<deleted>")))?;
+    if node.is_dir {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "is a directory"));
+    }
+    let data = node.data.as_deref().unwrap_or(&[]);
+    if pos >= data.len() {
+        return Ok(0);
+    }
+    let n = (data.len() - pos).min(buf.len());
+    buf[..n].copy_from_slice(&data[pos..pos + n]);
+    drop(node);
+    let fdp = take_fd(&mut fs, fd)?;
+    fdp.pos = (pos + n) as u64;
+    Ok(n)
+}
+
+pub fn write(fd: u32, buf: &[u8]) -> io::Result<usize> {
+    let mut fs = lock();
+    let (id, append) = {
+        let fdp = take_fd(&mut fs, fd)?;
+        if !fdp.write {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "not open for writing"));
+        }
+        (fdp.id, fdp.append)
+    };
+    let pos: usize = if append {
+        fs.nodes[&id].data.as_ref().map(|d| d.len()).unwrap_or(0)
+    } else {
+        take_fd(&mut fs, fd)?.pos as usize
+    };
+    {
+        let node = fs.nodes.get_mut(&id).ok_or_else(|| not_found(Path::new("<deleted>")))?;
+        if node.is_dir {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "is a directory"));
+        }
+        if !node.writable {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "read-only file"));
+        }
+        let data = node.data.get_or_insert_with(Vec::new);
+        let end = pos + buf.len();
+        if pos > data.len() {
+            data.resize(pos, 0);
+        }
+        if data.len() < end {
+            data.resize(end, 0);
+        }
+        data[pos..end].copy_from_slice(buf);
+        node.mtime_ms = now_ms();
+    }
+    let fdp = take_fd(&mut fs, fd)?;
+    fdp.pos = (pos + buf.len()) as u64;
+    Ok(buf.len())
+}
+
+pub fn write_vectored(fd: u32, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
+    let total: usize = bufs.iter().map(|b| b.len()).sum();
+    let mut chunk = Vec::with_capacity(total);
+    for b in bufs {
+        chunk.extend_from_slice(b);
+    }
+    write(fd, &chunk)
+}
+
+pub fn read_vectored(fd: u32, bufs: &mut [IoSliceMut<'_>]) -> io::Result<usize> {
+    let total: usize = bufs.iter().map(|b| b.len()).sum();
+    let mut chunk = vec![0u8; total];
+    let n = read(fd, &mut chunk)?;
+    let mut left = n;
+    for b in bufs {
+        let take = left.min(b.len());
+        if take == 0 {
+            break;
+        }
+        b[..take].copy_from_slice(&chunk[n - left..n - left + take]);
+        left -= take;
+    }
+    Ok(n - left)
+}
+
+pub fn seek(fd: u32, pos: SeekFrom) -> io::Result<u64> {
+    let mut fs = lock();
+    let (id, cur) = {
+        let fdp = take_fd(&mut fs, fd)?;
+        (fdp.id, fdp.pos)
+    };
+    let len = fs.nodes[&id].data.as_ref().map(|d| d.len() as u64).unwrap_or(0);
+    let new = match pos {
+        SeekFrom::Start(o) => {
+            if o > u64::MAX / 2 {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid seek"));
+            }
+            o as i128
+        }
+        SeekFrom::End(o) => len as i128 + o as i128,
+        SeekFrom::Current(o) => cur as i128 + o as i128,
+    };
+    if new < 0 {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid seek to a negative offset"));
+    }
+    let new = new as u64;
+    let fdp = take_fd(&mut fs, fd)?;
+    fdp.pos = new;
+    Ok(new)
+}
+
+pub fn truncate_len(fd: u32, size: u64) -> io::Result<()> {
+    let mut fs = lock();
+    let id = take_fd(&mut fs, fd)?.id;
+    let node = fs.nodes.get_mut(&id).ok_or_else(|| not_found(Path::new("<deleted>")))?;
+    if node.is_dir {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "is a directory"));
+    }
+    if !node.writable {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "read-only file"));
+    }
+    let data = node.data.get_or_insert_with(Vec::new);
+    data.resize(size as usize, 0);
+    node.mtime_ms = now_ms();
+    Ok(())
+}
+
+pub fn close(fd: u32) {
+    let mut fs = lock();
+    if let Some(s) = fs.fds.get_mut(fd as usize) {
+        *s = None;
+    }
+}
+
+pub fn dup(fd: u32) -> io::Result<u32> {
+    let mut fs = lock();
+    let src = take_fd(&mut fs, fd)?;
+    let Fd { id, pos, read, write, append } = *src;
+    let newfd = match (3u32..u32::MAX).find(|i| {
+        let idx = *i as usize;
+        fs.fds.get(idx).map(|s| s.is_none()).unwrap_or(true)
+    }) {
+        Some(f) => f as usize,
+        None => {
+            return Err(io::Error::new(io::ErrorKind::OutOfMemory, "too many open files"));
+        }
+    };
+    if fs.fds.len() <= newfd {
+        fs.fds.resize_with(newfd + 1, || None);
+    }
+    fs.fds[newfd] = Some(Fd { id, pos, read, write, append });
+    Ok(newfd as u32)
+}
+
+pub fn fd_meta(fd: u32) -> io::Result<Meta> {
+    let fs = lock();
+    let f = fs.fds.get(fd as usize).and_then(|s| s.as_ref()).ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "bad file descriptor")
+    })?;
+    let n = &fs.nodes[&f.id];
+    Ok(Meta {
+        size: n.data.as_ref().map(|d| d.len() as u64).unwrap_or(0),
+        is_dir: n.is_dir,
+        mtime_ms: n.mtime_ms,
+        writable: n.writable,
+    })
+}
+
+pub fn set_times(_p: &Path, _mt_ms: Option<u64>) -> io::Result<()> {
+    Ok(())
+}
+
+pub fn readlink(_p: &Path) -> io::Result<PathBuf> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "symlinks are not supported"))
+}
+
+pub fn symlink(_orig: &Path, _link: &Path) -> io::Result<()> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "symlinks are not supported"))
+}
+
+pub fn hard_link(_src: &Path, _dst: &Path) -> io::Result<()> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "hard links are not supported"))
+}
+
+pub fn copy(from: &Path, to: &Path) -> io::Result<u64> {
+    let src = normalize(from);
+    let dst = normalize(to);
+    let mut fs = lock();
+    let sid = fs.by_path.get(&src).copied().ok_or_else(|| not_found(&src))?;
+    if fs.nodes[&sid].is_dir {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the source path is not a regular file",
+        ));
+    }
+    let data = fs.nodes[&sid].data.clone().unwrap_or_default();
+    let did = fs.by_path.get(&dst).copied();
+    let did = match did {
+        Some(did) => {
+            if fs.nodes[&did].is_dir {
+                return Err(exists_err(&dst));
+            }
+            did
+        }
+        None => {
+            ensure_parent_dir(&fs, &dst)?;
+            let id = fs.next_id;
+            fs.next_id += 1;
+            let parent = parent_of(&dst);
+            let name = last_name(&dst);
+            fs.nodes.insert(id, Node {
+                id,
+                is_dir: false,
+                parent_path: parent,
+                name,
+                data: Some(Vec::new()),
+                mtime_ms: now_ms(),
+                writable: true,
+            });
+            fs.by_path.insert(dst.clone(), id);
+            id
+        }
+    };
+    let len = data.len() as u64;
+    let node = fs.nodes.get_mut(&did).unwrap();
+    node.data = Some(data);
+    node.mtime_ms = now_ms();
+    Ok(len)
+}
+
+// ---------------------------------------------------------------------------
+// Directory listing
+// ---------------------------------------------------------------------------
+
+pub fn list_dir(p: &Path) -> io::Result<Vec<(OsString, Meta)>> {
+    let path = normalize(p);
+    let fs = lock();
+    let id = fs.by_path.get(&path).copied().ok_or_else(|| not_found(&path))?;
+    if !fs.nodes[&id].is_dir {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{}: not a directory", path.display()),
+        ));
+    }
+    let mut out: Vec<(OsString, Meta)> = Vec::new();
+    for (k, nid) in fs.by_path.iter() {
+        if k.parent().map(|p| p == path.as_path()).unwrap_or(false) {
+            let n = &fs.nodes[nid];
+            if is_hidden(&n.name) {
+                continue;
+            }
+            out.push((
+                n.name.clone(),
+                Meta {
+                    size: n.data.as_ref().map(|d| d.len() as u64).unwrap_or(0),
+                    is_dir: n.is_dir,
+                    mtime_ms: n.mtime_ms,
+                    writable: n.writable,
+                },
+            ));
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// JS seeding exports
+// ---------------------------------------------------------------------------
+
+fn os_str_from_raw(ptr: *const u8, len: usize) -> OsString {
+    let bytes = unsafe { crate::slice::from_raw_parts(ptr, len) };
+    OsString::from(String::from_utf8_lossy(bytes).into_owned())
+}
+
+/// Seed one file (creates missing parent dirs; replaces existing data).
+#[unsafe(export_name = "sr_vfs_seed_file")]
+pub extern "C" fn sr_vfs_seed_file(pp: *const u8, plen: u32, dp: *const u8, dlen: u32) -> i32 {
+    let path = normalize(Path::new(&os_str_from_raw(pp, plen as usize)));
+    let data = unsafe { crate::slice::from_raw_parts(dp, dlen as usize) }.to_vec();
+    let mut fs = lock();
+    if fs.by_path.contains_key(&path) {
+        // replace data
+        let id = fs.by_path[&path];
+        if fs.nodes[&id].is_dir {
+            return -1;
+        }
+        let node = fs.nodes.get_mut(&id).unwrap();
+        node.data = Some(data);
+        node.mtime_ms = now_ms();
+        node.writable = true;
+        return 0;
+    }
+    if mkdir_chain(&mut fs, &path, true).is_err() {
+        return -1;
+    }
+    let id = fs.next_id;
+    fs.next_id += 1;
+    let parent = parent_of(&path);
+    let name = last_name(&path);
+    fs.nodes.insert(id, Node {
+        id,
+        is_dir: false,
+        parent_path: parent,
+        name,
+        data: Some(data),
+        mtime_ms: now_ms(),
+        writable: true,
+    });
+    fs.by_path.insert(path, id);
+    0
+}
+
+/// Seed a directory (creates missing ancestors).
+#[unsafe(export_name = "sr_vfs_seed_dir")]
+pub extern "C" fn sr_vfs_seed_dir(pp: *const u8, plen: u32) -> i32 {
+    let path = normalize(Path::new(&os_str_from_raw(pp, plen as usize)));
+    let mut fs = lock();
+    match mkdir_chain(&mut fs, &path, true) {
+        Ok(()) => 0,
+        Err(_) => -1,
+    }
+}
+
+/// Seed a whole (uncompressed) tar archive under `prefix`; entries are
+/// read-only ("sealed") content, e.g. the boot resource pack.
+#[unsafe(export_name = "sr_vfs_seed_sealed")]
+pub extern "C" fn sr_vfs_seed_sealed(pp: *const u8, plen: u32, tp: *const u8, tlen: u32) -> i32 {
+    let prefix = os_str_from_raw(pp, plen as usize);
+    let tar = unsafe { crate::slice::from_raw_parts(tp, tlen as usize) };
+    match seed_tar(&prefix, tar) {
+        Ok(()) => 0,
+        Err(_) => -1,
+    }
+}
+
+fn seed_tar(prefix: &OsStr, tar: &[u8]) -> io::Result<()> {
+    let pfx = prefix.to_string_lossy();
+    let mut long_name: Option<String> = None;
+    let mut i = 0usize;
+    let mut fs = lock();
+    while i + 512 <= tar.len() {
+        let h = &tar[i..i + 512];
+        if h.iter().all(|b| *b == 0) {
+            break; // end-of-archive
+        }
+        let octal = |field: &[u8]| -> u64 {
+            let s: String = field
+                .iter()
+                .take_while(|b| **b != 0 && **b != b' ')
+                .map(|b| *b as char)
+                .collect();
+            u64::from_str_radix(s.trim().trim_start_matches('0').trim(), 8)
+                .unwrap_or_else(|_| u64::from_str_radix(s.trim(), 8).unwrap_or(0))
+        };
+        let size = octal(&h[124..136]);
+        let mtime = octal(&h[136..148]);
+        let typeflag = h[156];
+        let data_start = i + 512;
+        let data_end = data_start + size as usize;
+        let blocks = (size + 511) / 512;
+        let next = data_start + (blocks as usize) * 512;
+        if next > tar.len() {
+            break;
+        }
+        match typeflag {
+            b'L' => {
+                // GNU long name: applies to the next entry
+                let bytes = &tar[data_start..data_end.min(tar.len())];
+                let s: String = bytes.iter().take_while(|b| **b != 0).map(|b| *b as char).collect();
+                long_name = Some(s);
+            }
+            b'x' | b'g' => {
+                // pax header: skip
+                long_name = None;
+            }
+            _ => {
+                let mut name = match long_name.take() {
+                    Some(n) => n,
+                    None => {
+                        let raw = &h[0..100];
+                        let s: String =
+                            raw.iter().take_while(|b| **b != 0).map(|b| *b as char).collect();
+                        // ustar prefix field
+                        let magic_ok = &h[257..262] == b"ustar";
+                        if magic_ok {
+                            let pf = &h[345..500];
+                            let pfx: String =
+                                pf.iter().take_while(|b| **b != 0).map(|b| *b as char).collect();
+                            if !pfx.is_empty() {
+                                format!("{pfx}/{s}")
+                            } else {
+                                s
+                            }
+                        } else {
+                            s
+                        }
+                    }
+                };
+                if name.starts_with('/') {
+                    name = name[1..].to_string();
+                }
+                if name.is_empty() {
+                    i = next;
+                    continue;
+                }
+                let full = if pfx.is_empty() || pfx == "/" {
+                    format!("/{name}")
+                } else {
+                    format!("{}/{}", pfx.trim_end_matches('/'), name)
+                };
+                let path = normalize(Path::new(&full));
+                let is_dir = typeflag == b'5';
+                let mtime_ms = mtime.saturating_mul(1000);
+                let exists_id = fs.by_path.get(&path).copied();
+                if is_dir {
+                    mkdir_chain(&mut fs, &path, true)?;
+                    if let Some(id) = exists_id {
+                        fs.nodes.get_mut(&id).unwrap().mtime_ms = mtime_ms;
+                    }
+                } else {
+                    // ensure parent chain
+                    mkdir_chain(&mut fs, &parent_of(&path), true)?;
+                    let id = match exists_id {
+                        Some(id) => {
+                            let node = fs.nodes.get_mut(&id).unwrap();
+                            node.is_dir = false;
+                            node.data = Some(tar[data_start..data_end.min(tar.len())].to_vec());
+                            node.mtime_ms = mtime_ms;
+                            node.writable = false;
+                            id
+                        }
+                        None => {
+                            let id = fs.next_id;
+                            fs.next_id += 1;
+                            let parent = parent_of(&path);
+                            let nm = last_name(&path);
+                            fs.nodes.insert(id, Node {
+                                id,
+                                is_dir: false,
+                                parent_path: parent,
+                                name: nm,
+                                data: Some(tar[data_start..data_end.min(tar.len())].to_vec()),
+                                mtime_ms,
+                                writable: false,
+                            });
+                            fs.by_path.insert(path, id);
+                            id
+                        }
+                    };
+                    let _ = id;
+                }
+            }
+        }
+        i = next;
+    }
+    Ok(())
+}
+
+/// Serialize the whole VFS (paths + contents) into a fresh buffer and return
+/// its address. The first 4 bytes are the LE total length; JS copies the
+/// payload and releases it via `sr_seed_free(ptr, total)`.
+#[unsafe(export_name = "sr_vfs_dump")]
+pub extern "C" fn sr_vfs_dump() -> *mut u8 {
+    let fs = lock();
+    let mut out: Vec<u8> = Vec::new();
+    out.extend_from_slice(&0u32.to_le_bytes()); // length placeholder
+    out.extend_from_slice(b"SRVD");
+    out.extend_from_slice(&1u32.to_le_bytes());
+    let mut entries: Vec<(&PathBuf, &u64)> = fs.by_path.iter().collect();
+    entries.sort_by(|a, b| a.0.cmp(b.0));
+    out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+    for (path, id) in entries {
+        let n = &fs.nodes[id];
+        out.push(if n.is_dir { 1 } else { 0 });
+        let pb = path.as_os_str().as_encoded_bytes();
+        out.extend_from_slice(&(pb.len() as u32).to_le_bytes());
+        out.extend_from_slice(pb);
+        out.extend_from_slice(&n.mtime_ms.to_le_bytes());
+        out.push(if n.writable { 1 } else { 0 });
+        if !n.is_dir {
+            let empty: Vec<u8> = Vec::new();
+            let d = n.data.as_ref().unwrap_or(&empty);
+            out.extend_from_slice(&(d.len() as u32).to_le_bytes());
+            out.extend_from_slice(d);
+        }
+    }
+    let total = out.len() as u32;
+    out[0..4].copy_from_slice(&total.to_le_bytes());
+    let layout = crate::alloc::Layout::from_size_align(total as usize, 16).unwrap();
+    let ptr = unsafe { crate::alloc::alloc(layout) };
+    if !ptr.is_null() {
+        unsafe { crate::ptr::copy_nonoverlapping(out.as_ptr(), ptr, total as usize) };
+    }
+    ptr
+}
