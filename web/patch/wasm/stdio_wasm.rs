@@ -94,6 +94,23 @@ pub fn is_ebadf(_err: &io::Error) -> bool {
     true
 }
 
-pub fn panic_output() -> Option<Vec<u8>> {
-    None
+pub fn panic_output() -> Option<impl Write> {
+    // SR_WASM_PATCH: forward panic messages to the host console (sr_write,
+    // fd=2). The default Vec sink silently discards them, hiding every
+    // engine panic from the web shell.
+    struct PanicWriter;
+
+    impl crate::io::Write for PanicWriter {
+        #[inline]
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            Ok(abi::host_write(2, buf))
+        }
+
+        #[inline]
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    Some(PanicWriter)
 }

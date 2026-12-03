@@ -16,7 +16,9 @@ self.onmessage = async (e) => {
   setSrContext({
     memory,
     write: (fd, ptr, len) => {
-      const s = new TextDecoder().decode(new Uint8Array(memory.buffer, ptr, len));
+      // SAB 视图不能直接交给 TextDecoder.decode —— 先拷贝一份。
+      const bytes = new Uint8Array(memory.buffer, ptr, len);
+      const s = new TextDecoder().decode(bytes.slice());
       log(s);
       return len;
     },

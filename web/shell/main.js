@@ -7,6 +7,9 @@
 //   - Worker 共享同一 SharedArrayBuffer + 同一 WebAssembly.Module。
 'use strict';
 
+// 完整的 wasm 调用栈（默认 10 帧不够定位引擎 panic）。
+Error.stackTraceLimit = 100;
+
 import { setSrContext, sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn } from './sr-host.js';
 import * as glue from './out/sunrise_client.js';
 
@@ -220,9 +223,11 @@ function initHud(canvas) {
 }
 
 // ---------------------------------------------------------------- 启动流程
+// 引擎导出提升到模块作用域：定时存档回调也要访问。
+let wasmExports = null;
+let spawnFn = () => -1;
+
 async function boot() {
-  let wasmExports = null;
-  let spawnFn = () => -1;
   try {
     setProgress(8, '加载 WASM 模块…');
     const wasmUrl = new URL('./out/sunrise_client_bg.wasm', import.meta.url).href;
@@ -344,7 +349,7 @@ async function boot() {
       console.log('[壳] 游戏已完整运行结束');
     } catch (e) {
       if (e instanceof ExitSignal) {
-        console.log('[壳] 游戏退出，代码', e.code);
+        console.log('[壳] 游戏退出，代码', e.code, '\n', e && e.stack || '');
         if (e.code !== 0) throw new Error(`进程异常退出，代码 ${e.code}`);
       } else {
         throw e;
