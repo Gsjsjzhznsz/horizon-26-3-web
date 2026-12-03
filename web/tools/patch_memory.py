@@ -73,11 +73,16 @@ def parse_name_section(data, sections):
     return funcs, globals_
 
 
-def append_exports(data, sections, wanted, raw_exports=None):
+def append_exports(data, sections, wanted, raw_exports=None, raw_import_count=None, bindgen_import_count=None):
     """Append (name -> kind/index) entries to the export section.
     wanted: list of (export_name, kind, wasm_name) resolved via name section."""
     funcs, globals_ = parse_name_section(data, sections)
     raw_map = {name: (kind, idx) for name, kind, idx in (raw_exports or [])}
+    # 校准：sr_seed_alloc 在两侧的函数索引差（bindgen 平移了定义函数索引）
+    func_delta = 0
+    if raw_map and "sr_seed_alloc" in raw_map and "sr_seed_alloc" in funcs:
+        func_delta = funcs["sr_seed_alloc"] - raw_map["sr_seed_alloc"][1]
+        print(f"func index delta (bindgen - raw) = {func_delta} (imports {raw_import_count} -> {bindgen_import_count})")
     export_sec = next((s for s in sections if s[0] == 7), None)
     if export_sec is None:
         sys.exit("no export section found")
@@ -100,6 +105,8 @@ def append_exports(data, sections, wanted, raw_exports=None):
         idx = None
         if export_name in raw_map:
             kind, idx = raw_map[export_name]
+            if kind == 0x00:
+                idx = idx + func_delta
             kind_name = "raw"
         elif kind == 0x00:
             idx = next((i for i, n in funcs.items() if n == wasm_name), None)
@@ -227,8 +234,10 @@ def main():
         ("__tls_size", 0x03, "__tls_size"),
         ("__tls_align", 0x03, "__tls_align"),
     ]
-    # 优先从原始 wasm 的 export section 取精确索引（bindgen 不改变索引空间）
+    # 从原始 wasm 的 export section 取索引；函数索引按导入数差校准
+    #（bindgen 会增删导入，定义函数索引随之平移；全局段数量不变时索引直接可用）
     raw_exports = None
+    raw_import_count = None
     if raw_path:
         with open(raw_path, "rb") as f:
             raw = bytearray(f.read())
@@ -237,14 +246,21 @@ def main():
             rsid = raw[roff]
             roff += 1
             rsize, roff = read_uleb(raw, roff)
-            if rsid == 7:
+            if rsid == 2:
+                rp = roff
+                raw_import_count, rp = read_uleb(raw, rp)
+            elif rsid == 7:
                 raw_exports = parse_export_section(raw, (7, roff, rsize))
                 break
             roff += rsize
         if raw_exports is None:
             print("WARN: raw wasm has no export section")
 
-    export_fix = append_exports(data, sections, wanted, raw_exports)
+    # bindgen 侧导入数
+    import_sec2 = next((s for s in sections if s[0] == 2), None)
+    bindgen_import_count = read_uleb(data, import_sec2[1])[0] if import_sec2 else 0
+
+    export_fix = append_exports(data, sections, wanted, raw_exports, raw_import_count, bindgen_import_count)
     if export_fix:
         payload, added = export_fix
         print("re-added exports:", ", ".join(added))
