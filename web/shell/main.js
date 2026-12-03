@@ -49,7 +49,7 @@ class ExitSignal extends Error {
 
 // ---------------------------------------------------------------- 内存与导入
 // 链接参数固定 initial-memory=268435456（4096 页）、max 4 GiB；共享内存导入须精确匹配。
-const memory = new WebAssembly.Memory({ initial: 4096, maximum: 65536, shared: true });
+let memory = new WebAssembly.Memory({ initial: 8192, maximum: 65536, shared: true });
 const enc = new TextEncoder();
 const dec = new TextDecoder('utf-8', { fatal: false });
 
@@ -235,11 +235,27 @@ async function boot() {
       sr: { sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn: (tid) => spawnFn(tid) },
     });
 
-    // 实例化（胶水补丁已把 __wbindgen_start 从 finalize 中移出）
-    const imports = glue.getImports();
-    imports['./sunrise_client_bg.js'].memory = memory; // bindgen 从自身模块导入共享内存
-    const instance = new WebAssembly.Instance(module, imports);
+    // 实例化（胶水补丁已把 __wbindgen_start 从 finalize 中移出）。
+    // wasm-ld 对 --initial-memory 有 +1 页的怪癖：从 LinkError 里解析真实页数并重建内存。
+    let instance = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      setSrContext({ memory, write: hostWrite, exit: (c) => { throw new ExitSignal(c); }, spawn: null });
+      const imports = glue.getImports();
+      imports['./sunrise_client_bg.js'].memory = memory; // bindgen 从自身模块导入共享内存
+      try {
+        instance = new WebAssembly.Instance(module, imports);
+        break;
+      } catch (e) {
+        const m = /declared initial of (\d+)/.exec(e && e.message ? e.message : '');
+        if (!m || attempt === 2) throw e;
+        const pages = Number(m[1]);
+        console.log(`[壳] 内存页数需 ${pages}，重建共享内存`);
+        memory = new WebAssembly.Memory({ initial: pages, maximum: 65536, shared: true });
+      }
+    }
     const g = instance.exports;
+    setSrContext({ memory, spawn: (tid) => spawnFn(tid) });
+    spawnFn = makeSpawn(module);
     wasmExports = g;
     setSrContext({ spawn: (tid) => spawnFn(tid) });
     spawnFn = makeSpawn(module);
