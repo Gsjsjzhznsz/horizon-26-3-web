@@ -337,7 +337,10 @@ async function boot() {
     if (tar) {
       setProgress(48, `解压完成（${(tar.length / 1048576).toFixed(1)} MB），播种 VFS…`);
       const tp = writeScratch(g, tar);
-      const pp = seedStr(g, '/');
+      // 引擎的资源根目录是 cwd 相对的 .local/sunrise-client/<版本>（launch_options.rs），
+      // 而壳层的 cwd 是 /tmp/sunrise —— tar 条目（.local/...）必须播种到该前缀下，
+      // 否则引擎在 /tmp/sunrise/.local/... 找不到 sunrise-resources.json（preflight 失败）。
+      const pp = seedStr(g, '/tmp/sunrise');
       if (g.sr_vfs_seed_sealed(pp.p, pp.n, tp, tar.length) !== 0) {
         throw new Error('boot.tar.gz 播种失败（tar 解析错误）');
       }
