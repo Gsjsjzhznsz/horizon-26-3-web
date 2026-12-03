@@ -83,6 +83,8 @@ jobs:
           p = 'web/shell/out/sunrise_client.js'
           s = open(p, encoding='utf-8').read()
           s = s.replace('    wasm.__wbindgen_start();\n', '')
+          s = s.replace('const imports = __wbg_get_imports();',
+                        'const imports = Object.assign(__wbg_get_imports(), globalThis.__sunriseImports());')
           s = s.replace('export { initSync, __wbg_init as default };',
                         'export { initSync, __wbg_init as default, __wbg_get_imports as getImports };')
           open(p, 'w', encoding='utf-8').write(s)
