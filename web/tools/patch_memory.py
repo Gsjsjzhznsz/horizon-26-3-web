@@ -167,9 +167,10 @@ def append_exports(data, sections, wanted, raw_exports, func_delta):
     all_entries = bytearray(bytes(data[ep:export_sec[1] + export_sec[2]]))
     all_entries += entries
 
-    # 按名字去重（保留首个），确保输出无重名
+    # 按名字去重（保留最后一条：补丁追加的权威条目覆盖 bindgen 的错误条目）
     dedup = bytearray()
-    seen = set()
+    last = {}
+    order = []
     o = 0
     while o < len(all_entries):
         start = o
@@ -177,11 +178,15 @@ def append_exports(data, sections, wanted, raw_exports, func_delta):
         name = bytes(all_entries[o:o + nl])
         o += nl + 1
         _idx, o = read_uleb(all_entries, o)
-        if name in seen:
-            print(f"dedupe: dropping duplicate export {name.decode()!r}")
-            continue
-        seen.add(name)
-        dedup += all_entries[start:o]
+        entry = bytes(all_entries[start:o])
+        if name in last:
+            order[last[name]] = None
+            print(f"dedupe: replacing earlier export {name.decode()!r}")
+        last[name] = len(order)
+        order.append(entry)
+    for e in order:
+        if e is not None:
+            dedup += e
 
     payload = bytearray(write_uleb(len(seen)))
     payload += dedup
