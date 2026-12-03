@@ -26,7 +26,14 @@ impl InstanceDirectory {
             use std::os::windows::ffi::OsStrExt;
             Some(Self::Windows(path.as_os_str().encode_wide().collect()))
         }
-        #[cfg(not(any(unix, windows)))]
+        // wasm32 (the web build): the patched std's OsStr carries the VFS's UTF-8 path
+        // bytes exactly, so the byte-preserving Unix value is lossless here too. Returning
+        // None would panic every mod registration (`install_registration_data`).
+        #[cfg(all(target_arch = "wasm32", not(any(unix, windows))))]
+        {
+            Some(Self::Unix(path.as_os_str().as_encoded_bytes().to_vec()))
+        }
+        #[cfg(not(any(unix, windows, target_arch = "wasm32")))]
         {
             let _ = path;
             None
@@ -42,7 +49,15 @@ impl InstanceDirectory {
                 use std::os::unix::ffi::OsStrExt;
                 Some(std::ffi::OsStr::from_bytes(bytes).into())
             }
-            #[cfg(not(unix))]
+            // wasm32: the VFS stores UTF-8 paths, so a value captured on this target
+            // always converts back; a value handed over from a real Unix host has no
+            // meaning here and yields None.
+            #[cfg(all(target_arch = "wasm32", not(unix)))]
+            Self::Unix(bytes) => {
+                let utf8 = String::from_utf8(bytes.clone()).ok()?;
+                Some(std::ffi::OsStr::new(&utf8).into())
+            }
+            #[cfg(not(any(unix, target_arch = "wasm32")))]
             Self::Unix(_) => None,
             #[cfg(windows)]
             Self::Windows(units) => {
