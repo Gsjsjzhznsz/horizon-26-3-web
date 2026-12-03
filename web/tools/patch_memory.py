@@ -78,9 +78,22 @@ def append_exports(data, sections, wanted, raw_exports=None):
     wanted: list of (export_name, kind, wasm_name) resolved via name section."""
     funcs, globals_ = parse_name_section(data, sections)
     raw_map = {name: (kind, idx) for name, kind, idx in (raw_exports or [])}
+    # 已有导出名（bindgen 在保留内存导入时会保留更多导出）——跳过，避免重名
+    ep0 = export_sec[1]
+    ecount0, ep0 = read_uleb(data, ep0)
+    existing = set()
+    for _ in range(ecount0):
+        nl, ep0 = read_uleb(data, ep0)
+        existing.add(data[ep0:ep0 + nl].decode("utf-8", "replace"))
+        ep0 += 1
+        ep0 += 1  # kind
+        _idx, ep0 = read_uleb(data, ep0)
     entries = bytearray()
     added = []
     for export_name, kind, wasm_name in wanted:
+        if export_name in existing:
+            print(f"skip {export_name}: already exported")
+            continue
         idx = None
         if export_name in raw_map:
             kind, idx = raw_map[export_name]

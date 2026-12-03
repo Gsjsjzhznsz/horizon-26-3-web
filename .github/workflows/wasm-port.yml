@@ -36,6 +36,13 @@ jobs:
         with:
           ref: wasm-port
 
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: wasm-port-${{ hashFiles('Cargo.lock') }}-r2
+
       - name: Install nightly-2026-10-14 with rust-src + wasm32
         run: |
           rustup toolchain install nightly-2026-10-14 --profile minimal \
