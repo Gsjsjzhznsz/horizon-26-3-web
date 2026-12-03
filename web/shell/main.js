@@ -71,7 +71,8 @@ function makeSpawn(module) {
 }
 
 function hostWrite(fd, ptr, len) {
-  const s = dec.decode(new Uint8Array(memory.buffer, ptr, len));
+  // SAB 视图不能直接 decode —— 拷贝一份（panic 输出路径也会走到这里）。
+  const s = dec.decode(new Uint8Array(memory.buffer, ptr, len).slice());
   if (fd === 1) console.log(s.trimEnd()); else console.warn(s.trimEnd());
   logLine(s);
   return len;
@@ -230,7 +231,8 @@ let spawnFn = () => -1;
 async function boot() {
   try {
     setProgress(8, '加载 WASM 模块…');
-    const wasmUrl = new URL('./out/sunrise_client_bg.wasm', import.meta.url).href;
+    // 缓存穿透：调试期用时间戳；交付版可换成构建哈希。
+    const wasmUrl = new URL(`./out/sunrise_client_bg.wasm?t=${Date.now()}`, import.meta.url).href;
     const bytes = await (await fetch(wasmUrl)).arrayBuffer();
     const module = await WebAssembly.compile(bytes);
     setProgress(16, `模块已编译（${(bytes.byteLength / 1048576).toFixed(1)} MB）`);

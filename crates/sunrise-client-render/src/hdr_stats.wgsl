@@ -19,6 +19,11 @@ struct Params {
     // threshold lies, for bright parts and for all over (hdr.rs `Masks`).
     parts: f32,
     whole: f32,
+    // GLES3/WebGL2 devices (the web port) reject uniform buffer bindings
+    // whose size is not a multiple of 16 bytes. The Rust side already
+    // uploads a 16-byte buffer; declare the padding so validation passes
+    // without DownlevelFlags::BUFFER_BINDINGS_NOT_16_BYTE_ALIGNED.
+    _pad: vec2<f32>,
 };
 @group(0) @binding(8) var<uniform> params: Params;
 
