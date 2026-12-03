@@ -70,8 +70,8 @@ jobs:
       - name: wasm-bindgen --target web
         run: |
           mkdir -p web/shell/out
-          /tmp/wasm-bindgen --target web --out-dir web/shell/out \
-            target/wasm32-unknown-unknown/debug/sunrise_client.wasm
+          /tmp/wasm-bindgen --target web --out-dir web/shell/out --out-name sunrise_client \
+            target/wasm32-unknown-unknown/debug/sunrise-client.wasm
           ls -la web/out
 
       - name: Upload artifact
