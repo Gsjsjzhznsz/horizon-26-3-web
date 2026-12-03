@@ -139,23 +139,21 @@ def append_exports(data, sections, wanted, raw_exports, func_delta):
             print(f"skip {export_name}: already exported")
             continue
         idx = None
-        if export_name in raw_map:
+        # 优先 bindgen 输出的 name section（权威）；raw+delta 兜底
+        if kind == 0x00 and wasm_name in funcs:
+            idx = funcs[wasm_name]
+            added.append(f"{export_name}=func[{idx}] (name)")
+        elif kind == 0x03 and wasm_name in globs:
+            idx = globs[wasm_name]
+            added.append(f"{export_name}=global[{idx}] (name)")
+        elif export_name in raw_map:
             kind, idx = raw_map[export_name]
             if kind == 0x00:
                 idx = idx + func_delta
-            added.append(f"{export_name}={kind_name(kind)}[{idx}]")
-        elif kind == 0x00:
-            idx = next((i for i, n in funcs.items() if n == wasm_name), None)
-            if idx is None:
-                print(f"WARN: cannot resolve func {wasm_name!r} in name section")
-                continue
-            added.append(f"{export_name}=func[{idx}]")
+            added.append(f"{export_name}={kind_name(kind)}[{idx}] (raw)")
         else:
-            idx = next((i for i, n in globs.items() if n == wasm_name), None)
-            if idx is None:
-                print(f"WARN: cannot resolve global {wasm_name!r} in name section")
-                continue
-            added.append(f"{export_name}=global[{idx}]")
+            print(f"WARN: cannot resolve {export_name!r}")
+            continue
         entries += write_uleb(len(export_name)) + export_name.encode()
         entries.append(kind)
         entries += write_uleb(idx)
