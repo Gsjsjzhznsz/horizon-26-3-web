@@ -367,8 +367,12 @@ async function boot() {
         g.sr_env_seed(a.p, a.n, b.p, b.n);
       }
       // 引擎的参数解析器对未知参数直接报错（launch_options.rs: unknown option），
-      // 且没有 --mobile 选项：触屏适配全部由壳层 HUD 完成，argv 与桌面保持一致。
-      const args = '/sunrise-client\0';
+      // 且没有 --mobile 选项：触屏适配全部由壳层 HUD 完成。
+      // 触屏设备把渲染距离压到 4（默认 12）：世界内存随距离平方涨，手机
+      // 浏览器难以为 512MB 共享堆扩容（grow 直接 RangeError），压缩半径
+      // 让启动全程留在初始堆内。桌面保持默认 12。
+      const argv = IS_TOUCH ? ['/sunrise-client', '--radius', '4'] : ['/sunrise-client'];
+      const args = argv.join('\0') + '\0';
       const a = seedStr(g, args);
       g.sr_args_seed(a.p, a.n);
       const c = seedStr(g, '/tmp/sunrise');
@@ -404,6 +408,7 @@ async function boot() {
     }
   } catch (e) {
     console.error(e);
+    try { if (memory) e.message = `${e.message}\n[wasm 堆 ${(memory.buffer.byteLength / 1048576) | 0} MB]`; } catch { /* buffer 已分离时忽略 */ }
     showRetry(e);
   }
 }
