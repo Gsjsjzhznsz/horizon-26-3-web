@@ -1,0 +1,85 @@
+name: wasm-port
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [wasm-port]
+    paths:
+      - 'crates/**'
+      - 'third_party/**'
+      - 'web/**'
+      - '.cargo/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/wasm-port.yml'
+
+concurrency:
+  group: wasm-port-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      RUSTC_BOOTSTRAP: '1'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: 'false'
+      CARGO_PROFILE_DEV_PANIC: 'abort'
+      CARGO_PROFILE_DEV_DEBUG_ASSERTIONS: 'false'
+      CARGO_PROFILE_DEV_OVERFLOW_CHECKS: 'false'
+      RUSTFLAGS: '-Zthreads=2'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: wasm-port
+
+      - name: Install nightly-2026-10-14 with rust-src + wasm32
+        run: |
+          rustup toolchain install nightly-2026-10-14 --profile minimal \
+            --component rust-src --target wasm32-unknown-unknown
+          rustup default nightly-2026-10-14
+
+      - name: Apply std wasm patch
+        run: |
+          SYSROOT="$(rustc --print sysroot)"
+          python3 web/patch/patch-std.py "$SYSROOT/lib/rustlib/src/rust/library/std/src"
+
+      - name: Build sunrise-client.wasm
+        run: |
+          cargo build -j 4 --target wasm32-unknown-unknown \
+            -p sunrise-game --bin sunrise-client \
+            --no-default-features --features audio \
+            -Z build-std=std,panic_abort
+          ls -la target/wasm32-unknown-unknown/debug/*.wasm
+
+      - name: Install wasm-bindgen-cli 0.2.129 (prebuilt)
+        run: |
+          URL="https://github.com/rustwasm/wasm-bindgen/releases/download/0.2.129/wasm-bindgen-0.2.129-x86_64-unknown-linux-musl.tar.gz"
+          if ! curl -sfL -o /tmp/wbg.tgz "$URL"; then
+            echo "prebuilt tarball missing; falling back to cargo install"
+            cargo install wasm-bindgen-cli --version 0.2.129 --locked
+            cp "$HOME/.cargo/bin/wasm-bindgen" /tmp/
+          else
+            tar -xzf /tmp/wbg.tgz -C /tmp
+            cp /tmp/wasm-bindgen-0.2.129-x86_64-unknown-linux-musl/wasm-bindgen /tmp/
+          fi
+          chmod +x /tmp/wasm-bindgen
+          /tmp/wasm-bindgen --version
+
+      - name: wasm-bindgen --target web
+        run: |
+          mkdir -p web/out
+          /tmp/wasm-bindgen --target web --out-dir web/out \
+            target/wasm32-unknown-unknown/debug/sunrise_client.wasm
+          ls -la web/out
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sunrise-wasm-debug
+          path: |
+            web/out/sunrise_client.wasm
+            web/out/sunrise_client.js
+            web/out/sunrise_client_bg.wasm.d.ts
+          retention-days: 30

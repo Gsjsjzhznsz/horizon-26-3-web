@@ -125,3 +125,15 @@ python3 web/patch-std.py /home/z/my-project/tools/nightly/tool/lib/rustlib/src/r
 - **幸存**：GitHub 远端 `wasm-port`（28 提交全量源码 + 全部适配）、`tmp/sunrise-src` 工作树（本轮已从重根化历史恢复）、`tmp/sunrise-target` 1.1G wasm32 编译缓存、本文档。
 - **重建顺序**：rustup 装 nightly-2026-10-14（rust-src + wasm32-unknown-unknown）→ **按本文档设计重写 std wasm 补丁（全部源文件入仓 `web/patch/`，随 git 永久固化，不再只放 download/）** → 重做 spike 验证（SPIKE-OK）→ `cargo build` 链接 wasm → wasm-bindgen → 全新 JS 壳 → 交付。
 - **防丢策略（用户硬性要求）**：此后每个里程碑立即 `git commit + push`；std 补丁、spike、JS 壳、构建脚本全部进仓库，不再只存 download/ 或 tmp/。
+
+## 第五轮会话（2026-12-03）：std 补丁重写完成 SPIKE-OK；sunrise 构建受 4GB 沙箱墙限制转 GitHub Actions
+
+1. **工具链重建**：rustup 装 nightly-2026-10-14（rust-src+wasm32）到 `tools/rustup|cargo`；脚本 `web/setup-toolchain.sh` 可重放。
+2. **std wasm 补丁全量重写并 git 固化**（`web/patch/`，提交 6b989e0c）：
+   - `sys/pal/wasm/{mod,abi,vfs}.rs` + `sys/{args,env,fs,paths,stdio,time,thread}/wasm.rs` + `sys/exit.rs` wasm arm；patch-std.py 幂等应用（锚点断言）。
+   - abi：`sr` 导入模块（now/epoch/write/exit/thread_spawn）+ 导出（VFS 播种、env/args/cwd 播种、sr_tls_alloc/sr_stack_base/sr_stack_size/sr_thread_entry）；32 worker 槽 × 1MiB 栈池 + 64KiB TLS 池；join 用原子 wait 轮询。
+   - vfs：Rust 堆共享内存 VFS（Mutex），tar 播种（ustar+GNU longname）、.sr-* 隐藏、mkdir 父缺失→NotFound、rename 递归重路径、dump 序列化。
+   - spike（`web/spike/` + tmp/spike）：Node 运行器，内存导入在 `env` 模块（wasm-ld 默认），入口导出为 `main`（非 _start），主实例 sp 下移 64KB 保护 worker start 帧；**SPIKE-OK**（fs 读写/mkdir/重命名/隐藏过滤/canonicalize/copy、4 线程计数 join、worker 内 fs、双时钟、env/args/cwd）。
+3. **sunrise wasm32 构建**：`cargo check` 全绿（7m08s）；`cargo build` 在 sunrise-sim/gameplay 反复被沙箱 OOM 杀（cgroup 4GB，gameplay 峰值 ~3.5GB：typeck+0.6G、borrowck+0.7G、mono 收集+1.2G、metadata 编码+1.4G）。已尝试且无效：-j1、debuginfo=0、panic=abort、debug-assertions/overflow-checks=false、-Zthreads=1、mir-opt=0、malloc 调优；swap 被沙箱禁止。
+4. **转向 GitHub Actions 构建**：`.github/workflows/wasm-port.yml`（ubuntu-latest 16GB：装 nightly-2026-10-14 → patch-std.py → cargo build → wasm-bindgen 0.2.129 预编译 → 上传 artifact）。本沙箱继续负责 JS 壳/验证/交付。
+5. 教训：本沙箱 2 核 4GB 无 swap，巨型 crate（>10 万行、重泛型）链接构建不可行；工具链/产物注意磁盘（10GB 上限，多套指纹产物会撑爆，已发生 2 次）。
