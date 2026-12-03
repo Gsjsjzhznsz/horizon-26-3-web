@@ -78,6 +78,9 @@ def append_exports(data, sections, wanted, raw_exports=None):
     wanted: list of (export_name, kind, wasm_name) resolved via name section."""
     funcs, globals_ = parse_name_section(data, sections)
     raw_map = {name: (kind, idx) for name, kind, idx in (raw_exports or [])}
+    export_sec = next((s for s in sections if s[0] == 7), None)
+    if export_sec is None:
+        sys.exit("no export section found")
     # 已有导出名（bindgen 在保留内存导入时会保留更多导出）——跳过，避免重名
     ep0 = export_sec[1]
     ecount0, ep0 = read_uleb(data, ep0)
@@ -112,16 +115,14 @@ def append_exports(data, sections, wanted, raw_exports=None):
         entries += write_uleb(idx)
         added.append(f"{export_name}={kind_name}[{idx}]")
     if not added:
+        print("exports already complete; nothing to add")
         return None
-    export_sec = next((s for s in sections if s[0] == 7), None)
-    if export_sec is None:
-        sys.exit("no export section found")
     ep = export_sec[1]
     ecount, ep = read_uleb(data, ep)
     payload = bytearray(write_uleb(ecount + len(added)))
     payload += bytes(data[ep:export_sec[1] + export_sec[2]])
     payload += entries
-    return export_sec, payload, added
+    return payload, added
 
 
 def parse_export_section(data, sec):
@@ -168,13 +169,11 @@ def main():
     memory_sec = next((s for s in sections if s[0] == 5), None)
 
     # bindgen 行为随输入而变：保留内存导入（无声明段）时跳过内存部分
-    convert_memory = memory_sec is not None
+    convert_memory = memory_sec is not None and read_uleb(data, memory_sec[1])[0] == 1
     import_payload = None
     if convert_memory:
         mp = memory_sec[1]
         count, mp = read_uleb(data, mp)
-        if count != 1:
-            sys.exit(f"expected exactly 1 declared memory, found {count}")
         old_flags = data[mp]
         print(f"declared memory flags: {old_flags:#04x} (bindgen replaced the linker import)")
 
@@ -231,7 +230,7 @@ def main():
 
     export_fix = append_exports(data, sections, wanted, raw_exports)
     if export_fix:
-        export_sec, payload, added = export_fix
+        payload, added = export_fix
         print("re-added exports:", ", ".join(added))
 
     out = bytearray(data[:8])
