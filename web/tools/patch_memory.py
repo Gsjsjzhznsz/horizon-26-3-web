@@ -243,7 +243,7 @@ def main():
 
     with open(dst, "wb") as f:
         f.write(out)
-    print(f"OK: wrote {dst} ({len(out)} bytes, import 'env.{field}' restored, shared={bool(shared)})")
+    print(f"OK: wrote {dst} ({len(out)} bytes)")
 
 
 if __name__ == "__main__":
