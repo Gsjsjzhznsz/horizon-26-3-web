@@ -76,6 +76,13 @@ jobs:
             target/wasm32-unknown-unknown/release/sunrise-client.wasm
           ls -la web/shell/out
 
+      - name: Restore linker exports & shared memory import
+        run: |
+          cp target/wasm32-unknown-unknown/release/sunrise-client.wasm /tmp/raw.wasm
+          python3 web/tools/patch_memory.py web/shell/out/sunrise_client_bg.wasm \
+            web/shell/out/sunrise_client_bg.wasm --raw=/tmp/raw.wasm
+          node -e "const fs=require('fs');WebAssembly.compile(fs.readFileSync('web/shell/out/sunrise_client_bg.wasm')).then(m=>{const im=WebAssembly.Module.imports(m);const mem=im.find(i=>i.kind==='memory');if(!mem||mem.module!=='env')throw new Error('memory import missing');const names=WebAssembly.Module.exports(m).map(e=>e.name);for(const n of ['__wasm_init_tls','__stack_pointer','__tls_base','__tls_size','__tls_align'])if(!names.includes(n))throw new Error('missing export '+n);console.log('wasm surgery verified')})"
+
       - name: Patch glue (defer __wbindgen_start, export getImports)
         run: |
           python3 - <<'PY'

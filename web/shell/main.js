@@ -276,6 +276,15 @@ async function boot() {
       g.sr_seed_free(tp, tar.length);
     }
 
+    // 游戏目录（日志/存档/崩溃报告所在）
+    {
+      for (const d of ['/tmp/sunrise', '/tmp/sunrise/logs', '/tmp/sunrise/crash-reports',
+                       '/tmp/sunrise/saves', '/home/player']) {
+        const p = seedStr(g, d);
+        g.sr_vfs_seed_dir(p.p, p.n);
+      }
+    }
+
     // env / args / cwd
     setProgress(62, '播种环境与参数…');
     {
@@ -292,7 +301,7 @@ async function boot() {
       const args = IS_TOUCH ? '/sunrise-client\0--mobile\0' : '/sunrise-client\0';
       const a = seedStr(g, args);
       g.sr_args_seed(a.p, a.n);
-      const c = seedStr(g, '/');
+      const c = seedStr(g, '/tmp/sunrise');
       g.sr_env_cwd(c.p, c.n);
     }
 
