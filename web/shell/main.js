@@ -230,20 +230,23 @@ async function boot() {
     const module = await WebAssembly.compile(bytes);
     setProgress(16, `模块已编译（${(bytes.byteLength / 1048576).toFixed(1)} MB）`);
 
-    // 注入 glue 的 imports 合并钩子（胶水补丁会把 sr 合入导入对象）
+    // 注入 glue 的 imports 合并钩子（保留兼容旧胶水；新胶水由下方手动合并）
     globalThis.__sunriseImports = () => ({
       sr: { sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn: (tid) => spawnFn(tid) },
     });
 
-    // 实例化（胶水补丁已把 __wbindgen_start 从 finalize 中移出）。
+    // 实例化（手动路径，不走 initSync——start 链必须等播种完成后再由我们调用）。
     // wasm-ld 对 --initial-memory 有 +1 页的怪癖：从 LinkError 里解析真实页数并重建内存。
     let instance = null;
     for (let attempt = 0; attempt < 3; attempt++) {
       setSrContext({ memory, write: hostWrite, exit: (c) => { throw new ExitSignal(c); }, spawn: null });
-      const imports = glue.getImports();
+      const imports = glue.getImports(memory);
       imports['./sunrise_client_bg.js'].memory = memory; // bindgen 从自身模块导入共享内存
+      imports.sr = { sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn: (tid) => spawnFn(tid) };
       try {
-        instance = new WebAssembly.Instance(module, imports);
+        // 主线程对 >8MB 共享内存禁止同步实例化，必须用异步 instantiate。
+        // （传入 Module 时 Promise 直接解析为 Instance。）
+        instance = await WebAssembly.instantiate(module, imports);
         break;
       } catch (e) {
         const m = /declared initial of (\d+)/.exec(e && e.message ? e.message : '');
@@ -253,7 +256,7 @@ async function boot() {
         memory = new WebAssembly.Memory({ initial: pages, maximum: 65536, shared: true });
       }
     }
-    const g = instance.exports;
+    const g = glue.adoptInstance(instance, module);
     setSrContext({ memory, spawn: (tid) => spawnFn(tid) });
     spawnFn = makeSpawn(module);
     wasmExports = g;

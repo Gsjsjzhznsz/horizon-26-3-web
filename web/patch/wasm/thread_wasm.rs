@@ -49,6 +49,17 @@ pub fn sleep(dur: Duration) {
     #[cfg(target_arch = "wasm64")]
     use core::arch::wasm64 as wasm;
 
+    // SR_WASM_PATCH: browsers forbid Atomics.wait on the main thread (tid 0),
+    // so the main thread spins on a wall-clock deadline instead. Workers keep
+    // the real atomic-wait sleep.
+    if abi::current_tid() == 0 {
+        let target = crate::time::Instant::now() + dur;
+        while crate::time::Instant::now() < target {
+            core::hint::spin_loop();
+        }
+        return;
+    }
+
     // Use an atomic wait to block the current thread artificially with a
     // timeout listed. Note that we should never be notified (return value
     // of 0) or our comparison should never fail (return value of 1) so we

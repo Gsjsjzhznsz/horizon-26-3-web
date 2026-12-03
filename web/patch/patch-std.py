@@ -91,6 +91,47 @@ EDITS = [
      '            crate::sys::pal::wasm::abi::host_exit(code)\n'
      '        }\n'
      "        _ => {\n            let _ = code;\n            crate::intrinsics::abort_immediate()\n        }"),
+    # futex wait: browsers forbid Atomics.wait on the main thread (tid 0).
+    # Main thread spin-polls the futex value with a wall-clock deadline;
+    # workers keep the real atomic wait.
+    ("sys/sync/futex/wasm.rs",
+     'pub fn futex_wait(futex: &Atomic<u32>, expected: u32, timeout: Option<Duration>) -> bool {\n'
+     '    let timeout = timeout.and_then(|t| t.as_nanos().try_into().ok()).unwrap_or(-1);\n'
+     '    unsafe {\n'
+     '        wasm::memory_atomic_wait32(\n'
+     '            futex as *const Atomic<u32> as *mut i32,\n'
+     '            expected as i32,\n'
+     '            timeout,\n'
+     '        ) < 2\n'
+     '    }\n'
+     '}',
+     'pub fn futex_wait(futex: &Atomic<u32>, expected: u32, timeout: Option<Duration>) -> bool {\n'
+     '    // SR_WASM_PATCH: browsers forbid Atomics.wait on the main thread\n'
+     '    // (tid 0). There we spin-poll the futex value with a wall-clock\n'
+     '    // deadline; workers keep the real atomic wait.\n'
+     '    if crate::sys::pal::wasm::abi::current_tid() == 0 {\n'
+     '        let deadline = timeout.map(|t| crate::time::Instant::now() + t);\n'
+     '        loop {\n'
+     '            if futex.load(crate::sync::atomic::Ordering::Acquire) != expected {\n'
+     '                return true;\n'
+     '            }\n'
+     '            if let Some(d) = deadline {\n'
+     '                if crate::time::Instant::now() >= d {\n'
+     '                    return false;\n'
+     '                }\n'
+     '            }\n'
+     '            core::hint::spin_loop();\n'
+     '        }\n'
+     '    }\n'
+     '    let timeout = timeout.and_then(|t| t.as_nanos().try_into().ok()).unwrap_or(-1);\n'
+     '    unsafe {\n'
+     '        wasm::memory_atomic_wait32(\n'
+     '            futex as *const Atomic<u32> as *mut i32,\n'
+     '            expected as i32,\n'
+     '            timeout,\n'
+     '        ) < 2\n'
+     '    }\n'
+     '}'),
 ]
 
 

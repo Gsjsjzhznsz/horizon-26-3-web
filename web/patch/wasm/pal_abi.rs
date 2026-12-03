@@ -295,6 +295,14 @@ pub fn join_thread(tid: u32) {
                 return;
             }
             SLOT_RUNNING => {
+                // SR_WASM_PATCH: browsers forbid Atomics.wait on the main
+                // thread (tid 0) -- spin-poll instead. Workers keep the real
+                // atomic wait (20ms poll).
+                if current_tid() == 0 {
+                    #[cfg(target_arch = "wasm32")]
+                    core::hint::spin_loop();
+                    continue;
+                }
                 #[cfg(target_arch = "wasm32")]
                 unsafe {
                     core::arch::wasm32::memory_atomic_wait32(
@@ -334,7 +342,14 @@ pub extern "C" fn sr_tls_alloc(size: u32) -> *mut u8 {
 }
 
 pub fn yield_now() {
-    // wasm has no sched_yield; a zero-timeout wait is a no-op
+    // SR_WASM_PATCH: browsers forbid Atomics.wait on the main thread (even
+    // with a zero timeout). Main thread: a pure spin hint. Workers: the
+    // zero-timeout wait (a no-op that still reaches the scheduler).
+    if current_tid() == 0 {
+        #[cfg(target_arch = "wasm32")]
+        core::hint::spin_loop();
+        return;
+    }
     #[cfg(target_arch = "wasm32")]
     unsafe {
         let mut x: u32 = 0;
