@@ -119,9 +119,25 @@ def append_exports(data, sections, wanted, raw_exports=None):
         return None
     ep = export_sec[1]
     ecount, ep = read_uleb(data, ep)
-    payload = bytearray(write_uleb(ecount + len(added)))
-    payload += bytes(data[ep:export_sec[1] + export_sec[2]])
-    payload += entries
+    all_entries = bytearray(bytes(data[ep:export_sec[1] + export_sec[2]]))
+    all_entries += entries
+    # 按名字去重（保留首个），无论前面解析是否漏看都保证输出无重名
+    dedup = bytearray()
+    seen = set()
+    o = 0
+    while o < len(all_entries):
+        entry_start = o
+        nl, o = read_uleb(all_entries, o)
+        name = bytes(all_entries[o:o + nl])
+        o += nl + 1  # kind
+        _idx, o = read_uleb(all_entries, o)
+        if name in seen:
+            print(f"dedupe: dropping duplicate export {name!r}")
+            continue
+        seen.add(name)
+        dedup += all_entries[entry_start:o]
+    payload = bytearray(write_uleb(len(seen)))
+    payload += dedup
     return payload, added
 
 
