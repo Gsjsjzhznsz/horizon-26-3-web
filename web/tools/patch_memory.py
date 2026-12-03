@@ -188,7 +188,8 @@ def append_exports(data, sections, wanted, raw_exports, func_delta):
         if e is not None:
             dedup += e
 
-    payload = bytearray(write_uleb(len(seen)))
+    kept = sum(1 for e in order if e is not None)
+    payload = bytearray(write_uleb(kept))
     payload += dedup
     return payload, added
 
