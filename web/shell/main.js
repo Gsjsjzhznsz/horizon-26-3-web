@@ -209,6 +209,18 @@ function initHud(canvas) {
   } else {
     canvas.addEventListener('click', () => canvas.requestPointerLock?.());
   }
+  // 画布绘制缓冲随窗口缩放（winit 监听 canvas 尺寸变化配置 surface）。
+  const sizeCanvas = () => {
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.max(1, Math.round(canvas.clientWidth * dpr));
+    const h = Math.max(1, Math.round(canvas.clientHeight * dpr));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+  };
+  window.addEventListener('resize', sizeCanvas);
+  sizeCanvas();
   let frames = 0, last = performance.now();
   const tick = () => {
     frames++;
@@ -345,20 +357,28 @@ async function boot() {
     initHud(document.getElementById('canvas'));
 
     // rt 启动。注意：wasm-ld 的 start 链会一路调用到 main——游戏的整个
-    // 生命周期都在 __wbindgen_start 内运行，退出通过 sr_exit 抛出。
+    // 生命周期都在 __wbindgen_start 内运行；winit 的 Web 事件循环用 JS
+    // 异常做控制流（良性），退出通过 sr_exit 抛出。
     try {
       g.__wbindgen_start();
-      console.log('[壳] 游戏已完整运行结束');
+      setProgress(100, '游戏已退出。');
+      await persistSave(g);
     } catch (e) {
       if (e instanceof ExitSignal) {
-        console.log('[壳] 游戏退出，代码', e.code, '\n', e && e.stack || '');
+        console.log('[壳] 游戏退出，代码', e.code, '\n', (e && e.stack) || '');
         if (e.code !== 0) throw new Error(`进程异常退出，代码 ${e.code}`);
+        setProgress(100, '游戏已退出。');
+        await persistSave(g);
+      } else if (/Using exceptions for control flow/.test(String((e && e.message) || e))) {
+        // winit 用 JS 异常解栈跨越事件循环边界，下一帧由它自己重新捕获。
+        // 游戏正在运行：切换到游戏态，不落盘、不报错。
+        console.log('[壳] 游戏进入事件循环（winit 控制流异常，属正常）');
+        window.SRShell?.showGame?.();
+        return;
       } else {
         throw e;
       }
     }
-    setProgress(100, '游戏已退出。');
-    await persistSave(g);
   } catch (e) {
     console.error(e);
     showRetry(e);
