@@ -29,6 +29,8 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG_ASSERTIONS: 'false'
       CARGO_PROFILE_DEV_OVERFLOW_CHECKS: 'false'
       RUSTFLAGS: '-Zthreads=2'
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_PANIC: 'abort'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -47,11 +49,11 @@ jobs:
 
       - name: Build sunrise-client.wasm
         run: |
-          cargo build -j 4 --target wasm32-unknown-unknown \
+          cargo build -j 4 --release --target wasm32-unknown-unknown \
             -p sunrise-game --bin sunrise-client \
             --no-default-features --features audio \
             -Z build-std=std,panic_abort
-          ls -la target/wasm32-unknown-unknown/debug/*.wasm
+          ls -la target/wasm32-unknown-unknown/release/*.wasm
 
       - name: Install wasm-bindgen-cli 0.2.129 (prebuilt)
         run: |
@@ -71,13 +73,13 @@ jobs:
         run: |
           mkdir -p web/shell/out
           /tmp/wasm-bindgen --target web --out-dir web/shell/out --out-name sunrise_client \
-            target/wasm32-unknown-unknown/debug/sunrise-client.wasm
+            target/wasm32-unknown-unknown/release/sunrise-client.wasm
           ls -la web/out
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: sunrise-wasm-debug
+          name: sunrise-wasm
           path: |
             web/shell/out/sunrise_client.wasm
             web/shell/out/sunrise_client.js
