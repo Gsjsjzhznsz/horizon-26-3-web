@@ -26,14 +26,16 @@ self.onmessage = async (e) => {
 
   const wbgStub = new Proxy({}, {
     has: () => true,
-    get: (_t, name) => (..._a) => {
-      throw new Error(`wbg 导入 "${String(name)}" 在 Worker 线程上被调用（不应发生）`);
+    get: (_t, name) => {
+      if (name === 'memory') return memory;
+      return (..._a) => {
+        throw new Error(`wbg 导入 "${String(name)}" 在 Worker 线程上被调用（不应发生）`);
+      };
     },
   });
 
   try {
     const instance = new WebAssembly.Instance(module, {
-      env: { memory },
       sr: { sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn },
       './sunrise_client_bg.js': wbgStub,
     });

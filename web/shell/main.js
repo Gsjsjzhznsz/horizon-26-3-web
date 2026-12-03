@@ -48,8 +48,8 @@ class ExitSignal extends Error {
 }
 
 // ---------------------------------------------------------------- 内存与导入
-// 链接参数固定 initial-memory=134217728（2048 页）、max 4 GiB；共享内存导入须精确匹配。
-const memory = new WebAssembly.Memory({ initial: 2048, maximum: 65536, shared: true });
+// 链接参数固定 initial-memory=268435456（4096 页）、max 4 GiB；共享内存导入须精确匹配。
+const memory = new WebAssembly.Memory({ initial: 4096, maximum: 65536, shared: true });
 const enc = new TextEncoder();
 const dec = new TextDecoder('utf-8', { fatal: false });
 
@@ -230,14 +230,16 @@ async function boot() {
     const module = await WebAssembly.compile(bytes);
     setProgress(16, `模块已编译（${(bytes.byteLength / 1048576).toFixed(1)} MB）`);
 
-    // 注入 glue 的 imports 合并钩子（胶水补丁会把 env/sr 合入导入对象）
+    // 注入 glue 的 imports 合并钩子（胶水补丁会把 sr 合入导入对象）
     globalThis.__sunriseImports = () => ({
-      env: { memory },
       sr: { sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn: (tid) => spawnFn(tid) },
     });
 
     // 实例化（胶水补丁已把 __wbindgen_start 从 finalize 中移出）
-    const g = await glue.initSync(module);
+    const imports = glue.getImports();
+    imports['./sunrise_client_bg.js'].memory = memory; // bindgen 从自身模块导入共享内存
+    const instance = new WebAssembly.Instance(module, imports);
+    const g = instance.exports;
     wasmExports = g;
     setSrContext({ spawn: (tid) => spawnFn(tid) });
     spawnFn = makeSpawn(module);
