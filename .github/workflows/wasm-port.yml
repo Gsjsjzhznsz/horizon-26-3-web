@@ -74,7 +74,7 @@ jobs:
           mkdir -p web/shell/out
           /tmp/wasm-bindgen --target web --out-dir web/shell/out --out-name sunrise_client \
             target/wasm32-unknown-unknown/release/sunrise-client.wasm
-          ls -la web/out
+          ls -la web/shell/out
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
