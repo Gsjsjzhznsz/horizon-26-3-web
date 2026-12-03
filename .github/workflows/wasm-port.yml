@@ -72,7 +72,7 @@ jobs:
       - name: wasm-bindgen --target web
         run: |
           mkdir -p web/shell/out
-          /tmp/wasm-bindgen --target web --import-memory --out-dir web/shell/out --out-name sunrise_client \
+          /tmp/wasm-bindgen --target web --out-dir web/shell/out --out-name sunrise_client \
             target/wasm32-unknown-unknown/release/sunrise-client.wasm
           ls -la web/shell/out
 
