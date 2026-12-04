@@ -91,12 +91,36 @@ const dec = new TextDecoder('utf-8', { fatal: false });
 
 const workers = [];
 const workerUrl = new URL('./worker.js', import.meta.url).href;
+// 线程生成控制块：worker 内的嵌套 spawn（资源加载的并行步骤）经消息请求页面
+// 创建 Worker，请求方在共享控制块上原子等待应答。布局：tid*2=请求位，tid*2+1=应答位。
+// SharedArrayBuffer 只在跨源隔离页面可用，故在 boot() 内（共享内存创建成功后）再建。
+let spawnCtrl = null;
+
+function ackSpawn(tid) {
+  const c = new Int32Array(spawnCtrl);
+  if (!(tid >= 1) || tid * 2 + 1 >= c.length) return;
+  try {
+    if (Atomics.load(c, tid * 2 + 1) === 0) {
+      spawnFn(tid); // 页面统一创建 Worker（与主线程直接 spawn 同一入口）
+      Atomics.store(c, tid * 2 + 1, 1);
+    }
+  } catch (err) {
+    console.warn(`[壳] 嵌套 Worker 创建失败（tid=${tid}）：${err && err.message}`);
+    Atomics.store(c, tid * 2 + 1, -1);
+  }
+  Atomics.notify(c, tid * 2 + 1); // 唤醒阻塞等待的请求方
+}
 
 function makeSpawn(module) {
   return (tid) => {
     const w = new Worker(workerUrl, { type: 'module', name: `sunrise-w${tid}` });
-    w.postMessage({ tid, module, memory });
-    w.onmessage = (e) => { if (e.data && e.data.type === 'log') logLine(e.data.text); };
+    w.postMessage({ tid, module, memory, ctrl: spawnCtrl });
+    w.onmessage = (e) => {
+      const d = e.data;
+      if (!d || typeof d !== 'object') return;
+      if (d.type === 'log') logLine(d.text);
+      else if (d.type === 'spawn-req') ackSpawn(d.tid);
+    };
     w.onerror = (e) => logLine(`[worker ${tid} 错误] ${e.message}`);
     workers.push(w);
     return 0;
@@ -105,9 +129,14 @@ function makeSpawn(module) {
 
 function hostWrite(fd, ptr, len) {
   // SAB 视图不能直接 decode —— 拷贝一份（panic 输出路径也会走到这里）。
-  const s = dec.decode(new Uint8Array(memory.buffer, ptr, len).slice());
+  // 个别引擎路径会向 stdout 写大二进制（如资源转储）：截断，保日志可用。
+  const raw = new Uint8Array(memory.buffer, ptr, len).slice();
+  let s = dec.decode(raw);
+  if (len > 4096) s = `${s.slice(0, 200)}…（二进制/超长写入已截断：${len} 字节 fd=${fd}）`;
   if (fd === 1) console.log(s.trimEnd()); else console.warn(s.trimEnd());
-  logLine(s);
+  // [w0] = 页面主线程实例（tid 0）；worker 里的输出由 worker.js 打 [wN]，
+  // 两类标签不重叠，日志里的线程归属一目了然。
+  logLine(`[w0] ${s}`);
   return len;
 }
 
@@ -288,7 +317,7 @@ async function boot() {
       }
       return await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
     }
-    const gzUrl = new URL(`./out/sunrise_client_bg.wasm.gz?v=fc7862df1519dfbb`, import.meta.url).href;
+    const gzUrl = new URL(`./out/sunrise_client_bg.wasm.gz?v=8d6df0f5acc1db96`, import.meta.url).href;
     let wasmResp = await fetch(gzUrl);
     if (!wasmResp.ok) {
       console.log('[壳] 无 .wasm.gz（HTTP ' + wasmResp.status + '），回退未压缩 .wasm（本地开发模式）');
@@ -332,6 +361,7 @@ async function boot() {
     }
     const g = glue.adoptInstance(instance, module);
     setSrContext({ memory, spawn: (tid) => spawnFn(tid) });
+    spawnCtrl = new SharedArrayBuffer(4096); // 供 worker 内嵌套 spawn 的 RPC 应答
     spawnFn = makeSpawn(module);
     wasmExports = g;
 

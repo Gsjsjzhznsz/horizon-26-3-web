@@ -4,8 +4,41 @@
 
 import { sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn } from './sr-host.js';
 
+// 线程生成控制块（main.js 随启动消息传入的 SharedArrayBuffer）：
+//   tid*2   = 请求位（请求方置 1，页面应答后清 0）
+//   tid*2+1 = 应答位（0=未应答，1=已受理，-1=受理失败）
+// 页面统一创建 Worker（日志/生命周期都挂在页面上），请求方在应答位上
+// 原子阻塞等待 —— Rust 的 spawn 语义是同步的：返回 0 表示宿主已受理。
+let ctrl = null;
+const SPAWN_TIMEOUT_MS = 60000;
+
+function spawnNested(tid) {
+  if (!ctrl) return -1; // 旧版 main.js 不传控制块：与旧行为一致，拒绝生成
+  const c = new Int32Array(ctrl);
+  if (!(tid >= 1) || tid * 2 + 1 >= c.length) return -1;
+  Atomics.store(c, tid * 2 + 1, 0); // 槽位可能被回收复用：先清旧应答
+  Atomics.store(c, tid * 2, 1);     // 置请求位（供排查：即使消息迟到也可见）
+  self.postMessage({ type: 'spawn-req', tid });
+  const deadline = Date.now() + SPAWN_TIMEOUT_MS;
+  while (Atomics.load(c, tid * 2 + 1) === 0) {
+    if (Date.now() > deadline) {
+      Atomics.store(c, tid * 2, 0);
+      console.warn(`[w${tid}] 嵌套线程生成应答超时（tid=${tid}）`);
+      return -1;
+    }
+    try {
+      Atomics.wait(c, tid * 2 + 1, 0, 500); // 阻塞等待页面应答（Worker 里允许）
+    } catch {
+      // 极少数环境不允许 wait：退化为自旋（应答位被页面原子写入，循环重查可见）
+    }
+  }
+  Atomics.store(c, tid * 2, 0);
+  return Atomics.load(c, tid * 2 + 1) === 1 ? 0 : -1;
+}
+
 self.onmessage = async (e) => {
-  const { tid, module, memory, wbgKeys } = e.data;
+  const { tid, module, memory, ctrl: ctrlBuf } = e.data;
+  ctrl = ctrlBuf || null;
 
   // 让 sr-host 的写日志进本 Worker 的控制台
   const log = (s) => self.postMessage({ type: 'log', text: `[w${tid}] ${s}` });
@@ -17,13 +50,15 @@ self.onmessage = async (e) => {
     memory,
     write: (fd, ptr, len) => {
       // SAB 视图不能直接交给 TextDecoder.decode —— 先拷贝一份。
-      const bytes = new Uint8Array(memory.buffer, ptr, len);
-      const s = new TextDecoder().decode(bytes.slice());
+      // 超长/二进制写入截断，避免日志被淹没。
+      const bytes = new Uint8Array(memory.buffer, ptr, len).slice();
+      let s = new TextDecoder().decode(bytes);
+      if (len > 4096) s = `${s.slice(0, 200)}…（二进制/超长写入已截断：${len} 字节 fd=${fd}）`;
       log(s);
       return len;
     },
     exit: (code) => self.close(),
-    spawn: () => -1,
+    spawn: spawnNested,
   });
 
   const wbgStub = new Proxy({}, {
@@ -47,7 +82,13 @@ self.onmessage = async (e) => {
     const tlsPtr = g.sr_tls_alloc(g.__tls_size.value);
     if (!tlsPtr) throw new Error(`TLS 池耗尽（tid=${tid}）`);
     g.__wasm_init_tls(tlsPtr);
-    g.__stack_pointer.value = g.sr_stack_base() + (tid - 1) * g.sr_stack_size();
+    // 栈顶：新 wasm 用 sr_thread_stack(tid)（>1MiB 的线程栈由宿主堆分配，
+    // 匹配引擎 8MiB 栈需求）；旧 wasm 无该导出，回退池槽公式。
+    const stackTop = g.sr_thread_stack
+      ? g.sr_thread_stack(tid)
+      : g.sr_stack_base() + (tid - 1) * g.sr_stack_size();
+    if (!stackTop) throw new Error(`线程栈分配失败（tid=${tid}）`);
+    g.__stack_pointer.value = stackTop;
     g.sr_thread_entry(tid);
   } catch (err) {
     log(`崩溃: ${err && err.message}`);
