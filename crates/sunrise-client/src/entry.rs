@@ -98,6 +98,16 @@ pub fn start(
         _capture,
     } = startup;
     runtime_environment::capture(&launch);
+    // SR_WASM_PATCH: build the process's lazy worker pools here, on the main
+    // thread, before any engine worker can reach them. A pool first built on
+    // a server or loader thread spawns nested threads, which the web host can
+    // refuse — and with panic=abort a refused spawn aborts the game. Native
+    // keeps the lazy first use (the OS never refuses a thread there).
+    #[cfg(target_arch = "wasm32")]
+    {
+        sunrise_threads::jobs::pool();
+        sunrise_sim::parallel::warm_tick_pool();
+    }
     sunrise_threads::configure_allocator();
     #[cfg(feature = "client")]
     sunrise_look::give();

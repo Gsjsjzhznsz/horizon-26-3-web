@@ -257,13 +257,13 @@ pub fn load_world_rest<P: RestPresentation + Sync>(
             let client_tables =
                 presentation.client_tables(Some(scope), resource_root, resources, assets);
             (
-                items.join().unwrap(),
-                behaviours.join().unwrap(),
-                mobs.join().unwrap(),
-                player_models.join().unwrap(),
-                providers.join().unwrap(),
-                nether_environment.join().unwrap(),
-                end_environment.join().unwrap(),
+                items.join(),
+                behaviours.join(),
+                mobs.join(),
+                player_models.join(),
+                providers.join(),
+                nether_environment.join(),
+                end_environment.join(),
                 client_tables,
             )
         })

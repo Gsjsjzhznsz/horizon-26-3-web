@@ -6,7 +6,9 @@ mod saved_portals;
 /// by folder within each drained pass. Submission order is preserved within each folder.
 pub(super) struct Writer {
     send: mpsc::Sender<WriteRequest>,
-    thread: std::thread::JoinHandle<()>,
+    // SR_WASM_PATCH: `None` when the thread spawn was refused (the web host
+    // can refuse a worker; the sends then fail and callers report it).
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 enum WriteRequest {
@@ -311,7 +313,7 @@ impl SaveDir {
         let pending = self.pending.clone();
         let outstanding = self.outstanding.clone();
         // Callbacks have run before handoff; the writer owns region I/O and completion.
-        let thread = std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .stack_size(sunrise_threads::GAME_THREAD_STACK_BYTES)
             .name("sunrise-region-writer".into())
             .spawn(move || {
@@ -439,9 +441,18 @@ impl SaveDir {
                         let _ = reply.send(result);
                     }
                 }
-            })
-            .expect("spawn region writer");
-        Writer { send, thread }
+            });
+        // SR_WASM_PATCH: a refused spawn must not abort the game (the old
+        // expect did): the dropped closure takes the channel's receiving
+        // end with it, so every send fails and callers surface "the
+        // region writer stopped" instead of the process dying.
+        match spawned {
+            Ok(thread) => Writer { send, thread: Some(thread) },
+            Err(error) => {
+                eprintln!("[wasm] region writer runs without its thread: spawn refused ({error})");
+                Writer { send, thread: None }
+            }
+        }
     }
     /// Number of failed records reported for this world. Checkpoints use a before/after
     /// difference for diagnostics; this count does not change their save result.
@@ -617,7 +628,9 @@ impl SaveDir {
     fn retire_writer(&mut self) {
         if let Some(writer) = self.writer.get_mut().ok().and_then(Option::take) {
             drop(writer.send);
-            let _ = writer.thread.join();
+            if let Some(thread) = writer.thread.take() {
+                let _ = thread.join();
+            }
         }
     }
 }
@@ -891,7 +904,7 @@ mod tests {
             drop(receive);
             *save.writer.lock().unwrap() = Some(Writer {
                 send,
-                thread: std::thread::spawn(|| {}),
+                thread: Some(std::thread::spawn(|| {})),
             });
 
             let key = (2, -3);

@@ -170,31 +170,77 @@ pub fn launch_world(options: &Options) -> Option<&str> {
 /// playing game's resident set -- the largest of all of them -- with nothing
 /// to say which loader held it, and 13 of the trace's 17 lanes were
 /// indistinguishable.
+/// A loader step spawned by [`named_scope`]: it ran on its own thread and
+/// still runs (join for its output), or the spawn was refused and it already
+/// ran inline on the calling thread (`Done`). `join` yields the output either
+/// way; a thread's panic resumes here, as an ordinary join would.
+pub enum ScopedStep<'scope, T: Send + 'scope> {
+    Thread(std::thread::ScopedJoinHandle<'scope, T>),
+    Done(T),
+}
+
+impl<'scope, T: Send + 'scope> ScopedStep<'scope, T> {
+    pub fn join(self) -> T {
+        match self {
+            Self::Thread(handle) => handle
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+            Self::Done(value) => value,
+        }
+    }
+}
+
 pub fn named_scope<'scope, T: Send + 'scope>(
     scope: &'scope std::thread::Scope<'scope, '_>,
     name: &str,
     f: impl FnOnce() -> T + Send + 'scope,
-) -> std::thread::ScopedJoinHandle<'scope, T> {
+) -> ScopedStep<'scope, T> {
     #[cfg(any(test, feature = "test-support"))]
     let inherited = mod_api::testing::inherit_mods(move |_: &()| f());
     #[cfg(any(test, feature = "test-support"))]
     let f = move || inherited(&());
-    std::thread::Builder::new()
-        .stack_size(sunrise_threads::GAME_THREAD_STACK_BYTES)
-        // Linux keeps 15 bytes of a thread name: a short prefix keeps them apart
-        // ("sunrise-load-core" and "sunrise-load-collision" would both read
-        // "sunrise-load-co").
-        .name(format!("load-{name}"))
-        .spawn_scoped(scope, f)
-        // `Scope::spawn`, which this replaces, panics when the OS refuses a
-        // thread. Keeping that: a resource load cannot go on without it.
-        .expect("resource loader thread")
+    // SR_WASM_PATCH: the closure parks in a shared slot so a refused spawn
+    // hands it back (`spawn_scoped` drops the closure on failure) and the
+    // step runs inline on the calling thread instead of aborting the game.
+    let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(f)));
+    let spawned = {
+        let slot = std::sync::Arc::clone(&slot);
+        std::thread::Builder::new()
+            .stack_size(sunrise_threads::GAME_THREAD_STACK_BYTES)
+            // Linux keeps 15 bytes of a thread name: a short prefix keeps them apart
+            // ("sunrise-load-core" and "sunrise-load-collision" would both read
+            // "sunrise-load-co").
+            .name(format!("load-{name}"))
+            .spawn_scoped(scope, move || {
+                let f = slot
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take()
+                    .expect("loader step closure handed out twice");
+                f()
+            })
+    };
+    match spawned {
+        Ok(handle) => ScopedStep::Thread(handle),
+        Err(error) => {
+            // SR_WASM_PATCH: a refused loader thread must not end the load.
+            // The web host can refuse a Worker or an 8 MiB stack under memory
+            // pressure, and panic=abort would take the whole game down.
+            eprintln!("[wasm] load step '{name}' runs inline: thread spawn refused ({error})");
+            let f = slot
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take()
+                .expect("loader step closure lost after a refused spawn");
+            ScopedStep::Done(f())
+        }
+    }
 }
 
 /// A step of the resource load: on its own scoped thread, or, when the
 /// settings allow a single worker, run where it is joined.
 pub enum Step<'scope, T> {
-    Thread(std::thread::ScopedJoinHandle<'scope, T>),
+    Thread(ScopedStep<'scope, T>),
     Later(Box<dyn FnOnce() -> T + Send + 'scope>),
 }
 
@@ -228,7 +274,7 @@ impl Progress {
 impl<'scope, T: Send + 'scope> Step<'scope, T> {
     pub fn join(self) -> T {
         match self {
-            Self::Thread(handle) => handle.join().unwrap(),
+            Self::Thread(handle) => handle.join(),
             Self::Later(f) => f(),
         }
     }

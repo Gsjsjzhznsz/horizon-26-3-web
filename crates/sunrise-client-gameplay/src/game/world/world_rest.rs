@@ -135,10 +135,10 @@ impl RestPresentation for ClientRestPresentation<'_> {
                 })
             });
             (
-                block_entity_render.join().unwrap(),
-                animate.join().unwrap(),
-                music.join().unwrap(),
-                ambient.join().unwrap(),
+                block_entity_render.join(),
+                animate.join(),
+                music.join(),
+                ambient.join(),
             )
         } else {
             (

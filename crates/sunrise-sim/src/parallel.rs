@@ -269,6 +269,14 @@ fn pool() -> &'static rayon::ThreadPool {
     })
 }
 
+/// SR_WASM_PATCH: build the pool on the main thread before any worker can
+/// reach it. A pool first built on a server/loader thread spawns nested
+/// threads, which the web host can refuse — and with panic=abort a refused
+/// spawn aborts the game. Native keeps the lazy first use.
+pub fn warm_tick_pool() {
+    let _ = pool();
+}
+
 /// Proof that the caller is the thread that owns a `Game` and its tick: the server thread, or the
 /// window's frame. Zero-sized and `!Send + !Sync`, so it never reaches another thread, and a
 /// closure that captures it can't be handed to [`par_map`] or [`phase`].

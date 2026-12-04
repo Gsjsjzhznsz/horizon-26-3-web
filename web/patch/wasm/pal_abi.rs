@@ -270,7 +270,13 @@ pub fn spawn_thread(stack: usize, init: Box<crate::thread::ThreadInit>) -> io::R
         crate::ptr::null_mut()
     };
     if stack > WORKER_STACK_SIZE && heap.is_null() {
-        return Err(io::Error::UNSUPPORTED_PLATFORM); // out of memory for the stack
+        // SR_WASM_PATCH: a specific reason beats the bare platform-unsupported
+        // error: the crash report can tell a memory-starved device (stack
+        // alloc refused) from a host refusal.
+        return Err(io::Error::new(
+            io::ErrorKind::OutOfMemory,
+            format!("wasm: thread stack alloc failed ({} KiB)", stack / 1024),
+        ));
     }
     for i in 0..MAX_THREADS {
         if SLOTS[i].state.compare_exchange(SLOT_FREE, SLOT_RUNNING, Ordering::AcqRel, Ordering::Acquire).is_ok() {
@@ -294,7 +300,12 @@ pub fn spawn_thread(stack: usize, init: Box<crate::thread::ThreadInit>) -> io::R
             SLOTS[i].stack_base.store(0, Ordering::Release);
             SLOTS[i].stack_size.store(0, Ordering::Release);
             SLOTS[i].state.store(SLOT_FREE, Ordering::Release);
-            return Err(io::Error::UNSUPPORTED_PLATFORM);
+            // SR_WASM_PATCH: carry the host's refusal reason (tid and return
+            // code) so the crash report names the case.
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!("wasm: host refused worker spawn (tid={tid}, r={r})"),
+            ));
         }
     }
     if !heap.is_null() {
@@ -302,7 +313,12 @@ pub fn spawn_thread(stack: usize, init: Box<crate::thread::ThreadInit>) -> io::R
             crate::alloc::dealloc(heap, crate::alloc::Layout::from_size_align(stack, 16).unwrap())
         }
     }
-    Err(io::Error::UNSUPPORTED_PLATFORM)
+    // SR_WASM_PATCH: name the case (the slot table is 32 entries; reaching it
+    // means leaked slots, not a memory-starved device).
+    Err(io::Error::new(
+        io::ErrorKind::OutOfMemory,
+        "wasm: thread slot table exhausted",
+    ))
 }
 
 /// Worker entry point. The JS worker must have set `__stack_pointer` and run

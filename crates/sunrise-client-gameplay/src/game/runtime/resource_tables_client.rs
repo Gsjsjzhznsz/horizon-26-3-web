@@ -176,9 +176,7 @@ impl UiResources {
             let atlas = startup::time("ui.atlas", || {
                 HudAtlas::build_over_and_limit(root, root, &game, max_atlas_size)
             });
-            let panorama = panorama
-                .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            let panorama = panorama.join();
             Ok(Self {
                 atlas: atlas?,
                 panorama: Arc::new(panorama),
@@ -284,11 +282,11 @@ impl ClientPackResources {
                         pack_particles(root, assets.registry)
                     });
                     (
-                        clouds.join().unwrap().map_err(|e| e.to_string())?,
-                        forcefield.join().unwrap(),
-                        custom_sky.join().unwrap(),
-                        environments.join().unwrap(),
-                        particles.join().unwrap(),
+                        clouds.join().map_err(|e| e.to_string())?,
+                        forcefield.join(),
+                        custom_sky.join(),
+                        environments.join(),
+                        particles.join(),
                     )
                 } else {
                     (

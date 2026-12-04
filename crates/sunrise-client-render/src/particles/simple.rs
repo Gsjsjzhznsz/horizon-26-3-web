@@ -9,6 +9,13 @@ pub(super) const PARALLEL_MIN: usize = 2048;
 /// Threads for ticking particles: half the machine's workers, at most four (the chunk workers and
 /// the render thread need cores too); `SUNRISE_WORKER_THREADS` caps them as it does every pool.
 pub(super) fn parallel_threads() -> usize {
+    // SR_WASM_PATCH: with a single worker there are no helpers; the share-out
+    // would spawn a nested thread per frame and join it on the calling
+    // thread (spin-polling the web main thread). Keep the tick on the
+    // calling thread alone.
+    if sunrise_threads::worker_count() <= 1 {
+        return 1;
+    }
     (sunrise_threads::worker_count() / 2).clamp(1, 4)
 }
 pub(super) fn sprite_from_age_in(set_sprites: &[Vec<u32>], p: &mut Particle) {

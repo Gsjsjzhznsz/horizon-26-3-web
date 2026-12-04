@@ -70,12 +70,8 @@ impl ServerCpuResources {
                     Ok::<_, String>(Arc::new(catalog))
                 });
                 (
-                    painting_variants
-                        .join()
-                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
-                    creative_catalog
-                        .join()
-                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+                    painting_variants.join(),
+                    creative_catalog.join(),
                 )
             })
         };

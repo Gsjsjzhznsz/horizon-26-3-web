@@ -52,8 +52,11 @@ impl CorePresentation for ClientCorePresentation {
         // read and the block facts; on a cold cache that read was most of a
         // second on the critical path, and warm it is still ~30 ms.
         // A server draws nothing and parses no models, so it skips this.
+        // SR_WASM_PATCH: a nested spawn can be refused on the web (and
+        // `Scope::spawn` panics on refusal); parse the model library beside
+        // the assets only when a helper thread can actually start.
         std::thread::scope(|scope| {
-            let models = parallel.then(|| {
+            let models = (parallel && sunrise_threads::worker_count() > 1).then(|| {
                 scope.spawn(|| {
                     let _step = startup::step("core.models_parse");
                     sunrise_client::model_library::ParsedModels::load(resources.source())
