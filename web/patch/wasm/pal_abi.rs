@@ -381,10 +381,12 @@ pub extern "C" fn sr_stack_size() -> u32 {
 }
 
 /// SR_WASM_PATCH: the stack TOP for worker `tid` -- its heap-backed block when
-/// the spawn asked for more than a pool slot, else the same starting point the
-/// JS bootstrap always used (`pool_base + (tid-1) * WORKER_STACK_SIZE`; the
-/// stack grows DOWN from there, through the region below). The JS bootstrap
-/// sets `__stack_pointer` to this before calling `sr_thread_entry`.
+/// the spawn asked for more than a pool slot, else the TOP of pool slot
+/// (tid-1): `pool_base + tid * WORKER_STACK_SIZE`. The stack grows DOWN, so a
+/// slot's top is its thread's starting sp. (The historical JS formula
+/// `base + (tid-1)*size` started tid 1 AT the pool's first byte, so its frames
+/// grew straight into the rodata/statics below the pool -- corrupted panic
+/// locations, "fatal runtime error" strings in dumps, phantom crashes.)
 #[unsafe(export_name = "sr_thread_stack")]
 pub extern "C" fn sr_thread_stack(tid: u32) -> *mut u8 {
     if tid == 0 || tid as usize > MAX_THREADS {
@@ -396,7 +398,7 @@ pub extern "C" fn sr_thread_stack(tid: u32) -> *mut u8 {
     if base != 0 && size != 0 {
         (base + size) as *mut u8
     } else {
-        unsafe { (core::ptr::addr_of!(STACK_POOL.0) as *mut u8).add((tid as usize - 1) * WORKER_STACK_SIZE) }
+        unsafe { (core::ptr::addr_of!(STACK_POOL.0) as *mut u8).add(tid as usize * WORKER_STACK_SIZE) }
     }
 }
 
