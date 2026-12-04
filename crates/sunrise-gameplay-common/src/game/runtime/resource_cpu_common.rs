@@ -21,7 +21,7 @@ impl ServerCpuResources {
         // loop and gets the page killed). With one worker, load inline.
         let (painting_variants, creative_catalog) = if sunrise_threads::worker_count() <= 1 {
             let painting_variants = PaintingVariants::load(root);
-            let creative_catalog = (|| -> Result<Arc<Catalog>> {
+            let creative_catalog = (|| -> Result<Arc<Catalog>, String> {
                 let raw: serde_json::Value = serde_json::from_slice(
                     &std::fs::read(root.join("creative-inventory.json"))
                         .map_err(|error| error.to_string())?,
