@@ -91,6 +91,8 @@ self.onmessage = async (e) => {
     g.__stack_pointer.value = stackTop;
     g.sr_thread_entry(tid);
   } catch (err) {
-    log(`崩溃: ${err && err.message}`);
+    // 崩溃取证：abort 的 JS 栈包含 wasm 函数名链（带 name section 时），
+    // 能直接定位 trap 发生在哪个函数。
+    log(`崩溃: ${err && err.message}\n${(err && err.stack) || '(无 JS 栈)'}`);
   }
 };

@@ -364,6 +364,9 @@ async function boot() {
     spawnCtrl = new SharedArrayBuffer(4096); // 供 worker 内嵌套 spawn 的 RPC 应答
     spawnFn = makeSpawn(module);
     wasmExports = g;
+    // 崩溃取证钩子：页面控制台可直接 sr_vfs_dump() 拉引擎写的崩溃报告。
+    window.SRWasm = g;
+    window.SRMemory = memory;
 
     // 应用被动数据段（--shared-memory 下 wasm-ld 把全部数据段改为 passive，
     // 由 __wasm_init_memory 原子守卫地应用；必须在任何 malloc 之前调用）。
