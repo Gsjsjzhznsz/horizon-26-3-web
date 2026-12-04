@@ -906,12 +906,14 @@ fn stage_pack_with_emissive(
                 )
             });
             let render = Arc::new(render?);
-            let mut atlas = atlas.unwrap_or_else(|p| std::panic::resume_unwind(p))?;
+            // SR_WASM_PATCH: ScopedStep::join already resumes a thread's panic;
+            // what is left is the step's own Result.
+            let mut atlas = atlas?;
             atlas.font.uniform = force_unicode;
             atlas.font.japanese = japanese;
             let gui = UiResources {
                 atlas,
-                panorama: Arc::new(panorama.unwrap_or_else(|p| std::panic::resume_unwind(p))),
+                panorama: Arc::new(panorama),
                 // `Game::apply_staged_pack` fills it with the client's setting.
                 splashes: Arc::from(""),
                 plain_texts: Default::default(),
