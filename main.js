@@ -430,6 +430,8 @@ async function boot() {
         // 主线程执行（慢一些但不会卡死）。等 JSPI/异步等待方案落地后再放开。
         ['SR_PARALLELISM', '1'],
         ['SUNRISE_WORKER_THREADS', '1'],
+        // 崩溃取证：让引擎 panic 打出 wasm 符号回溯（定位 corruption 来源）。
+        ['RUST_BACKTRACE', '1'],
         ['HOME', '/home/player'],
         ['LANG', 'zh_CN.UTF-8'],
         ['TZ', Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'],
