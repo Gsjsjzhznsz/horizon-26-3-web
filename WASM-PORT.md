@@ -137,3 +137,26 @@ python3 web/patch-std.py /home/z/my-project/tools/nightly/tool/lib/rustlib/src/r
 3. **sunrise wasm32 构建**：`cargo check` 全绿（7m08s）；`cargo build` 在 sunrise-sim/gameplay 反复被沙箱 OOM 杀（cgroup 4GB，gameplay 峰值 ~3.5GB：typeck+0.6G、borrowck+0.7G、mono 收集+1.2G、metadata 编码+1.4G）。已尝试且无效：-j1、debuginfo=0、panic=abort、debug-assertions/overflow-checks=false、-Zthreads=1、mir-opt=0、malloc 调优；swap 被沙箱禁止。
 4. **转向 GitHub Actions 构建**：`.github/workflows/wasm-port.yml`（ubuntu-latest 16GB：装 nightly-2026-10-14 → patch-std.py → cargo build → wasm-bindgen 0.2.129 预编译 → 上传 artifact）。本沙箱继续负责 JS 壳/验证/交付。
 5. 教训：本沙箱 2 核 4GB 无 swap，巨型 crate（>10 万行、重泛型）链接构建不可行；工具链/产物注意磁盘（10GB 上限，多套指纹产物会撑爆，已发生 2 次）。
+
+## 第六轮会话（2026-12-04）：resource_load.rs:191 panic → 双栈修复（嵌套 spawn + 栈放置）
+
+**用户报错链**：`resource loader thread: Error { kind: Unsupported, ... }` @ resource_load.rs:191（spawn_scoped 的 expect）→ 崩溃: unreachable。
+
+**根因 1（壳层）**：worker.js 把 `ctx.spawn` 写死 `() => -1` —— worker 内的嵌套 spawn 一律失败。引擎里有两类 spawn：
+- 受保护的 `Step::spawn`（guard: `parallel && worker_count() > 1`，resource_load.rs:245）与 `resource_cpu_common.rs`（`worker_count() <= 1` inline）；
+- **无守卫的 `named_scope` 直呼**：`resource_loader.rs:361`（7 个 game_cpu 步骤）、`resource_tables_client.rs:169`（panorama/标题资源）、`world_rest.rs:123`（caller 传 scope）——**不看 worker_count，必 spawn**。SR_PARALLELISM=1 挡不住它们。
+修复（壳层，无 CI）：main.js 建 `spawnCtrl`（SharedArrayBuffer，tid*2=请求位、tid*2+1=应答位）+ `ackSpawn`（页面统一 `new Worker` 后原子应答+notify）；worker.js `spawnNested`（postMessage spawn-req + `Atomics.wait` 应答位，60s 超时回 -1）。worker 内 scoped join 本就是 `memory_atomic_wait32`（worker 侧允许阻塞）✓。
+
+**根因 2（std 补丁，真正的深坑）**：worker 栈放置公式 `pool_base + (tid-1)*1MiB` 让 **tid 1 的 sp 恰好落在栈池首字节**，帧向下生长直接碾进 STACK_POOL **下方**的 rodata/静态区（实测布局：主栈 [0,8MB)，data+rodata 在其上，STACK_POOL @ 0xE4E640，紧贴池下方就是 std 的 "fatal runtime error"/"thread destructor" 字符串与 #[track_caller] Location 结构体）。后果：
+- 游戏线程（tid 1 = 整个游戏都在首个 spawn 里跑，全部引擎日志都带 [w1]）栈越深碾得越远 → panic 的 Location/消息 fat pointer 全坏 → 一次 panic 打出 **51MB 的 fd=1/fd=2 写入**（JS 侧表现为 "nrise-client" 乱码、"行号 15001056" = pool_base-160）→ abort。
+- 历史各轮"玄学"失败（mod.rs:483、悬案）可能同源——**游戏从未完整加载过**。
+修复（wasm，CI 重建 cd77bd28 + 7cbd896c）：
+- `spawn_thread` 尊重请求栈：>1MiB（引擎 8MiB GAME_THREAD_STACK_BYTES）→ dlmalloc 堆分配专属栈块（全局锁在 +atomics 下线程安全，已核实上游 alloc wasm.rs），`join_thread` 释放；Slot 加 stack_base/stack_size。
+- 新导出 `sr_thread_stack(tid)`（.cargo/config.toml 加 `--export=sr_thread_stack`）：堆栈线程返回堆块顶，池线程返回 `base + tid*1MiB`（槽 tid-1 的顶端，tid 1 从此在自己槽内）。
+- worker.js 引导改用 `sr_thread_stack`（旧 wasm 回退公式也改成 `base + tid*size`）。
+
+**取证手段（沉淀）**：壳层 [w0]/[wN] 标签区分 tid 0/worker 输出；超长 sr_write 截断（51MB 写入曾把 #log 全淹）；`RUST_BACKTRACE=1`（release wasm 无 unwind 帧，打印为空但确认走 hook）；worker.js catch 打 `err.stack`（**Chrome 的 wasm JS 栈带完整符号名**，本次全靠它定位 abort 链）；`window.SRWasm/SRMemory` 暴露后可直接 eval 扫共享内存（找到 poolBase 与 15001056 的关系定案）。
+
+**部署/缓存教训**：GitHub Pages（Fastly）max-age=600，部署后 ~10 分钟内 SW 的 network-first 仍可能拿到 CDN 旧文件 —— live4 轮跑了旧 worker.js（无 [w0] 标签可证），修复全部没生效。验证前必须等 CDN 过期或用带 query 的 URL 强刷。
+
+**下一步**：7cbd896c 构建部署后，无头跑通完整资源加载（看 "Sunrise: resources loaded in Xs"）；若仍有 panic，此刻 Location 应已清晰可读（栈不再碾静态区），按真实报错继续。
