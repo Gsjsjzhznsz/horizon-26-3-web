@@ -58,18 +58,35 @@ pub(crate) struct Thread {
 
 impl Thread {
     pub(crate) fn spawn(silent: bool) -> Thread {
-        let (commands, receive) = mpsc::channel();
-        let (opened, ready) = mpsc::channel();
-        let spawned = std::thread::Builder::new()
-            .name("Narrator".into())
-            .spawn(move || run(silent, &opened, &receive));
-        if let Err(e) = spawned {
-            log::error!("Error while loading the narrator: {e}");
+        // SR_WASM_PATCH: wasm32 has no speech backend, and the first
+        // `active()` query parks the main thread on the opened-bool channel —
+        // a worker join-style wait the patched std spin-polls, hanging the
+        // browser event loop (the page gets killed). Ship a threadless handle:
+        // every send fails silently and the first active() reads a closed
+        // channel, reporting inactive without ever parking.
+        #[cfg(target_arch = "wasm32")]
+        {
+            let (commands, receive) = mpsc::channel::<Command>();
+            let (opened, ready) = mpsc::channel::<bool>();
+            std::mem::drop(receive);
+            std::mem::drop(opened);
+            return Thread { commands, opened: Some(ready), active: false };
         }
-        Thread {
-            commands,
-            opened: Some(ready),
-            active: false,
+        #[allow(unreachable_code)]
+        {
+            let (commands, receive) = mpsc::channel();
+            let (opened, ready) = mpsc::channel();
+            let spawned = std::thread::Builder::new()
+                .name("Narrator".into())
+                .spawn(move || run(silent, &opened, &receive));
+            if let Err(e) = spawned {
+                log::error!("Error while loading the narrator: {e}");
+            }
+            Thread {
+                commands,
+                opened: Some(ready),
+                active: false,
+            }
         }
     }
 }
