@@ -55,6 +55,26 @@ class ExitSignal extends Error {
 // 注意：必须在页面 cross-origin isolated 之后才能创建共享内存（Pages 上由
 // sw.js 注入隔离头 + cacheWorker() 刷新页面保证），因此延迟到 boot() 内创建。
 let memory = null;
+
+// 自适应创建共享内存：非触屏优先 1GB 初始堆（物理页按需提交，代价低，
+// 给引擎内容加载留足余量）；创建失败（设备内存受限）逐级降级。触屏从 512MB 起步。
+function createSharedMemory() {
+  const attempts = IS_TOUCH
+    ? [[8193, 65536], [8193, 32768], [4096, 32768], [2048, 16384]]
+    : [[16384, 65536], [8193, 65536], [8193, 32768], [4096, 32768], [2048, 16384]];
+  for (const [initial, maximum] of attempts) {
+    try {
+      const m = new WebAssembly.Memory({ initial, maximum, shared: true });
+      console.log(`[壳] 共享内存就绪：初始 ${((initial * 65536) / 1048576) | 0} MB / 上限 ${((maximum * 65536) / 1073741824).toFixed(1)} GB` +
+        (initial === 8193 && maximum === 65536 ? '' : '（已降级）'));
+      return m;
+    } catch (e) {
+      console.warn(`[壳] 共享内存创建失败（initial=${initial} max=${maximum}）：${e && e.message}，尝试更小配置…`);
+    }
+  }
+  throw new Error('设备无法创建任何规模的共享内存（内存不足），无法运行游戏');
+}
+
 const enc = new TextEncoder();
 const dec = new TextDecoder('utf-8', { fatal: false });
 
@@ -245,7 +265,7 @@ let spawnFn = () => -1;
 async function boot() {
   try {
     if (!memory) {
-      memory = new WebAssembly.Memory({ initial: 8193, maximum: 65536, shared: true });
+      memory = createSharedMemory();
     }
     setProgress(8, '加载 WASM 模块…');
     // 交付形态为 gzip 压缩（部分托管平台单文件上限 100MB）；本地开发目录可放未压缩
@@ -264,11 +284,14 @@ async function boot() {
       wasmResp = await fetch(new URL(`./out/sunrise_client_bg.wasm?v=c490306a67d36538`, import.meta.url).href);
     }
     if (!wasmResp.ok) throw new Error(`WASM 获取失败：HTTP ${wasmResp.status}`);
-    const raw = new Uint8Array(await wasmResp.arrayBuffer());
+    let raw = new Uint8Array(await wasmResp.arrayBuffer());
     const isWasmMagic = raw.byteLength >= 4 && raw[0] === 0x00 && raw[1] === 0x61 && raw[2] === 0x73 && raw[3] === 0x6d;
-    const bytes = isWasmMagic ? raw : new Uint8Array(await gunzipBuf(raw));
+    let bytes = isWasmMagic ? raw : new Uint8Array(await gunzipBuf(raw));
+    raw = null; // 解压完成后立刻释放原始压缩包，降低编译期内存峰值
     const module = await WebAssembly.compile(bytes.buffer);
-    setProgress(16, `模块已编译（${(bytes.byteLength / 1048576).toFixed(1)} MB）`);
+    const totalBytes = bytes.byteLength;
+    bytes = null; // 编译完成后立刻释放 wasm 字节码缓冲
+    setProgress(16, `模块已编译（${(totalBytes / 1048576).toFixed(1)} MB）`);
 
     // 注入 glue 的 imports 合并钩子（保留兼容旧胶水；新胶水由下方手动合并）
     globalThis.__sunriseImports = () => ({
@@ -360,7 +383,9 @@ async function boot() {
     setProgress(62, '播种环境与参数…');
     {
       const envs = [
-        ['SR_PARALLELISM', String(Math.max(2, navigator.hardwareConcurrency || 4))],
+        // 触屏设备把并行度压到 2：工作线程各有栈/TLS/分配器竞技场，
+        // 且并行世界生成会成倍推高堆峰值——手机上“out of memory”的主要推手之一。
+        ['SR_PARALLELISM', String(IS_TOUCH ? 2 : Math.max(2, navigator.hardwareConcurrency || 4))],
         ['HOME', '/home/player'],
         ['LANG', 'zh_CN.UTF-8'],
         ['TZ', Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'],
@@ -382,7 +407,7 @@ async function boot() {
       g.sr_env_cwd(c.p, c.n);
     }
 
-    setProgress(72, '引导游戏（主栈让出保护帧）…');
+    setProgress(72, `引导游戏（主栈让出保护帧，堆 ${((memory.buffer.byteLength / 1048576) | 0)} MB）…`);
     g.__stack_pointer.value -= 65536;
     initHud(document.getElementById('canvas'));
 
@@ -411,7 +436,14 @@ async function boot() {
     }
   } catch (e) {
     console.error(e);
-    try { if (memory) e.message = `${e.message}\n[wasm 堆 ${(memory.buffer.byteLength / 1048576) | 0} MB]`; } catch { /* buffer 已分离时忽略 */ }
+    let heapLine = '';
+    try { if (memory) heapLine = `\n[wasm 堆 ${(memory.buffer.byteLength / 1048576) | 0} MB]`; } catch { /* buffer 已分离时忽略 */ }
+    const msg = String((e && e.message) || e);
+    if (/out of memory|insufficient|memory allocation|allocation.*failed/i.test(msg)) {
+      e.message = `${e.message}${heapLine}\n[提示] 设备内存不足：请关闭其他标签页/后台应用后点“重试”；\n若仍失败，请展开日志把全部内容（尤其 [wasm 堆 …] 一行）发回，以便进一步定位。`;
+    } else {
+      e.message = `${e.message}${heapLine}`;
+    }
     showRetry(e);
   }
 }
