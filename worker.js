@@ -83,10 +83,12 @@ self.onmessage = async (e) => {
     if (!tlsPtr) throw new Error(`TLS 池耗尽（tid=${tid}）`);
     g.__wasm_init_tls(tlsPtr);
     // 栈顶：新 wasm 用 sr_thread_stack(tid)（>1MiB 的线程栈由宿主堆分配，
-    // 匹配引擎 8MiB 栈需求）；旧 wasm 无该导出，回退池槽公式。
+    // 匹配引擎 8MiB 栈需求）；旧 wasm 无该导出，用池槽公式 —— 线程 tid 的
+    // 栈向下生长，起点必须是槽 (tid-1) 的顶端 = base + tid*size
+    // （旧公式 base+(tid-1)*size 会让 tid 1 的栈长进栈池下方的静态数据里）。
     const stackTop = g.sr_thread_stack
       ? g.sr_thread_stack(tid)
-      : g.sr_stack_base() + (tid - 1) * g.sr_stack_size();
+      : g.sr_stack_base() + tid * g.sr_stack_size();
     if (!stackTop) throw new Error(`线程栈分配失败（tid=${tid}）`);
     g.__stack_pointer.value = stackTop;
     g.sr_thread_entry(tid);
