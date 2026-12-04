@@ -174,7 +174,7 @@ pub fn launch_world(options: &Options) -> Option<&str> {
 /// still runs (join for its output), or the spawn was refused and it already
 /// ran inline on the calling thread (`Done`). `join` yields the output either
 /// way; a thread's panic resumes here, as an ordinary join would.
-pub enum ScopedStep<'scope, T: Send + 'scope> {
+pub enum ScopedStep<'scope, T: 'scope> {
     Thread(std::thread::ScopedJoinHandle<'scope, T>),
     Done(T),
 }
