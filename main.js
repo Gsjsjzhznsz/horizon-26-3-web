@@ -58,21 +58,32 @@ let memory = null;
 
 // 自适应创建共享内存：非触屏优先 1GB 初始堆（物理页按需提交，代价低，
 // 给引擎内容加载留足余量）；创建失败（设备内存受限）逐级降级。触屏从 512MB 起步。
+// 每次失败都写入可展开日志；全部失败时把真实报错与原因分析放进横幅。
 function createSharedMemory() {
   const attempts = IS_TOUCH
     ? [[8193, 65536], [8193, 32768], [4096, 32768], [2048, 16384]]
     : [[16384, 65536], [8193, 65536], [8193, 32768], [4096, 32768], [2048, 16384]];
-  for (const [initial, maximum] of attempts) {
+  const failures = [];
+  for (let i = 0; i < attempts.length; i++) {
+    const [initial, maximum] = attempts[i];
     try {
       const m = new WebAssembly.Memory({ initial, maximum, shared: true });
       console.log(`[壳] 共享内存就绪：初始 ${((initial * 65536) / 1048576) | 0} MB / 上限 ${((maximum * 65536) / 1073741824).toFixed(1)} GB` +
-        (initial === 8193 && maximum === 65536 ? '' : '（已降级）'));
+        (i === 0 ? '' : '（已降级）'));
       return m;
     } catch (e) {
-      console.warn(`[壳] 共享内存创建失败（initial=${initial} max=${maximum}）：${e && e.message}，尝试更小配置…`);
+      const msg = String((e && e.message) || e);
+      failures.push(`initial=${initial}/max=${maximum}: ${msg}`);
+      console.warn(`[壳] 共享内存创建失败（initial=${initial} max=${maximum}）：${msg}` + (i + 1 < attempts.length ? '，尝试更小配置…' : ''));
+      logLine(`[壳] 共享内存创建失败（initial=${initial} max=${maximum}）：${msg}\n`);
     }
   }
-  throw new Error('设备无法创建任何规模的共享内存（内存不足），无法运行游戏');
+  const joined = failures.join(' | ');
+  const nonIso = /cross|isolat|SharedArrayBuffer|COOP|COEP/i.test(joined);
+  const analysis = nonIso
+    ? '[分析] 页面未处于跨源隔离上下文（共享内存在非隔离页面被禁用）。请强制刷新页面；若反复出现，请清除本站数据（或换 Chrome）后重开。'
+    : '[分析] 设备内存不足（所有规模均被拒绝）。请关闭其他标签页/后台应用后点“重试”。';
+  throw new Error(`无法创建任何规模的共享内存，无法运行游戏\n[逐次失败] ${joined}\n${analysis}`);
 }
 
 const enc = new TextEncoder();
