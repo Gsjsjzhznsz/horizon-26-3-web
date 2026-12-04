@@ -208,7 +208,7 @@ pub extern "C" fn sr_seed_free(ptr: *mut u8, size: u32) {
 // ---------------------------------------------------------------------------
 
 pub const MAX_THREADS: usize = 32;
-pub const WORKER_STACK_SIZE: usize = 1 << 20; // 1 MiB per worker
+pub const WORKER_STACK_SIZE: usize = 1 << 20; // 1 MiB per worker (cheap default)
 pub const TLS_BLOCK_SIZE: usize = 1 << 16; // 64 KiB per worker
 
 const SLOT_FREE: u32 = 0;
@@ -218,11 +218,23 @@ const SLOT_EXITED: u32 = 2;
 pub struct Slot {
     pub state: AtomicU32,
     pub init: AtomicUsize,
+    // SR_WASM_PATCH: engine threads ask for 8 MiB (GAME_THREAD_STACK_BYTES) —
+    // the 1 MiB pool slot cannot hold them, and a wasm stack check never fires
+    // for workers (sp would have to smash every static below it first). So a
+    // thread whose requested stack exceeds the slot gets a heap-backed block,
+    // freed by `join_thread`. Both fields are 0 for pool-backed threads.
+    pub stack_base: AtomicUsize,
+    pub stack_size: AtomicUsize,
 }
 
 static SLOTS: [Slot; MAX_THREADS] = {
     #[allow(clippy::declare_interior_mutable_const)]
-    const SLOT: Slot = Slot { state: AtomicU32::new(SLOT_FREE), init: AtomicUsize::new(0) };
+    const SLOT: Slot = Slot {
+        state: AtomicU32::new(SLOT_FREE),
+        init: AtomicUsize::new(0),
+        stack_base: AtomicUsize::new(0),
+        stack_size: AtomicUsize::new(0),
+    };
     [SLOT; MAX_THREADS]
 };
 
@@ -247,18 +259,47 @@ pub fn current_tid() -> u32 {
 /// Spawn a thread: claim a slot, stash the boxed init, ask the host to start a
 /// Worker that will call `sr_thread_entry(tid)`.
 pub fn spawn_thread(stack: usize, init: Box<crate::thread::ThreadInit>) -> io::Result<u32> {
-    let _ = stack; // per-worker stacks come from the fixed pool
+    // SR_WASM_PATCH: honor the caller's stack size. Threads asking for more
+    // than a pool slot get a dedicated heap block (freed at join); the global
+    // allocator is thread-safe (dlmalloc behind a global lock under atomics).
+    let heap = if stack > WORKER_STACK_SIZE {
+        unsafe {
+            crate::alloc::alloc(crate::alloc::Layout::from_size_align(stack, 16).unwrap())
+        }
+    } else {
+        crate::ptr::null_mut()
+    };
+    if stack > WORKER_STACK_SIZE && heap.is_null() {
+        return Err(io::Error::UNSUPPORTED_PLATFORM); // out of memory for the stack
+    }
     for i in 0..MAX_THREADS {
         if SLOTS[i].state.compare_exchange(SLOT_FREE, SLOT_RUNNING, Ordering::AcqRel, Ordering::Acquire).is_ok() {
             SLOTS[i].init.store(Box::into_raw(init) as usize, Ordering::Release);
+            SLOTS[i].stack_base.store(heap as usize, Ordering::Release);
+            SLOTS[i].stack_size.store(if heap.is_null() { 0 } else { stack }, Ordering::Release);
             let tid = (i + 1) as u32;
             let r = unsafe { sr_thread_spawn(tid) };
             if r == 0 {
                 return Ok(tid);
             }
+            if !heap.is_null() {
+                unsafe {
+                    crate::alloc::dealloc(
+                        heap,
+                        crate::alloc::Layout::from_size_align(stack, 16).unwrap(),
+                    )
+                }
+            }
             SLOTS[i].init.store(0, Ordering::Release);
+            SLOTS[i].stack_base.store(0, Ordering::Release);
+            SLOTS[i].stack_size.store(0, Ordering::Release);
             SLOTS[i].state.store(SLOT_FREE, Ordering::Release);
             return Err(io::Error::UNSUPPORTED_PLATFORM);
+        }
+    }
+    if !heap.is_null() {
+        unsafe {
+            crate::alloc::dealloc(heap, crate::alloc::Layout::from_size_align(stack, 16).unwrap())
         }
     }
     Err(io::Error::UNSUPPORTED_PLATFORM)
@@ -291,6 +332,17 @@ pub fn join_thread(tid: u32) {
     loop {
         match slot.state.load(Ordering::Acquire) {
             SLOT_EXITED => {
+                // SR_WASM_PATCH: release a heap-backed stack (see spawn_thread).
+                let base = slot.stack_base.swap(0, Ordering::AcqRel) as *mut u8;
+                let size = slot.stack_size.swap(0, Ordering::AcqRel);
+                if !base.is_null() && size != 0 {
+                    unsafe {
+                        crate::alloc::dealloc(
+                            base,
+                            crate::alloc::Layout::from_size_align(size, 16).unwrap(),
+                        )
+                    }
+                }
                 slot.state.store(SLOT_FREE, Ordering::Release);
                 return;
             }
@@ -326,6 +378,26 @@ pub extern "C" fn sr_stack_base() -> *mut u8 {
 #[unsafe(export_name = "sr_stack_size")]
 pub extern "C" fn sr_stack_size() -> u32 {
     WORKER_STACK_SIZE as u32
+}
+
+/// SR_WASM_PATCH: the stack TOP for worker `tid` -- its heap-backed block when
+/// the spawn asked for more than a pool slot, else the same starting point the
+/// JS bootstrap always used (`pool_base + (tid-1) * WORKER_STACK_SIZE`; the
+/// stack grows DOWN from there, through the region below). The JS bootstrap
+/// sets `__stack_pointer` to this before calling `sr_thread_entry`.
+#[unsafe(export_name = "sr_thread_stack")]
+pub extern "C" fn sr_thread_stack(tid: u32) -> *mut u8 {
+    if tid == 0 || tid as usize > MAX_THREADS {
+        return core::ptr::null_mut();
+    }
+    let slot = &SLOTS[tid as usize - 1];
+    let base = slot.stack_base.load(Ordering::Acquire) as usize;
+    let size = slot.stack_size.load(Ordering::Acquire);
+    if base != 0 && size != 0 {
+        (base + size) as *mut u8
+    } else {
+        unsafe { (core::ptr::addr_of!(STACK_POOL.0) as *mut u8).add((tid as usize - 1) * WORKER_STACK_SIZE) }
+    }
 }
 
 /// Allocate a TLS block for a worker (JS then runs `__wasm_init_tls(ptr)`).
