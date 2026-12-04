@@ -626,7 +626,7 @@ fn force_cached_regions(
 
 impl SaveDir {
     fn retire_writer(&mut self) {
-        if let Some(writer) = self.writer.get_mut().ok().and_then(Option::take) {
+        if let Some(mut writer) = self.writer.get_mut().ok().and_then(Option::take) {
             drop(writer.send);
             if let Some(thread) = writer.thread.take() {
                 let _ = thread.join();
