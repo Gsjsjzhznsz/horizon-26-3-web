@@ -91,6 +91,16 @@ EDITS = [
      '            crate::sys::pal::wasm::abi::host_exit(code)\n'
      '        }\n'
      "        _ => {\n            let _ = code;\n            crate::intrinsics::abort_immediate()\n        }"),
+    # getpid: upstream's wasm stub panics ("no pids on this platform"), and the
+    # engine uniques temp paths with std::process::id() everywhere (mod sprite
+    # caches, server lists, ...) -- a panic in the resource loader aborts the
+    # game. There is exactly one process on the web platform, so a constant is
+    # both stable and unique enough for temp-path naming.
+    ("sys/process/unsupported.rs",
+     'panic!("no pids on this platform")',
+     '// SR_WASM_PATCH: one process on the web; a constant pid is unique enough\n'
+     '    // for the engine\'s temp-path uniquing (mod caches, server lists, ...).\n'
+     '    1000'),
     # futex wait: browsers forbid Atomics.wait on the main thread (tid 0).
     # Main thread spin-polls the futex value with a wall-clock deadline;
     # workers keep the real atomic wait.
