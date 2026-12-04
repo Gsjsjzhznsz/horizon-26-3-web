@@ -47,6 +47,12 @@ pub(in crate::game) fn read_package_inputs<T: Sync, U: Send>(
     if requests.is_empty() {
         return Vec::new();
     }
+    // SR_WASM_PATCH: the web main thread cannot block on a worker join (the
+    // patched std spin-polls it, which hangs the browser event loop and gets
+    // the page killed). With one worker, read inline on the calling thread.
+    if sunrise_threads::worker_count() <= 1 {
+        return requests.iter().map(|request| read(request)).collect();
+    }
     use std::sync::atomic::{AtomicUsize, Ordering};
     let next = AtomicUsize::new(0);
     let threads = sunrise_threads::worker_count().clamp(1, requests.len());

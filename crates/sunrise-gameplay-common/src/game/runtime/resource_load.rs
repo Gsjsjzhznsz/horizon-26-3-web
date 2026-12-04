@@ -239,7 +239,10 @@ impl<'scope, T: Send + 'scope> Step<'scope, T> {
         name: &str,
         f: impl FnOnce() -> T + Send + 'scope,
     ) -> Self {
-        if parallel {
+        // SR_WASM_PATCH: with a single worker, always run inline — the web
+        // main thread cannot block on a scoped-thread join (the patched std
+        // spin-polls it, which hangs the browser event loop).
+        if parallel && sunrise_threads::worker_count() > 1 {
             Self::Thread(named_scope(scope, name, f))
         } else {
             Self::Later(Box::new(f))

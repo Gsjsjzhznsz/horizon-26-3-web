@@ -16,11 +16,12 @@ pub struct ServerCpuResources {
 impl ServerCpuResources {
     pub fn load(resources: &ResourceRoot) -> Result<Self> {
         let root = resources.prepared();
-        let (painting_variants, creative_catalog) = std::thread::scope(|scope| {
-            let painting_variants = named_scope(scope, "game_cpu.paintings", move || {
-                PaintingVariants::load(root)
-            });
-            let creative_catalog = named_scope(scope, "game_cpu.creative", move || {
+        // SR_WASM_PATCH: the web main thread cannot block on a scoped-thread
+        // join (the patched std spin-polls it, which hangs the browser event
+        // loop and gets the page killed). With one worker, load inline.
+        let (painting_variants, creative_catalog) = if sunrise_threads::worker_count() <= 1 {
+            let painting_variants = PaintingVariants::load(root);
+            let creative_catalog = (|| -> Result<Arc<Catalog>> {
                 let raw: serde_json::Value = serde_json::from_slice(
                     &std::fs::read(root.join("creative-inventory.json"))
                         .map_err(|error| error.to_string())?,
@@ -40,16 +41,44 @@ impl ServerCpuResources {
                     }
                 }
                 Ok::<_, String>(Arc::new(catalog))
-            });
-            (
-                painting_variants
-                    .join()
-                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
-                creative_catalog
-                    .join()
-                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
-            )
-        });
+            })();
+            (painting_variants, creative_catalog)
+        } else {
+            std::thread::scope(|scope| {
+                let painting_variants = named_scope(scope, "game_cpu.paintings", move || {
+                    PaintingVariants::load(root)
+                });
+                let creative_catalog = named_scope(scope, "game_cpu.creative", move || {
+                    let raw: serde_json::Value = serde_json::from_slice(
+                        &std::fs::read(root.join("creative-inventory.json"))
+                            .map_err(|error| error.to_string())?,
+                    )
+                    .map_err(|error| error.to_string())?;
+                    let catalog = Catalog::parse(&raw)?;
+                    for (tab, recipe) in raw["tabs"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .zip(catalog.tabs())
+                    {
+                        if recipe.kind == Kind::Search {
+                            for row in tab["search_metadata"].as_array().into_iter().flatten() {
+                                parse_search_metadata_stack(row)?;
+                            }
+                        }
+                    }
+                    Ok::<_, String>(Arc::new(catalog))
+                });
+                (
+                    painting_variants
+                        .join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+                    creative_catalog
+                        .join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+                )
+            })
+        };
         let creative_catalog = creative_catalog?;
         let item_features = creative_catalog.item_features();
         Ok(Self {
