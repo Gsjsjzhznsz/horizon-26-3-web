@@ -288,7 +288,7 @@ async function boot() {
       }
       return await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
     }
-    const gzUrl = new URL(`./out/sunrise_client_bg.wasm.gz?v=0350e3448b49aa00`, import.meta.url).href;
+    const gzUrl = new URL(`./out/sunrise_client_bg.wasm.gz?v=50b735519dd47520`, import.meta.url).href;
     let wasmResp = await fetch(gzUrl);
     if (!wasmResp.ok) {
       console.log('[壳] 无 .wasm.gz（HTTP ' + wasmResp.status + '），回退未压缩 .wasm（本地开发模式）');
@@ -394,9 +394,12 @@ async function boot() {
     setProgress(62, '播种环境与参数…');
     {
       const envs = [
-        // 触屏设备把并行度压到 2：工作线程各有栈/TLS/分配器竞技场，
-        // 且并行世界生成会成倍推高堆峰值——手机上“out of memory”的主要推手之一。
-        ['SR_PARALLELISM', String(IS_TOUCH ? 2 : Math.max(2, navigator.hardwareConcurrency || 4))],
+        // SR_WASM_PATCH：web 主线程不能同步等 worker join——补丁 std 的主线程
+        // join/futex 是自旋等待，会挂死浏览器事件循环，Chrome 判 HUNG 杀页。
+        // 引擎按 worker_count 门控并行：设为 1 后所有并行步骤 inline 在
+        // 主线程执行（慢一些但不会卡死）。等 JSPI/异步等待方案落地后再放开。
+        ['SR_PARALLELISM', '1'],
+        ['SUNRISE_WORKER_THREADS', '1'],
         ['HOME', '/home/player'],
         ['LANG', 'zh_CN.UTF-8'],
         ['TZ', Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'],
