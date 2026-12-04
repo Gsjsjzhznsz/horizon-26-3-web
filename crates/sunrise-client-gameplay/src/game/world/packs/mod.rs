@@ -902,9 +902,7 @@ fn stage_pack_with_emissive(
                     ),
                     atlas.join(),
                     panorama.join(),
-                    small
-                        .join()
-                        .unwrap_or_else(|p| std::panic::resume_unwind(p)),
+                    small.join(),
                 )
             });
             let render = Arc::new(render?);
