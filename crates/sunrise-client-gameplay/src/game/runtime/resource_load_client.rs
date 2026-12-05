@@ -560,9 +560,18 @@ pub fn load_resources_for_mods_with_limit(
                     started,
                     is_client,
                 )
-                .map_err(|error| error.to_string())?;
+                // SR_WASM_PATCH: the web build fails the rest load silently (the
+                // thread just ends, the joiner sees Err with no trace). Name the
+                // failure in the log so the report shows the real step.
+                .map_err(|error| {
+                    log::error!("Sunrise: world rest load failed: {error}");
+                    error.to_string()
+                })?;
                 publish_world_rest(&resources, rest, worker_client_res.as_deref())
-                    .map_err(str::to_owned)?;
+                    .map_err(|error| {
+                        log::error!("Sunrise: world rest publish failed: {error}");
+                        str::to_owned(&error)
+                    })?;
                 progress.set(9);
                 log::info!(
                     "Sunrise: rest-ready after {} ms",

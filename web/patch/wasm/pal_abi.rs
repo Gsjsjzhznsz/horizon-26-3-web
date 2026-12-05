@@ -431,6 +431,23 @@ pub extern "C" fn sr_tls_alloc(size: u32) -> *mut u8 {
     unsafe { (core::ptr::addr_of!(TLS_POOL.0) as *mut u8).add(off) }
 }
 
+/// SR_WASM_PATCH: per-slot TLS. The legacy bump above never recycled, so the
+/// 2 MiB pool capped the process at 2 MiB / __tls_size spawns for its whole
+/// lifetime: on the web the pool ran dry mid-session, the next worker died
+/// before `sr_thread_entry`, its slot stayed RUNNING forever and every joiner
+/// hung silently. A slot's region is free again once its thread has exited —
+/// slots only recycle through `join_thread`, which requires SLOT_EXITED — so
+/// worker `tid` can own `TLS_POOL[(tid-1) * TLS_BLOCK_SIZE]` outright.
+#[unsafe(export_name = "sr_tls_alloc_for")]
+pub extern "C" fn sr_tls_alloc_for(tid: u32, size: u32) -> *mut u8 {
+    if tid == 0 || tid as usize > MAX_THREADS || size as usize > TLS_BLOCK_SIZE {
+        return crate::ptr::null_mut();
+    }
+    unsafe {
+        (core::ptr::addr_of!(TLS_POOL.0) as *mut u8).add((tid as usize - 1) * TLS_BLOCK_SIZE)
+    }
+}
+
 pub fn yield_now() {
     // SR_WASM_PATCH: browsers forbid Atomics.wait on the main thread (even
     // with a zero timeout). Main thread: a pure spin hint. Workers: the

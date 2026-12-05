@@ -119,6 +119,9 @@ pub fn load_world_rest<P: RestPresentation + Sync>(
         progress.set(7);
         let static_view =
             sunrise_sim::lan::data::bind_static_layer(root, overlay, items.bound_tags())?;
+        // SR_WASM_PATCH: the web rest load failed silently after "load items";
+        // these markers name the surviving sub-step in the log.
+        log::info!("SR_WASM: rest.items static layer bound");
         let conditions = static_view.apply_to(overlay.conditions);
         let overlay = &sunrise_world::loot::PackOverlay {
             conditions: &conditions,
@@ -132,9 +135,11 @@ pub fn load_world_rest<P: RestPresentation + Sync>(
                 overlay,
             )
         })?;
+        log::info!("SR_WASM: rest.items recipe sources");
         let recipes = startup::time("rest.recipes", || {
             Recipes::from_resolved(root, &items, overlay, &sources)
         })?;
+        log::info!("SR_WASM: rest.items recipes");
         let stations = startup::time("rest.stations", || {
             sunrise_sim::stations::StationData::from_sources(
                 root,
@@ -144,6 +149,7 @@ pub fn load_world_rest<P: RestPresentation + Sync>(
                 (&sources, &recipes),
             )
         })?;
+        log::info!("SR_WASM: rest.items stations");
         Ok((items, recipes, stations))
     };
     let load_behaviours = || {
