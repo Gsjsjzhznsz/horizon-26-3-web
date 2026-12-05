@@ -5,12 +5,21 @@
 import { sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn } from './sr-host.js';
 
 // 线程生成控制块（main.js 随启动消息传入的 SharedArrayBuffer）：
-//   tid*2   = 请求位（请求方置 1，页面应答后清 0）
+//   tid*2   = 请求位（请求方置 1，仲裁方应答后清 0）
 //   tid*2+1 = 应答位（0=未应答，1=已受理，-1=受理失败）
-// 页面统一创建 Worker（日志/生命周期都挂在页面上），请求方在应答位上
-// 原子阻塞等待 —— Rust 的 spawn 语义是同步的：返回 0 表示宿主已受理。
+// 仲裁方是专职协调器 Worker（coordinator.js）：补丁版 std 的主线程 futex/join
+// 是自旋，页面事件循环在引擎加载收尾期间完全阻塞，spawn 请求若发往页面会
+// 饿死（此前表现为卡 60s 后拒绝 + 跳过 sunrise-data.bin 写盘）。请求方在应答
+// 位上原子阻塞等待 —— Rust 的 spawn 语义是同步的：返回 0 表示宿主已受理。
 let ctrl = null;
-const SPAWN_TIMEOUT_MS = 60000;
+let spawnPort = null;             // 请求通道（→协调器）；旧版壳层无端口时退回 owner 通道
+const SPAWN_TIMEOUT_MS = 5000;    // 协调器正常毫秒级应答；超时即 inline 回退，不拖启动
+
+function postSpawnMsg(msg) {
+  // 优先走协调器通道：页面被引擎自旋阻塞时也能受理；旧版壳层无端口时退回
+  // owner 通道（页面仲裁，旧行为）。
+  if (spawnPort) spawnPort.postMessage(msg); else self.postMessage(msg);
+}
 
 function spawnNested(tid) {
   if (!ctrl) return -1; // 旧版 main.js 不传控制块：与旧行为一致，拒绝生成
@@ -19,20 +28,20 @@ function spawnNested(tid) {
   Atomics.store(c, tid * 2 + 1, 0); // 槽位可能被回收复用：先清旧应答
   Atomics.store(c, tid * 2, 1);     // 置请求位（供排查：即使消息迟到也可见）
   const t0 = Date.now();
-  self.postMessage({ type: 'spawn-req', tid });
+  postSpawnMsg({ type: 'spawn-req', tid });
   self.postMessage({ type: 'log', text: `[w${self.name?.replace('sunrise-w', '') ?? '?'}→w${tid}] 生成请求已发` });
   const deadline = Date.now() + SPAWN_TIMEOUT_MS;
   while (Atomics.load(c, tid * 2 + 1) === 0) {
     if (Date.now() > deadline) {
       Atomics.store(c, tid * 2, 0);
-      self.postMessage({ type: 'log', text: `[spawn] 嵌套线程生成应答超时（tid=${tid}，等了 60s）` });
+      self.postMessage({ type: 'log', text: `[spawn] 嵌套线程生成应答超时（tid=${tid}，等了 ${Math.round(SPAWN_TIMEOUT_MS / 1000)}s）` });
       // SR_WASM_PATCH：让页面终止这个迟到的 Worker——Rust 侧已按 refusal 回收
       // 槽位，若它稍后初始化完成就会在已复用的槽位上跑线程体（双线程一槽）。
-      self.postMessage({ type: 'spawn-cancel', tid });
+      postSpawnMsg({ type: 'spawn-cancel', tid });
       return -1;
     }
     try {
-      Atomics.wait(c, tid * 2 + 1, 0, 500); // 阻塞等待页面应答（Worker 里允许）
+      Atomics.wait(c, tid * 2 + 1, 0, 500); // 阻塞等待仲裁方应答（Worker 里允许）
     } catch {
       // 极少数环境不允许 wait：退化为自旋（应答位被页面原子写入，循环重查可见）
     }
@@ -44,8 +53,9 @@ function spawnNested(tid) {
 }
 
 self.onmessage = async (e) => {
-  const { tid, module, memory, ctrl: ctrlBuf } = e.data;
+  const { tid, module, memory, ctrl: ctrlBuf, spawnPort: port } = e.data;
   ctrl = ctrlBuf || null;
+  spawnPort = port || null;
 
   // 让 sr-host 的写日志进本 Worker 的控制台
   const log = (s) => self.postMessage({ type: 'log', text: `[w${tid}] ${s}` });

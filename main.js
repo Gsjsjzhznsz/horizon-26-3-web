@@ -100,6 +100,12 @@ const workerUrl = new URL('./worker.js', import.meta.url).href;
 let spawnCtrl = null;
 const spawnPending = new Set();   // 等待初始化应答的 tid
 const spawnWorkers = new Map();   // tid -> 为该请求创建的 Worker（超时可终止）
+// 嵌套 spawn 仲裁器（coordinator.js）：补丁版 std 的主线程 futex/join 是自旋，
+// 引擎加载收尾（join_world_rest 轮询+join）期间页面事件循环完全阻塞，spawn
+// 请求发往页面会饿死。协调器不跑 wasm、永不被引擎阻塞；创建失败则退回页面
+// 仲裁（旧行为）。
+let spawnCoordinator = null;
+const directRetries = new Map();  // tid -> 已补建次数（页面直建 Worker 初始化失败时重试预算）
 
 function ackSpawn(tid, value) {
   const c = new Int32Array(spawnCtrl);
@@ -113,7 +119,8 @@ function onSpawnRequest(tid) {
   if (!(tid >= 1) || tid * 2 + 1 >= c.length) return;
   spawnPending.add(tid);
   try {
-    spawnFn(tid); // 页面统一创建 Worker（与主线程直接 spawn 同一入口）
+    const r = spawnFn(tid); // 页面统一创建 Worker（与主线程直接 spawn 同一入口）
+    if (r !== 0) throw new Error(`spawnFn 返回 ${r}`);
   } catch (err) {
     console.warn(`[壳] 嵌套 Worker 创建失败（tid=${tid}）：${err && err.message}`);
     spawnPending.delete(tid);
@@ -128,11 +135,28 @@ function onSpawnInitOk(tid) {
   ackSpawn(tid, 1);
 }
 
-function onSpawnInitFail(tid, message) {
-  if (!spawnPending.delete(tid)) return;
-  spawnWorkers.delete(tid);
-  console.warn(`[壳] 嵌套 Worker w${tid} 初始化失败：${message}`);
-  ackSpawn(tid, -1);
+function onSpawnInitFail(tid, message, w) {
+  if (spawnPending.delete(tid)) {
+    // 嵌套 spawn：请求方还在等应答 —— refusal + 引擎 inline 回退（不重试，
+    // 否则迟到的线程体会在已回收的槽位上跑，双线程一槽）。
+    spawnWorkers.delete(tid);
+    console.warn(`[壳] 嵌套 Worker w${tid} 初始化失败：${message}`);
+    ackSpawn(tid, -1);
+    return;
+  }
+  // 页面直建（主线程直接 spawn）的 worker 初始化失败：引擎已把线程记为运行
+  // 中，join 它的主线程在无任何超时地自旋 —— 不补救就是永久挂死（黑屏卡死）。
+  // sr_tls_alloc_for 按 tid 取槽（纯函数，重复调用返回同一块），补建安全。
+  const n = directRetries.get(tid) || 0;
+  if (n >= 1) {
+    logLine(`[壳] w${tid} 补建后仍初始化失败：${message}（引擎可能在 join 死线程，若卡死请回报此日志）`);
+    return;
+  }
+  directRetries.set(tid, n + 1);
+  console.warn(`[壳] w${tid} 初始化失败：${message} —— 补建一次（引擎不会重发直接 spawn 请求）`);
+  logLine(`[壳] w${tid} 初始化失败：${message} —— 补建一次`);
+  try { if (w) w.terminate(); } catch { /* 已退出 */ }
+  spawnFn(tid);
 }
 
 function onSpawnCancel(tid) {
@@ -148,21 +172,34 @@ function onSpawnCancel(tid) {
 function makeSpawn(module) {
   return (tid) => {
     console.log(`[壳] +worker w${tid}`, (new Error().stack || '').split('\n').slice(1, 5).join(' <- '));
-    const w = new Worker(workerUrl, { type: 'module', name: `sunrise-w${tid}` });
-    w.postMessage({ tid, module, memory, ctrl: spawnCtrl });
-    if (spawnPending.has(tid)) spawnWorkers.set(tid, w);
-    w.onmessage = (e) => {
-      const d = e.data;
-      if (!d || typeof d !== 'object') return;
-      if (d.type === 'log') logLine(d.text);
-      else if (d.type === 'spawn-req') onSpawnRequest(d.tid);
-      else if (d.type === 'spawn-init-ok') onSpawnInitOk(d.tid);
-      else if (d.type === 'spawn-init-fail') onSpawnInitFail(d.tid, d.message);
-      else if (d.type === 'spawn-cancel') onSpawnCancel(d.tid);
-    };
-    w.onerror = (e) => logLine(`[worker ${tid} 错误] ${e.message}`);
-    workers.push(w);
-    return 0;
+    try {
+      const ch = new MessageChannel(); // 该 worker 的嵌套 spawn 请求 → 协调器
+      const w = new Worker(workerUrl, { type: 'module', name: `sunrise-w${tid}` });
+      w.postMessage({ tid, module, memory, ctrl: spawnCtrl, spawnPort: ch.port1 }, [ch.port1]);
+      if (spawnCoordinator) {
+        try { spawnCoordinator.postMessage({ type: 'wire', port: ch.port2 }, [ch.port2]); }
+        catch { try { ch.port2.close(); } catch { /* 已关 */ } }
+      }
+      if (spawnPending.has(tid)) spawnWorkers.set(tid, w);
+      w.onmessage = (e) => {
+        const d = e.data;
+        if (!d || typeof d !== 'object') return;
+        if (d.type === 'log') logLine(d.text);
+        else if (d.type === 'spawn-req') onSpawnRequest(d.tid);
+        else if (d.type === 'spawn-init-ok') onSpawnInitOk(d.tid);
+        else if (d.type === 'spawn-init-fail') onSpawnInitFail(d.tid, d.message, w);
+        else if (d.type === 'spawn-cancel') onSpawnCancel(d.tid);
+      };
+      w.onerror = (e) => logLine(`[worker ${tid} 错误] ${e.message}`);
+      workers.push(w);
+      return 0;
+    } catch (err) {
+      // Worker 创建失败必须以 refusal 告知引擎（wasm 导入里抛异常 = wasm trap，
+      // 会炸掉游戏），让请求方 inline 回退。
+      console.warn(`[壳] +worker w${tid} 创建失败：${err && err.message}`);
+      logLine(`[壳] +worker w${tid} 创建失败：${err && err.message}`);
+      return -1;
+    }
   };
 }
 
@@ -402,6 +439,23 @@ async function boot() {
     setSrContext({ memory, spawn: (tid) => spawnFn(tid) });
     spawnCtrl = new SharedArrayBuffer(4096); // 供 worker 内嵌套 spawn 的 RPC 应答
     spawnFn = makeSpawn(module);
+    // 嵌套 spawn 协调器：专职 Worker 仲裁，页面被引擎自旋阻塞时也能受理。
+    // 其日志/事件走 owner 通道回传（self.postMessage → spawnCoordinator.onmessage）。
+    try {
+      spawnCoordinator = new Worker(new URL('./coordinator.js', import.meta.url).href, { type: 'module', name: 'sunrise-coordinator' });
+      spawnCoordinator.onmessage = (e) => {
+        const d = e.data;
+        if (d && d.type === 'log') logLine(d.text);
+      };
+      spawnCoordinator.onerror = (e) => {
+        logLine(`[壳] 协调器错误：${e.message}（嵌套 spawn 将退化为 5s 超时 + inline 回退）`);
+      };
+      spawnCoordinator.postMessage({ type: 'init', module, memory, ctrl: spawnCtrl, workerUrl });
+      window.SRCoordinator = spawnCoordinator;
+    } catch (err) {
+      console.warn('[壳] spawn 协调器创建失败，退回页面仲裁（嵌套 spawn 在主线程 join 期间会饿死）', err);
+      spawnCoordinator = null;
+    }
     wasmExports = g;
     // 崩溃取证钩子：页面控制台可直接 sr_vfs_dump() 拉引擎写的崩溃报告。
     window.SRWasm = g;
