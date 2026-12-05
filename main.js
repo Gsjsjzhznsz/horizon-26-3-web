@@ -523,12 +523,18 @@ async function boot() {
     setProgress(62, '播种环境与参数…');
     {
       const envs = [
-        // SR_WASM_PATCH：web 主线程不能同步等 worker join——补丁 std 的主线程
-        // join/futex 是自旋等待，会挂死浏览器事件循环，Chrome 判 HUNG 杀页。
-        // 引擎按 worker_count 门控并行：设为 1 后所有并行步骤 inline 在
-        // 主线程执行（慢一些但不会卡死）。等 JSPI/异步等待方案落地后再放开。
-        ['SR_PARALLELISM', '1'],
-        ['SUNRISE_WORKER_THREADS', '1'],
+        // SR_WASM_PATCH：并行度。1 = 引擎所有被门控的并行步骤 inline 在
+        // resource-loader 线程上单核跑（真机启动 70s 的主因）；桌面提到 4，
+        // 让 core/textures/biomes/rest 等步骤真正并行——它们的 join 全部落在
+        // loader worker 上（原子等待），不会回到主线程自旋。触屏仍 1：手机
+        // 核心少、内存紧，避免 spawn 风暴。嵌套 spawn 若撞上主线程长同步段
+        // （start_game），协调器应答可能延迟，5s 超时后引擎 inline 回退，
+        // 不挂死。
+        ['SR_PARALLELISM', IS_TOUCH ? '1' : '4'],
+        ['SUNRISE_WORKER_THREADS', IS_TOUCH ? '1' : '4'],
+        // 启动时间线：handoff 后把全部命名步骤（≥5ms）打进日志，远程诊断
+        // 启动慢的分布（renderer.pipelines / core.* / ui.* …）。
+        ['SR_STARTUP_SUMMARY', '1'],
         // 崩溃取证：让引擎 panic 打出 wasm 符号回溯（定位 corruption 来源）。
         ['RUST_BACKTRACE', '1'],
         ['HOME', '/home/player'],
