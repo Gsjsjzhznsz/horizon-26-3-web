@@ -94,32 +94,71 @@ const workerUrl = new URL('./worker.js', import.meta.url).href;
 // 线程生成控制块：worker 内的嵌套 spawn（资源加载的并行步骤）经消息请求页面
 // 创建 Worker，请求方在共享控制块上原子等待应答。布局：tid*2=请求位，tid*2+1=应答位。
 // SharedArrayBuffer 只在跨源隔离页面可用，故在 boot() 内（共享内存创建成功后）再建。
+// SR_WASM_PATCH：应答延迟到新 Worker 完成模块实例化/TLS/栈引导之后——初始化失败
+// 应答 -1（请求方拿到 refusal，Rust 侧回收槽位并 inline 回退），而不是让 worker
+// 静默死掉、槽位永远停在 RUNNING、所有 join 方无限等待。
 let spawnCtrl = null;
+const spawnPending = new Set();   // 等待初始化应答的 tid
+const spawnWorkers = new Map();   // tid -> 为该请求创建的 Worker（超时可终止）
 
-function ackSpawn(tid) {
+function ackSpawn(tid, value) {
   const c = new Int32Array(spawnCtrl);
   if (!(tid >= 1) || tid * 2 + 1 >= c.length) return;
+  Atomics.store(c, tid * 2 + 1, value);
+  Atomics.notify(c, tid * 2 + 1); // 唤醒阻塞等待的请求方
+}
+
+function onSpawnRequest(tid) {
+  const c = new Int32Array(spawnCtrl);
+  if (!(tid >= 1) || tid * 2 + 1 >= c.length) return;
+  spawnPending.add(tid);
   try {
-    if (Atomics.load(c, tid * 2 + 1) === 0) {
-      spawnFn(tid); // 页面统一创建 Worker（与主线程直接 spawn 同一入口）
-      Atomics.store(c, tid * 2 + 1, 1);
-    }
+    spawnFn(tid); // 页面统一创建 Worker（与主线程直接 spawn 同一入口）
   } catch (err) {
     console.warn(`[壳] 嵌套 Worker 创建失败（tid=${tid}）：${err && err.message}`);
-    Atomics.store(c, tid * 2 + 1, -1);
+    spawnPending.delete(tid);
+    spawnWorkers.delete(tid);
+    ackSpawn(tid, -1);
   }
-  Atomics.notify(c, tid * 2 + 1); // 唤醒阻塞等待的请求方
+}
+
+function onSpawnInitOk(tid) {
+  if (!spawnPending.delete(tid)) return; // 迟到/重复应答：忽略
+  spawnWorkers.delete(tid);
+  ackSpawn(tid, 1);
+}
+
+function onSpawnInitFail(tid, message) {
+  if (!spawnPending.delete(tid)) return;
+  spawnWorkers.delete(tid);
+  console.warn(`[壳] 嵌套 Worker w${tid} 初始化失败：${message}`);
+  ackSpawn(tid, -1);
+}
+
+function onSpawnCancel(tid) {
+  // 请求方等待超时已走 inline 回退：终止迟到的 Worker，避免它在已回收的槽位上运行
+  const w = spawnWorkers.get(tid);
+  if (w) {
+    spawnWorkers.delete(tid);
+    spawnPending.delete(tid);
+    try { w.terminate(); } catch { /* 已退出 */ }
+  }
 }
 
 function makeSpawn(module) {
   return (tid) => {
+    console.log(`[壳] +worker w${tid}`, (new Error().stack || '').split('\n').slice(1, 5).join(' <- '));
     const w = new Worker(workerUrl, { type: 'module', name: `sunrise-w${tid}` });
     w.postMessage({ tid, module, memory, ctrl: spawnCtrl });
+    if (spawnPending.has(tid)) spawnWorkers.set(tid, w);
     w.onmessage = (e) => {
       const d = e.data;
       if (!d || typeof d !== 'object') return;
       if (d.type === 'log') logLine(d.text);
-      else if (d.type === 'spawn-req') ackSpawn(d.tid);
+      else if (d.type === 'spawn-req') onSpawnRequest(d.tid);
+      else if (d.type === 'spawn-init-ok') onSpawnInitOk(d.tid);
+      else if (d.type === 'spawn-init-fail') onSpawnInitFail(d.tid, d.message);
+      else if (d.type === 'spawn-cancel') onSpawnCancel(d.tid);
     };
     w.onerror = (e) => logLine(`[worker ${tid} 错误] ${e.message}`);
     workers.push(w);
@@ -317,7 +356,7 @@ async function boot() {
       }
       return await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
     }
-    const gzUrl = new URL(`./out/sunrise_client_bg.wasm.gz?v=0fac9e09826db573`, import.meta.url).href;
+    const gzUrl = new URL(`./out/sunrise_client_bg.wasm.gz?v=746c93df47a8f0c3`, import.meta.url).href;
     let wasmResp = await fetch(gzUrl);
     if (!wasmResp.ok) {
       console.log('[壳] 无 .wasm.gz（HTTP ' + wasmResp.status + '），回退未压缩 .wasm（本地开发模式）');
@@ -367,6 +406,9 @@ async function boot() {
     // 崩溃取证钩子：页面控制台可直接 sr_vfs_dump() 拉引擎写的崩溃报告。
     window.SRWasm = g;
     window.SRMemory = memory;
+    // 取证：worker 花名册 + spawn 控制块位图（tid*2=请求位，tid*2+1=应答位）
+    window.SRWorkers = workers;
+    window.SRCtrl = () => Array.from(new Int32Array(spawnCtrl).slice(0, 72));
 
     // 应用被动数据段（--shared-memory 下 wasm-ld 把全部数据段改为 passive，
     // 由 __wasm_init_memory 原子守卫地应用；必须在任何 malloc 之前调用）。

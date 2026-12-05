@@ -18,12 +18,17 @@ function spawnNested(tid) {
   if (!(tid >= 1) || tid * 2 + 1 >= c.length) return -1;
   Atomics.store(c, tid * 2 + 1, 0); // 槽位可能被回收复用：先清旧应答
   Atomics.store(c, tid * 2, 1);     // 置请求位（供排查：即使消息迟到也可见）
+  const t0 = Date.now();
   self.postMessage({ type: 'spawn-req', tid });
+  self.postMessage({ type: 'log', text: `[w${self.name?.replace('sunrise-w', '') ?? '?'}→w${tid}] 生成请求已发` });
   const deadline = Date.now() + SPAWN_TIMEOUT_MS;
   while (Atomics.load(c, tid * 2 + 1) === 0) {
     if (Date.now() > deadline) {
       Atomics.store(c, tid * 2, 0);
-      console.warn(`[w${tid}] 嵌套线程生成应答超时（tid=${tid}）`);
+      self.postMessage({ type: 'log', text: `[spawn] 嵌套线程生成应答超时（tid=${tid}，等了 60s）` });
+      // SR_WASM_PATCH：让页面终止这个迟到的 Worker——Rust 侧已按 refusal 回收
+      // 槽位，若它稍后初始化完成就会在已复用的槽位上跑线程体（双线程一槽）。
+      self.postMessage({ type: 'spawn-cancel', tid });
       return -1;
     }
     try {
@@ -33,7 +38,9 @@ function spawnNested(tid) {
     }
   }
   Atomics.store(c, tid * 2, 0);
-  return Atomics.load(c, tid * 2 + 1) === 1 ? 0 : -1;
+  const ack = Atomics.load(c, tid * 2 + 1);
+  self.postMessage({ type: 'log', text: `[spawn] w${tid} 应答=${ack}（${Date.now() - t0}ms）` });
+  return ack === 1 ? 0 : -1;
 }
 
 self.onmessage = async (e) => {
@@ -79,9 +86,15 @@ self.onmessage = async (e) => {
     const g = instance.exports;
     // 数据段由主实例的 __wasm_init_memory 应用（原子守卫，重复调用安全）。
     g.__wasm_init_memory();
-    const tlsPtr = g.sr_tls_alloc(g.__tls_size.value);
-    if (!tlsPtr) throw new Error(`TLS 池耗尽（tid=${tid}）`);
+    const tlsSize = g.__tls_size ? g.__tls_size.value : -1;
+    // SR_WASM_PATCH：优先用按槽位分配的 sr_tls_alloc_for（TLS 随槽位回收，
+    // 不再有全生命周期 spawn 上限）；旧 wasm 无该导出时退回全局 bump 版。
+    const tlsPtr = g.sr_tls_alloc_for
+      ? g.sr_tls_alloc_for(tid, tlsSize)
+      : g.sr_tls_alloc(tlsSize);
+    if (!tlsPtr) throw new Error(`TLS 池耗尽（tid=${tid}，tls_size=${tlsSize}）`);
     g.__wasm_init_tls(tlsPtr);
+    self.postMessage({ type: 'log', text: `[spawn] w${tid} TLS 就绪@${tlsPtr}，取栈顶` });
     // 栈顶：新 wasm 用 sr_thread_stack(tid)（>1MiB 的线程栈由宿主堆分配，
     // 匹配引擎 8MiB 栈需求）；旧 wasm 无该导出，用池槽公式 —— 线程 tid 的
     // 栈向下生长，起点必须是槽 (tid-1) 的顶端 = base + tid*size
@@ -91,10 +104,14 @@ self.onmessage = async (e) => {
       : g.sr_stack_base() + tid * g.sr_stack_size();
     if (!stackTop) throw new Error(`线程栈分配失败（tid=${tid}）`);
     g.__stack_pointer.value = stackTop;
+    // SR_WASM_PATCH：初始化全部完成后再应答页面（ack=1），初始化失败应答 -1
+    //（请求方拿到 refusal → 槽位回收 + inline 回退），然后才进入线程体。
+    self.postMessage({ type: 'spawn-init-ok', tid });
     g.sr_thread_entry(tid);
   } catch (err) {
     // 崩溃取证：abort 的 JS 栈包含 wasm 函数名链（带 name section 时），
     // 能直接定位 trap 发生在哪个函数。
+    self.postMessage({ type: 'spawn-init-fail', tid, message: String((err && err.message) || err) });
     log(`崩溃: ${err && err.message}\n${(err && err.stack) || '(无 JS 栈)'}`);
   }
 };
