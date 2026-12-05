@@ -629,6 +629,7 @@ pub mod startup {
     // log is what a session report actually shows.
     static SUMMARY_ON: AtomicBool = AtomicBool::new(false);
     const SUMMARY_CAP: usize = 4096;
+    #[derive(Clone)]
     struct SummaryEvent {
         ts: u128,
         dur: u128,
