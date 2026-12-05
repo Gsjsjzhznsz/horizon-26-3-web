@@ -356,7 +356,7 @@ async function boot() {
       }
       return await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
     }
-    const gzUrl = new URL(`./out/sunrise_client_bg.wasm.gz?v=746c93df47a8f0c3`, import.meta.url).href;
+    const gzUrl = new URL(`./out/sunrise_client_bg.wasm.gz?v=6daf72f22a4e8138`, import.meta.url).href;
     let wasmResp = await fetch(gzUrl);
     if (!wasmResp.ok) {
       console.log('[壳] 无 .wasm.gz（HTTP ' + wasmResp.status + '），回退未压缩 .wasm（本地开发模式）');
