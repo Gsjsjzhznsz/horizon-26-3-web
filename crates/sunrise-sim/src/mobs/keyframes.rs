@@ -11,8 +11,19 @@ mod parity_tests;
 use serde_json::Value;
 
 pub fn load_animations(root: &Path) -> std::io::Result<HashMap<String, Animation>> {
-    let definitions: HashMap<String, Value> =
-        sunrise_world::json_file::read(&root.join("mob-animations.json"))?;
+    let path = root.join("mob-animations.json");
+    // SR_WASM_PATCH: the web boot's prepared vanilla data may not carry the
+    // Java-exported animation definitions (the prepare step needs the client
+    // jar; a cached resource snapshot can predate that exporter). A missing
+    // file means "no vanilla keyframe animations" — mobs keep their static
+    // poses — not a broken world load. Real read failures still propagate.
+    if !path.exists() {
+        log::warn!(
+            "Sunrise: no mob-animations.json in the prepared vanilla data; vanilla keyframe animations are left out"
+        );
+        return Ok(HashMap::new());
+    }
+    let definitions: HashMap<String, Value> = sunrise_world::json_file::read(&path)?;
     Ok(definitions
         .into_iter()
         .map(|(k, a)| (k, Animation::parse(&a)))
