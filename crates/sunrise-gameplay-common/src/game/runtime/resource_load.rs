@@ -722,31 +722,47 @@ pub fn take_modified_attribute_rows(
 /// can use: on a thread of its own, at idle priority, once the start is done.
 /// This start has just read the folder's files (they are in the disk cache);
 /// the next starts read them from one file (#1961).
+///
+/// SR_WASM_PATCH: on wasm32 the write runs inline on the caller (the world
+/// rest loader, which the start already waits for). Spawning a nested thread
+/// here once raced the start's own handoff threads for slots and its ack
+/// stalled behind the browser's busy main thread: the 5 s fail-fast answered
+/// "host refused", and the refusal SKIPPED the write -- every later start paid
+/// the per-file reads again. The VFS is memory, so inline costs a copy, not a
+/// disk pass.
 pub fn write_prepared_files(root: PathBuf) {
     use sunrise_core::prepared_files;
     if prepared_files::open(&root).is_some() || !root.join("sunrise-resources.json").is_file() {
         return;
     }
-    let spawned = std::thread::Builder::new()
-        .stack_size(sunrise_threads::GAME_THREAD_STACK_BYTES)
-        .name("Prepared data file".into())
-        .spawn(move || {
-            sunrise_threads::idle_current();
-            let started = Instant::now();
-            match prepared_files::write(&root) {
-                Ok(()) => log::info!(
-                    "Sunrise: wrote {} in {} ms",
-                    prepared_files::FILE_NAME,
-                    started.elapsed().as_millis()
-                ),
-                Err(e) => log::info!("Sunrise: {} not written: {e}", prepared_files::FILE_NAME),
-            }
-        });
-    if let Err(e) = spawned {
-        log::info!(
-            "Sunrise: {} not written: {e}",
-            sunrise_core::prepared_files::FILE_NAME
-        );
+    fn write_and_log(root: &Path) {
+        let started = Instant::now();
+        match prepared_files::write(root) {
+            Ok(()) => log::info!(
+                "Sunrise: wrote {} in {} ms",
+                prepared_files::FILE_NAME,
+                started.elapsed().as_millis()
+            ),
+            Err(e) => log::info!("Sunrise: {} not written: {e}", prepared_files::FILE_NAME),
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    write_and_log(&root);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let spawned = std::thread::Builder::new()
+            .stack_size(sunrise_threads::GAME_THREAD_STACK_BYTES)
+            .name("Prepared data file".into())
+            .spawn(move || {
+                sunrise_threads::idle_current();
+                write_and_log(&root);
+            });
+        if let Err(e) = spawned {
+            log::info!(
+                "Sunrise: {} not written: {e}",
+                sunrise_core::prepared_files::FILE_NAME
+            );
+        }
     }
 }
 

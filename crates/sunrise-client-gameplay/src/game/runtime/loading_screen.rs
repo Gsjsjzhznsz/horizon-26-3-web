@@ -478,6 +478,9 @@ impl Loading {
             renderer_ms,
             game_ms
         );
+        // SR_WASM_PATCH: the start's whole named-step timeline, in the log a
+        // session report already carries (SR_STARTUP_SUMMARY=1).
+        sunrise_level::spans::startup::log_summary();
         Ok(Some(game))
     }
 }

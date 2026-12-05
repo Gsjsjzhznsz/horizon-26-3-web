@@ -185,3 +185,23 @@ python3 web/patch-std.py /home/z/my-project/tools/nightly/tool/lib/rustlib/src/r
 **验证（staging + 线 origin 一致）**：`SR_WASM: rest.items stations` → `no mob-animations.json` 警告 → **`Sunrise: resources loaded in 3.7s; 35723 block states, 1658 items, 67 biomes`** → `rest-ready after 3705 ms` → `world resources joined after 67019 ms` → `worldgen data loaded in 3.13s` → 单核满载生成区块（瞬时 CPU 101%）。部署 faee71b，wasm hash `6daf72f22a4e8138`。
 
 **遗留**：生物缺原生关键帧动画（T-pose）直到 prepare 重跑补出 mob-animations.json 进 boot.tar（需要 MC 客户端 jar + Java 导出器，无法在沙箱内完成）；区块生成期黑屏属 SwiftShader/CPU 渲染的正常慢，真机 GPU 下应显著更快。
+
+## 第八轮会话（2026-12-05）：world-join 期嵌套 spawn 应答停摆 → sunrise-data.bin 未写盘；启动时间线黑盒打开
+
+**用户日志（f6aed1e 部署后）**：启动首次端到端走通（resources loaded 1.0s → rest-ready 991ms → world resources joined 6.8s → startup handoff 7.15s → worldgen data loaded 2.2s，第七轮的 67s join 已被协调器砍到 6.8s）。但 `w7→w10 生成请求已发` 后 `嵌套线程生成应答超时（等了 5s）` → `sunrise-data.bin not written: host refused worker spawn (tid=10, r=-1)`。
+
+**根因链**：`write_prepared_files`（resource_load.rs:725）在 world-rest-loader 线程（tid 7）rest-ready 后 spawn 写盘线程（slot 扫描拿到 tid 10，[w7→w10]）；此刻主线程正进入 start_game 的**单段 6.9s 同步 wasm 调用**（rest join + worldgen 准备，事件循环完全阻塞）——期间发起的嵌套 spawn，其 Worker 创建/初始化应答在 WebKit 里被拖延到 >5s（此前此后发起的嵌套 spawn 应答都在 0.3s 内，唯一超时的这次恰好整段落在主线程忙区）。5s fail-fast 按设计回退，但该路径的"回退"是**跳过写盘**：sunrise-data.bin 永远写不出来。晚到的 writer worker 无害——refusal 路径已清掉 slot 的 init 指针，sr_thread_entry(10) 拿到 null 直接返回（无僵尸线程体、无双线程一槽）。
+
+**修复（本轮 wasm，CI）**：
+1. `write_prepared_files`：wasm32 上**内联写盘**（VFS 在内存里，写盘 = 拷贝；调用者本就是启动已在等待的 world-rest-loader，join 尾部多 ~1-3s 换文件真正落地，下次启动 `prepared_files::open` 命中后跳过 22k 文件逐读）；native 保持后台线程不变。
+2. `spans::startup` 新增 `SR_STARTUP_SUMMARY` 内存聚合 + `log_summary()`（loading_screen handoff 后调用）：全部命名步骤/标记按时间排序打进日志（≥5ms 过滤、300 行上限、4096 条环形丢弃），web 上 trace 文件困在 VFS 里而日志才是用户回贴的东西——62.7s"loading screen shown"静默段自此有数可查。
+
+**修复（壳层，main.js，无 CI）**：
+3. `SR_PARALLELISM`/`SUNRISE_WORKER_THREADS` 桌面 1→4（触屏仍 1）：第六轮"主线程永不 join"落地后，加载路径全部 join 都落在 resource-loader / world-rest-loader worker 上（原子等待），单核串行（core tables ~69s 累计）才得以并行拆分；refusal 全链路 inline 回退（95a120ca）兜底。主线程长同步段（start_game 6.9s）依旧存在，属同步 wasm 架构固有，等 JSPI。
+4. 播种 `SR_STARTUP_SUMMARY=1`。
+
+**VFS 评估结论（未改）**：`list_dir` 是 O(N) 全表扫描（22k 项 × parent 比较 + 排序），但 `Path::parent` 不分配，单次 ~1-3ms、百次级调用 ~0.1-0.3s——比预估低一个量级，children 索引收益不足以冒险动 VFS 基础设施（无本地工具链，CI 往返 20 分钟）。留作后续有本地验证手段时再上。
+
+**已知遗留**：mob-animations.json（第七轮，需 MC 客户端 jar + Java 导出器）；wasm 无音频后端（cpal wasm32 无输出宿主）；UI atlas walk 不走 data.bin（files_under 只接 read() 系）。
+
+**下一步**：看新日志的 startup summary 拆解 62.7s 归属（renderer.pipelines 疑似主体），据数据决定下一刀（管线构建拆帧、boot.tar 预生成 data.bin、或 VFS children 索引）。

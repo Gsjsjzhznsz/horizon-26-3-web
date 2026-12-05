@@ -623,6 +623,117 @@ pub mod startup {
         static THREAD: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     }
 
+    // SR_WASM_PATCH: `SR_STARTUP_SUMMARY=1` keeps every named step in memory
+    // (bounded) so `log_summary` can print the start's whole timeline into the
+    // log -- on the web the trace FILE would stay inside the VFS, while the
+    // log is what a session report actually shows.
+    static SUMMARY_ON: AtomicBool = AtomicBool::new(false);
+    const SUMMARY_CAP: usize = 4096;
+    struct SummaryEvent {
+        ts: u128,
+        dur: u128,
+        tid: u32,
+        name: &'static str,
+        mark: bool,
+    }
+    static SUMMARY: Mutex<Vec<SummaryEvent>> = Mutex::new(Vec::new());
+    static SUMMARY_NAMES: Mutex<Vec<(u32, String)>> = Mutex::new(Vec::new());
+    static SUMMARY_NEXT_TID: AtomicU32 = AtomicU32::new(1);
+    thread_local! {
+        static SUMMARY_TID: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+
+    fn summary_tid() -> u32 {
+        SUMMARY_TID.with(|tid| {
+            if tid.get() == 0 {
+                let id = SUMMARY_NEXT_TID.fetch_add(1, Ordering::Relaxed);
+                let name = std::thread::current()
+                    .name()
+                    .unwrap_or("unnamed")
+                    .to_owned();
+                SUMMARY_NAMES
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push((id, name));
+                tid.set(id);
+            }
+            tid.get()
+        })
+    }
+
+    fn record_summary(ts: u128, dur: u128, name: &'static str, mark: bool) {
+        let tid = summary_tid();
+        let mut events = SUMMARY
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if events.len() < SUMMARY_CAP {
+            events.push(SummaryEvent { ts, dur, tid, name, mark });
+        }
+    }
+
+    /// SR_WASM_PATCH: print the recorded start timeline, one line per mark and
+    /// per step that took 5 ms or more, oldest first. Call once the start is
+    /// done (the handoff).
+    pub fn log_summary() {
+        if !SUMMARY_ON.load(Ordering::Relaxed) {
+            return;
+        }
+        let names = SUMMARY_NAMES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let mut events = SUMMARY
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if events.is_empty() {
+            return;
+        }
+        events.sort_by_key(|e| e.ts);
+        let thread = |tid: u32| {
+            names
+                .iter()
+                .find(|(id, _)| *id == tid)
+                .map(|(_, n)| n.as_str())
+                .unwrap_or("unnamed")
+        };
+        log::info!(
+            "Sunrise: startup summary ({} steps, {} ms in):",
+            events.len(),
+            events.last().map(|e| e.ts / 1000).unwrap_or(0),
+        );
+        let mut shown = 0usize;
+        for event in &events {
+            if !event.mark && event.dur < 5_000 {
+                continue; // sub-5 ms steps: noise at this zoom
+            }
+            if shown >= 300 {
+                log::info!("  … ({} further small steps cut)", events.len() - shown);
+                break;
+            }
+            let at = event.ts / 1000; // ms since the start
+            if event.mark {
+                log::info!(
+                    "  at {:>6}.{:03}s [{:9}] {}",
+                    at / 1000,
+                    at % 1000,
+                    thread(event.tid),
+                    event.name
+                );
+            } else {
+                log::info!(
+                    "  at {:>6}.{:03}s [{:9}] +{:>6} ms: {}",
+                    at / 1000,
+                    at % 1000,
+                    thread(event.tid),
+                    event.dur / 1000,
+                    event.name
+                );
+            }
+            shown += 1;
+        }
+    }
+
     /// Opens the trace named by `SUNRISE_STARTUP_TRACE`, timed from `origin`
     /// (the process's start). Call once, first thing.
     pub fn init(origin: Instant) {
@@ -632,6 +743,10 @@ pub mod startup {
             std::fs::File::create(&path).ok().map(Mutex::new)
         });
         ON.store(sink.is_some(), Ordering::Relaxed);
+        SUMMARY_ON.store(
+            std::env::var_os("SR_STARTUP_SUMMARY").is_some(),
+            Ordering::Relaxed,
+        );
     }
 
     /// Whether a trace is being written.
@@ -683,16 +798,24 @@ pub mod startup {
     }
     impl Drop for Step {
         fn drop(&mut self) {
-            if !self.traced {
-                return;
-            }
             let end = Instant::now();
-            write(format_args!(
-                r#""ph":"X","name":"{}","ts":{},"dur":{}"#,
-                self.name,
-                micros(self.started),
-                end.saturating_duration_since(self.started).as_micros()
-            ));
+            let summary = SUMMARY_ON.load(Ordering::Relaxed);
+            if self.traced {
+                write(format_args!(
+                    r#""ph":"X","name":"{}","ts":{},"dur":{}"#,
+                    self.name,
+                    micros(self.started),
+                    end.saturating_duration_since(self.started).as_micros()
+                ));
+            }
+            if summary {
+                record_summary(
+                    micros(self.started),
+                    end.saturating_duration_since(self.started).as_micros(),
+                    self.name,
+                    false,
+                );
+            }
         }
     }
 
@@ -700,7 +823,7 @@ pub mod startup {
     #[inline]
     pub fn step(name: &'static str) -> Option<Step> {
         let traced = on();
-        (traced || sunrise_threads::HEAP_CENSUS).then(|| Step {
+        (traced || SUMMARY_ON.load(Ordering::Relaxed) || sunrise_threads::HEAP_CENSUS).then(|| Step {
             name,
             started: Instant::now(),
             traced,
@@ -723,6 +846,10 @@ pub mod startup {
                 r#""ph":"i","s":"g","name":"{name}","ts":{}"#,
                 micros(Instant::now())
             ));
+        }
+        if SUMMARY_ON.load(Ordering::Relaxed) {
+            let now = micros(Instant::now());
+            record_summary(now, 0, name, true);
         }
     }
 
