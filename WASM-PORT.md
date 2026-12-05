@@ -205,3 +205,5 @@ python3 web/patch-std.py /home/z/my-project/tools/nightly/tool/lib/rustlib/src/r
 **已知遗留**：mob-animations.json（第七轮，需 MC 客户端 jar + Java 导出器）；wasm 无音频后端（cpal wasm32 无输出宿主）；UI atlas walk 不走 data.bin（files_under 只接 read() 系）。
 
 **下一步**：看新日志的 startup summary 拆解 62.7s 归属（renderer.pipelines 疑似主体），据数据决定下一刀（管线构建拆帧、boot.tar 预生成 data.bin、或 VFS children 索引）。
+
+**部署（第八轮）**：CI run 47529669243（0359f151，首轮 d00520b1 因 SummaryEvent 缺 `#[derive(Clone)]` E0599 失败，补派生后过）→ artifact 15937181125 → gh-pages 10a0739，wasm hash `2eadedb2dc996cce`，main.js 播种 SR_PARALLELISM=4/SUNRISE_WORKER_THREADS=4（触屏 1）/SR_STARTUP_SUMMARY=1。线上核验：main.js 新版可达、wasm.gz 200、CI 内 memory import/export surgery 校验通过（shared 8193-65536 页）。
