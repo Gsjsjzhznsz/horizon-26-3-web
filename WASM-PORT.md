@@ -160,3 +160,28 @@ python3 web/patch-std.py /home/z/my-project/tools/nightly/tool/lib/rustlib/src/r
 **部署/缓存教训**：GitHub Pages（Fastly）max-age=600，部署后 ~10 分钟内 SW 的 network-first 仍可能拿到 CDN 旧文件 —— live4 轮跑了旧 worker.js（无 [w0] 标签可证），修复全部没生效。验证前必须等 CDN 过期或用带 query 的 URL 强刷。
 
 **下一步**：7cbd896c 构建部署后，无头跑通完整资源加载（看 "Sunrise: resources loaded in Xs"）；若仍有 panic，此刻 Location 应已清晰可读（栈不再碾静态区），按真实报错继续。
+
+## 第七轮会话（2026-12-05）：静默挂起真因 = mob-animations.json 缺失；资源加载全链路打通
+
+**症状**：部署 430708f9 后不再崩溃，但 rest 加载停在 "load items" 后无任何日志、无 panic；游戏照常进帧循环（61fps）但世界全黑。用户复测同症状。
+
+**取证（关键手段，全部沉淀可复用）**：
+- 壳层插桩：main.js 的 makeSpawn 打印创建调用栈（`new Error().stack` 穿透 wasm 帧，符号名完整），暴露 `window.SRWorkers/SRCtrl`（worker 花名册 + spawnCtrl 位图）。
+- worker.js 插桩：spawn-req/应答/TLS 就绪各阶段日志。
+- **裸 CDP WebSocket 栈采样**（scripts/probe_stack_local.py，最终版 v8c+）：chrome `--remote-debugging-port` + flatten 协议。要点：①attachedToTarget 的路由 sessionId 在 **params** 里（信封无）；②命令信封带 `sessionId` 路由；③`Debugger.pause` 能中断 wasm 执行并给出带符号名的调用帧；④websocket-client 非线程安全，必须 IO 锁；⑤worker 的 auto-attach 要挂在**页面会话**上（browser 级只覆盖 page/sw/iframe）；⑥playwright 不能对 Worker 建 CDP 会话。
+- 采样结论（t+110s，22 worker）：18 个线程体**已完成**（idle JS），4 个正常闲置（logger/rayon/jobs 池/occlusion 各自 park）——**rest-loader 线程早已返回**！卡点不是死锁而是**静默 Err**。
+
+**日志 tag 陷阱（重大认知修正）**：`[wN]` 是 Logger 初始化时 spawn 的**日志写线程**（w3）的 tag——**所有引擎日志都经它中转，tag 不代表干活线程**。真实拓扑：tid 0=页面实例=游戏主线程（wgpu 全在此），w1=jobs 池，w2=rayon，w3=logger，w4=资源加载器（startup_menu::spawn_loader），w5=occlusion，嵌套 worker 各司其职。
+
+**真因**：`ClientMobData::load → load_animations` 硬失败——prepared 数据缺 `mob-animations.json`（prepare 流程用 Java 导出器从 MC 客户端 jar 导出的关键帧动画表；缓存的资源快照早于该导出器）。boot.tar 与 prepare 输出全盘核对：**仅缺这一个启动期文件**（render-pipelines.json 也缺但非启动关键）。rest-loader 返回 Err 无人上报 → 游戏无世界资源照常启动。
+
+**修复（020c46e3 + 8c0fec6d，CI #45/#46）**：
+1. `resource_load_client`：rest-loader 闭包失败时 `log::error!` 后再传播（"world rest load failed: ..."）。
+2. `world_rest_common`：items 闭包四个尾段（static layer/recipe sources/recipes/stations）加 `SR_WASM:` 完成标记。
+3. `keyframes::load_animations`：文件缺失 → warn + 空表（真实读取错误仍传播）；顺带保护 entity_culling/skin 两处 `.unwrap()`。
+4. `pal_abi`：新增 `sr_tls_alloc_for(tid,size)` 按槽位分配 TLS（随槽回收，消除 2MiB/__tls_size≈176 次**全生命周期** spawn 上限）；旧导出保留兼容。
+5. 壳层握手升级：应答延迟到新 Worker 初始化完成（init-ok/fail）——init 失败=refusal→槽位回收+inline 回退；60s 超时后 `spawn-cancel` 终止迟到 Worker（防槽位复用双线程）。
+
+**验证（staging + 线 origin 一致）**：`SR_WASM: rest.items stations` → `no mob-animations.json` 警告 → **`Sunrise: resources loaded in 3.7s; 35723 block states, 1658 items, 67 biomes`** → `rest-ready after 3705 ms` → `world resources joined after 67019 ms` → `worldgen data loaded in 3.13s` → 单核满载生成区块（瞬时 CPU 101%）。部署 faee71b，wasm hash `6daf72f22a4e8138`。
+
+**遗留**：生物缺原生关键帧动画（T-pose）直到 prepare 重跑补出 mob-animations.json 进 boot.tar（需要 MC 客户端 jar + Java 导出器，无法在沙箱内完成）；区块生成期黑屏属 SwiftShader/CPU 渲染的正常慢，真机 GPU 下应显著更快。
