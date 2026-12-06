@@ -26,5 +26,7 @@ rustflags = [
   '-C', 'link-arg=--export=sr_env_seed',
   '-C', 'link-arg=--export=sr_args_seed',
   '-C', 'link-arg=--export=sr_env_cwd',
+  '-C', 'link-arg=--export=sr_audio_open',
+  '-C', 'link-arg=--export=sr_audio_pull',
 ]
 

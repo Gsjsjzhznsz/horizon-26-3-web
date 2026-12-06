@@ -1840,6 +1840,13 @@ impl Audio {
             streams: Vec::with_capacity(mod_api::AUDIO_STREAMS_TOTAL as usize),
             ..Mixer::default()
         }));
+        // wasm32 with the `audio` feature: the browser shell owns the AudioContext
+        // and pulls mixed frames from here (sr_audio_pull), so the mixer is
+        // registered for it and the engine counts as live from the start.
+        #[cfg(all(feature = "audio", target_arch = "wasm32"))]
+        if output {
+            web_audio::register(mixer.clone());
+        }
         let opened = if output {
             Self::open_named(mixer.clone(), target_device)
         } else {
@@ -1858,6 +1865,8 @@ impl Audio {
             }
         };
         let mut engine = SoundEngine::new(registry);
+        #[cfg(all(feature = "audio", target_arch = "wasm32"))]
+        let live = live || output;
         engine.loaded = live;
         #[cfg(feature = "audio")]
         let cards = if live { card_fingerprint() } else { None };
@@ -1918,8 +1927,9 @@ impl Audio {
             device_probe: None,
         }
     }
-    // wasm32 with the `audio` feature opens no output either: cpal has no wasm backend,
-    // so the decode/mix-only build reports the same refusal as a build without the feature.
+    // wasm32 with the `audio` feature opens no cpal output either: no wasm backend
+    // exists. The browser shell drives the mix (sr_audio_pull) instead; the refusal
+    // below only means no `cpal::Stream`, which the web build never holds anyway.
     #[cfg(any(not(feature = "audio"), target_arch = "wasm32"))]
     fn open_named(_: Arc<Mutex<Mixer>>, _: &str) -> Result<Stream> {
         if cfg!(target_arch = "wasm32") {
@@ -2876,6 +2886,87 @@ impl Sounds for Audio {
     }
     fn update_category_volume(&mut self, source: usize, gain: f32) {
         self.bound().update_category_volume(source, gain);
+    }
+}
+
+/// The browser's audio output (wasm32 + `audio`): the shell owns an
+/// `AudioContext` (created and unlocked in a user gesture, as browsers require)
+/// and, on its own schedule, pulls mixed frames out of the engine through
+/// `sr_audio_pull` — the pull model, against the mixer's usual push. The
+/// engine-side surface is two exports and the mixer registration here; the
+/// shell's side is a ScriptProcessorNode feeding its output buffers.
+#[cfg(all(feature = "audio", target_arch = "wasm32"))]
+mod web_audio {
+    use super::{Mixer, mix_pieces};
+    use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+    use wasm_bindgen::prelude::wasm_bindgen;
+
+    struct Output {
+        mixer: Arc<Mutex<Mixer>>,
+        rate: u32,
+        channels: usize,
+    }
+    static OUTPUT: Mutex<Option<Output>> = Mutex::new(None);
+
+    fn output() -> Option<MutexGuard<'static, Option<Output>>> {
+        Some(OUTPUT.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// The shell registered the mixer at engine start (`with_output`); the
+    /// AudioContext adds its rate and channel count when it starts pulling.
+    pub fn register(mixer: Arc<Mutex<Mixer>>) {
+        let mut out = OUTPUT.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(existing) = out.as_mut() {
+            existing.mixer = mixer;
+        } else {
+            *out = Some(Output { mixer, rate: 0, channels: 0 });
+        }
+        log::info!("Sunrise: browser audio output ready (the shell pulls frames)");
+    }
+
+    /// The shell's AudioContext is running: its hardware rate and channel count
+    /// fix the mix's shape. Returns 0 when a mixer is registered to pull from.
+    #[wasm_bindgen]
+    pub fn sr_audio_open(rate: u32, channels: u32) -> i32 {
+        let channels = channels.max(1) as usize;
+        let mut out = match output() {
+            Some(out) => out,
+            None => return -1,
+        };
+        let Some(output) = out.as_mut() else {
+            return -1;
+        };
+        output.rate = rate.max(8000);
+        output.channels = channels;
+        // The HRTF data set at the output's rate, as `build_stream` installs it.
+        if let Some(set) = super::hrtf::Hrtf::prepare(output.rate) {
+            let mut m = output.mixer.lock().unwrap_or_else(PoisonError::into_inner);
+            m.hrtf.install(set);
+        }
+        log::info!(
+            "Sunrise: browser audio opened ({} Hz, {} channels)",
+            output.rate,
+            output.channels
+        );
+        0
+    }
+
+    /// Fill `frames * channels` f32 samples with the mix, handed to the shell's
+    /// AudioContext (its ScriptProcessorNode copies them into its buffers).
+    /// Silence when the output was never opened.
+    #[wasm_bindgen]
+    pub fn sr_audio_pull(frames: u32) -> Vec<f32> {
+        let Some(out) = output().and_then(|mut o| o.take()) else {
+            return Vec::new();
+        };
+        let (rate, channels) = (out.rate, out.channels);
+        if rate == 0 || channels == 0 {
+            return Vec::new();
+        }
+        let mut data = vec![0.0f32; frames as usize * channels];
+        let mut m = out.mixer.lock().unwrap_or_else(PoisonError::into_inner);
+        mix_pieces(&mut m, &mut data, channels, rate);
+        data
     }
 }
 

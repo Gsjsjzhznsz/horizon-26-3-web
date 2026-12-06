@@ -94,6 +94,12 @@ impl Pipe {
     }
 
     /// Close both directions: reads at either end then see the end of the stream.
+    /// The read timeout: a read with nothing waits this long, then fails with
+    /// `TimedOut` (a serve loop's sweep point). `None` waits forever.
+    pub fn set_read_timeout(&mut self, timeout: Option<Duration>) {
+        *self.timeout.lock().unwrap() = timeout;
+    }
+
     pub fn shutdown(&self) {
         self.end.incoming.close();
         self.end.outgoing.close();

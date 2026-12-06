@@ -4907,6 +4907,7 @@ dependencies = [
  "unicode-bidi",
  "ureq",
  "ureq-wasm-stub",
+ "wasm-bindgen",
  "wgpu",
  "winit",
  "zip",
