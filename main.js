@@ -309,56 +309,466 @@ function parseDump(bytes) {
   return files;
 }
 
+// ---------------------------------------------------------------- SR 文件库
+// 商店/本地导入装进引擎虚拟文件系统的持久层：
+//   IndexedDB "sunrise-web-files" 每条路径存 { bytes, mtime } —— boot() 恢复
+//   存档后用 sr_vfs_seed_file 逐条种回（种子函数自带建父目录，幂等可重入）。
+//   另一份 SRVD 全量转储（"sunrise-web"/saves）是引擎自己写的，卸载/删除时
+//   在 JS 侧做外科手术把它里的对应条目去掉，否则删除后重启会被转储又带回来。
+// 引擎路径（对过源码）：cwd=/tmp/sunrise →
+//   资源包 /tmp/sunrise/resourcepacks/<名字>.zip（或同目录下的文件夹包）
+//   内容模组 /tmp/sunrise/sunrise-mods/<id>.smod + 启用列表
+//   /tmp/sunrise/sunrise-mods.txt（mod.<id>:true）
+const FILES_DB = 'sunrise-web-files';
+const FILES_STORE = 'files';
+const PACKS_DIR = '/tmp/sunrise/resourcepacks/';
+const MODS_DIR = '/tmp/sunrise/sunrise-mods/';
+const MODS_LIST = '/tmp/sunrise/sunrise-mods.txt';
+
+function filesDb() {
+  return new Promise((resolve, reject) => {
+    const rq = indexedDB.open(FILES_DB, 1);
+    rq.onupgradeneeded = () => rq.result.createObjectStore(FILES_STORE);
+    rq.onsuccess = () => resolve(rq.result);
+    rq.onerror = () => reject(rq.error);
+  });
+}
+function filesTx(db, mode) { return db.transaction(FILES_STORE, mode).objectStore(FILES_STORE); }
+function reqAsPromise(rq) {
+  return new Promise((resolve, reject) => {
+    rq.onsuccess = () => resolve(rq.result);
+    rq.onerror = () => reject(rq.error);
+  });
+}
+async function saveDump(bytes) {
+  try {
+    const db = await openIdb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction('saves', 'readwrite');
+      tx.objectStore('saves').put(bytes, 'vfs');
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch (e) { console.warn('[壳] 转储写回失败', e); }
+}
+// SRVD v1:[u32 总长]["SRVD"][u32 版本][u32 条数]{ [u8 类][u32 路径长][路径]
+// [u64 mtime][u8 可写][文件: u32 长度+字节] }（对过 pal_vfs.rs sr_vfs_dump）。
+function parseDumpToFiles(bytes) {
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const total = dv.getUint32(0, true);
+  let o = 12;
+  const count = dv.getUint32(o, true); o += 4;
+  const files = [];
+  for (let i = 0; i < count && o < total; i++) {
+    const kind = bytes[o]; o += 1;
+    const plen = dv.getUint32(o, true); o += 4;
+    const path = dec.decode(bytes.subarray(o, o + plen)); o += plen;
+    const mtime = Number(dv.getBigUint64(o, true)); o += 8;
+    o += 1;
+    let data = null;
+    if (kind === 0) {
+      const dlen = dv.getUint32(o, true); o += 4;
+      data = bytes.slice(o, o + dlen); o += dlen;
+    }
+    files.push({ path, data, mtime });
+  }
+  return files;
+}
+function buildDump(files) {
+  files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const enc2 = new TextEncoder();
+  let size = 16;
+  for (const f of files) {
+    const pb = enc2.encode(f.path);
+    size += 1 + 4 + pb.length + 8 + 1 + (f.data ? 4 + f.data.length : 0);
+  }
+  const out = new Uint8Array(size);
+  const dv = new DataView(out.buffer);
+  dv.setUint32(0, size, true);
+  out.set(enc2.encode('SRVD'), 4);
+  dv.setUint32(8, 1, true);
+  dv.setUint32(12, files.length, true);
+  let o = 16;
+  for (const f of files) {
+    out[o] = f.data ? 0 : 1; o += 1;
+    const pb = enc2.encode(f.path);
+    dv.setUint32(o, pb.length, true); o += 4;
+    out.set(pb, o); o += pb.length;
+    dv.setBigUint64(o, BigInt(f.mtime || Date.now()), true); o += 8;
+    out[o] = 1; o += 1;
+    if (f.data) {
+      dv.setUint32(o, f.data.length, true); o += 4;
+      out.set(f.data, o); o += f.data.length;
+    }
+  }
+  return out;
+}
+async function dumpAddFile(path, bytes) {
+  const dump = await loadSaveFromIdb();
+  const files = dump && dump.byteLength > 16 ? parseDumpToFiles(dump) : [];
+  const rest = files.filter((f) => f.path !== path);
+  rest.push({ path, data: bytes.slice(), mtime: Date.now() });
+  await saveDump(buildDump(rest));
+}
+async function dumpRemovePaths(prefixes) {
+  const dump = await loadSaveFromIdb();
+  if (!dump || dump.byteLength <= 16) return;
+  const files = parseDumpToFiles(dump);
+  const hit = (p) => prefixes.some((pre) => p === pre || p.startsWith(pre));
+  const rest = files.filter((f) => !hit(f.path));
+  if (rest.length !== files.length) await saveDump(buildDump(rest));
+}
+async function seedStoredFiles(g) {
+  try {
+    const db = await filesDb();
+    const keys = await reqAsPromise(filesTx(db, 'readonly').getAllKeys());
+    for (const k of keys) {
+      const rec = await reqAsPromise(filesTx(db, 'readonly').get(k));
+      if (!rec || !rec.bytes) continue;
+      const p = seedStr(g, String(k));
+      const d = writeScratch(g, rec.bytes);
+      g.sr_vfs_seed_file(p.p, p.n, d, rec.bytes.length);
+      g.sr_seed_free(d, rec.bytes.length);
+      g.sr_seed_free(p.p, p.n);
+    }
+    if (keys.length) logLine(`[壳] 已装内容回种 ${keys.length} 个文件（资源包/模组）`);
+  } catch (e) { console.warn('[壳] 已装内容回种失败', e); }
+}
+
+// 商店/本地导入共用的文件安装口（挂到 globalThis，market.js / 引擎桩共用）。
+function srFilesInstall(path, bytes) {
+  path = String(path);
+  return (async () => {
+    // 先种进正在跑的虚拟文件系统（引擎每秒轮询 resourcepacks/，资源包装完
+    // 在游戏 设置 → 资源包 里立即可见；模组启动时扫描，需重启生效）。
+    if (wasmExports) {
+      try {
+        const p = seedStr(wasmExports, path);
+        const d = writeScratch(wasmExports, bytes);
+        wasmExports.sr_vfs_seed_file(p.p, p.n, d, bytes.length);
+        wasmExports.sr_seed_free(d, bytes.length);
+        wasmExports.sr_seed_free(p.p, p.n);
+      } catch (e) { console.warn('[壳] 运行中种入失败（重启后生效）', e); }
+    }
+    // 再落库 + 转储补写（转储是引擎重启时的第一来源，不补写会被旧转储盖回）。
+    const db = await filesDb();
+    await reqAsPromise(filesTx(db, 'readwrite').put({ bytes: bytes.slice(), mtime: Date.now() }, path));
+    await dumpAddFile(path, bytes);
+    if (wasmExports) { try { await persistSave(wasmExports); } catch { /* 转储已在 dumpAddFile 里 */ } }
+  })();
+}
+async function srFilesRemove(path) {
+  const db = await filesDb();
+  await reqAsPromise(filesTx(db, 'readwrite').delete(String(path)));
+  await dumpRemovePaths([String(path)]);
+}
+// 文件夹包（tar 解出来的整棵树）卸载：按前缀清库 + 清转储。
+async function srFilesRemovePrefix(prefix) {
+  const db = await filesDb();
+  const keys = await reqAsPromise(filesTx(db, 'readonly').getAllKeys());
+  const tx = db.transaction(FILES_STORE, 'readwrite');
+  const st = tx.objectStore(FILES_STORE);
+  let n = 0;
+  keys.forEach((k) => { const s = String(k); if (s === prefix || s.startsWith(prefix)) { st.delete(s); n++; } });
+  await new Promise((resolve, reject) => { tx.oncomplete = resolve; tx.onerror = () => reject(tx.error); });
+  await dumpRemovePaths([String(prefix)]);
+  return n;
+}
+async function srFilesList(dir) {
+  const db = await filesDb();
+  const keys = await reqAsPromise(filesTx(db, 'readonly').getAllKeys());
+  const pre = String(dir);
+  return keys.map(String).filter((k) => k === pre.slice(0, -1) || k.startsWith(pre))
+    .map((k) => k.startsWith(pre) ? k.slice(pre.length) : '').filter(Boolean);
+}
+async function srFilesRead(path) {
+  const db = await filesDb();
+  const rec = await reqAsPromise(filesTx(db, 'readonly').get(String(path)));
+  return rec && rec.bytes ? rec.bytes : null;
+}
+// 模组启用列表（mod.<id>:true，与桌面启动器同款）：读-改-写。
+async function writeModEnable(modid) {
+  const cur = await srFilesRead(MODS_LIST);
+  const text = cur ? new TextDecoder().decode(cur) : '';
+  const key = `mod.${modid}`;
+  const keep = text.split('\n').map((l) => l.trim()).filter((l) => l && l.split(':')[0] !== key);
+  keep.push(`${key}:true`);
+  const bytes = new TextEncoder().encode(keep.join('\n') + '\n');
+  await srFilesInstall(MODS_LIST, bytes);
+}
+// 内容模组卸载时把启用行一并去掉。
+async function writeModDisable(modid) {
+  const cur = await srFilesRead(MODS_LIST);
+  if (!cur) return;
+  const key = `mod.${modid}`;
+  const keep = new TextDecoder().decode(cur).split('\n')
+    .map((l) => l.replace(/\r$/, '')).filter((l) => l && l.split(':')[0] !== key);
+  await srFilesInstall(MODS_LIST, new TextEncoder().encode(keep.join('\n') + (keep.length ? '\n' : '')));
+}
+globalThis.SRFiles = {
+  install: srFilesInstall,
+  remove: srFilesRemove,
+  removePrefix: srFilesRemovePrefix,
+  list: srFilesList,
+  read: srFilesRead,
+  enable: writeModEnable,
+  disable: writeModDisable,
+  importFile: importLocalFile,
+  dirs: { packs: PACKS_DIR, mods: MODS_DIR, modsList: MODS_LIST },
+};
+
+// ---------------------------------------------------------------- 本地导入
+// .zip → resourcepacks；.smod → sunrise-mods + 启用列表；.hmod → 清单改名
+// （horizon-mod.toml → sunrise-mod.toml，两者同为 zip）重打包成 .smod 装；
+// .tar/.tar.gz → 解包成 resourcepacks/ 下的文件夹包（pack.mcmeta 在根）。
+function crc32(bytes) {
+  if (!crc32.t) {
+    crc32.t = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+      crc32.t[n] = c >>> 0;
+    }
+  }
+  let crc = 0xFFFFFFFF;
+  for (let i = 0; i < bytes.length; i++) crc = (crc >>> 8) ^ crc32.t[(crc ^ bytes[i]) & 0xFF];
+  return (crc ^ 0xFFFFFFFF) >>> 0;
+}
+function inflateRaw(bytes) {
+  return new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer();
+}
+function deflateRaw(bytes) {
+  try {
+    return new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer()
+      .then((ab) => new Uint8Array(ab)).catch(() => null);
+  } catch { return Promise.resolve(null); }
+}
+function buildZip(entries) {
+  const enc3 = new TextEncoder();
+  const parts = [], central = [];
+  let offset = 0;
+  let seq = Promise.resolve();
+  entries.forEach((e) => {
+    seq = seq.then(() => deflateRaw(e.data).then((comp) => {
+      const useComp = comp && comp.length < e.data.length;
+      const data = useComp ? comp : e.data;
+      const method = useComp ? 8 : 0;
+      const crc = crc32(e.data);
+      const nameB = enc3.encode(e.name);
+      const lh = new Uint8Array(30 + nameB.length);
+      const dv = new DataView(lh.buffer);
+      dv.setUint32(0, 0x04034b50, true);
+      dv.setUint16(4, 20, true);
+      dv.setUint16(8, method, true);
+      dv.setUint32(14, crc, true);
+      dv.setUint32(18, data.length, true);
+      dv.setUint32(22, e.data.length, true);
+      dv.setUint16(26, nameB.length, true);
+      lh.set(nameB, 30);
+      parts.push(lh, data);
+      central.push({ nameB, method, crc, csize: data.length, usize: e.data.length, off: offset });
+      offset += lh.length + data.length;
+    }));
+  });
+  return seq.then(() => {
+    const cdStart = offset;
+    let cdSize = 0;
+    central.forEach((c) => {
+      const ch = new Uint8Array(46 + c.nameB.length);
+      const dv = new DataView(ch.buffer);
+      dv.setUint32(0, 0x02014b50, true);
+      dv.setUint16(4, 20, true); dv.setUint16(6, 20, true);
+      dv.setUint16(10, c.method, true);
+      dv.setUint32(16, c.crc, true);
+      dv.setUint32(20, c.csize, true);
+      dv.setUint32(24, c.usize, true);
+      dv.setUint16(28, c.nameB.length, true);
+      dv.setUint32(42, c.off, true);
+      ch.set(c.nameB, 46);
+      parts.push(ch);
+      cdSize += ch.length;
+    });
+    const eocd = new Uint8Array(22);
+    const dv2 = new DataView(eocd.buffer);
+    dv2.setUint32(0, 0x06054b50, true);
+    dv2.setUint16(8, central.length, true);
+    dv2.setUint16(10, central.length, true);
+    dv2.setUint32(12, cdSize, true);
+    dv2.setUint32(16, cdStart, true);
+    parts.push(eocd);
+    const total = parts.reduce((s, p) => s + p.length, 0);
+    const out = new Uint8Array(total);
+    let at = 0;
+    parts.forEach((p) => { out.set(p, at); at += p.length; });
+    return out;
+  });
+}
+// 读 zip 条目（本地头顺序遍历，只收 deflate/store 两种方法）。
+async function readZipEntries(bytes) {
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let eocd = -1;
+  for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 22 - 65535); i--) {
+    if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error('不是有效的 zip 文件');
+  const count = dv.getUint16(eocd + 10, true);
+  let ptr = dv.getUint32(eocd + 16, true);
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    if (ptr + 46 > bytes.length || dv.getUint32(ptr, true) !== 0x02014b50) break;
+    const method = dv.getUint16(ptr + 10, true);
+    const csize = dv.getUint32(ptr + 20, true);
+    const nlen = dv.getUint16(ptr + 28, true);
+    const elen = dv.getUint16(ptr + 30, true);
+    const clen = dv.getUint16(ptr + 32, true);
+    const lho = dv.getUint32(ptr + 42, true);
+    const name = dec.decode(bytes.subarray(ptr + 46, ptr + 46 + nlen));
+    ptr += 46 + nlen + elen + clen;
+    if (name.endsWith('/')) continue;
+    if (lho + 30 > bytes.length || dv.getUint32(lho, true) !== 0x04034b50) continue;
+    // 本地文件头:26-27=文件名长度,28-29=扩展字段长度(与中央目录不同,无注释字段)
+    const dataStart = lho + 30 + dv.getUint16(lho + 26, true) + dv.getUint16(lho + 28, true);
+    const raw = bytes.subarray(dataStart, dataStart + csize);
+    let data;
+    if (method === 0) data = raw.slice();
+    else if (method === 8) data = new Uint8Array(await inflateRaw(raw));
+    else continue;
+    out.push({ name, data });
+  }
+  return out;
+}
+// .hmod（清单 horizon-mod.toml）→ .smod（清单 sunrise-mod.toml）：解包改名重建。
+async function retagHmodToSmod(bytes) {
+  const entries = await readZipEntries(bytes);
+  const hasOld = entries.some((e) => e.name === 'horizon-mod.toml');
+  if (!hasOld) return null; // 已是 sunrise 清单或非模组包，原样装
+  const rebuilt = [];
+  for (const e of entries) {
+    if (e.name === 'horizon-mod.toml') rebuilt.push({ name: 'sunrise-mod.toml', data: e.data });
+    else rebuilt.push(e);
+  }
+  return buildZip(rebuilt);
+}
+function readTomlId(tomlText) {
+  const m = /^[ \t]*id[ \t]*=[ \t]*["']([^"']+)["']/m.exec(tomlText);
+  return m ? m[1] : '';
+}
+// ustar/gnu tar 解析：512 字节头，支持 GNU 长名（typeflag L）与 pax 长路径。
+function parseTar(bytes) {
+  const entries = [];
+  let off = 0, pendingLong = null;
+  while (off + 512 <= bytes.length) {
+    const hdr = bytes.subarray(off, off + 512);
+    if (hdr.every((b) => b === 0)) break;
+    const name = dec.decode(hdr.subarray(0, 100)).replace(/\0.*$/, '');
+    const size = parseInt(dec.decode(hdr.subarray(124, 136)).replace(/\0.*$/, '').trim() || '0', 8) || 0;
+    const type = String.fromCharCode(hdr[156] || 48);
+    off += 512;
+    const data = bytes.subarray(off, off + size);
+    off += Math.ceil(size / 512) * 512;
+    if (type === 'L') { pendingLong = dec.decode(data).replace(/\0+$/, ''); continue; }
+    if (type === 'x' || type === 'g') { // pax 头：摘出 path 覆写
+      const text = dec.decode(data);
+      const m = /\d+ path=([^\n]+)/.exec(text);
+      if (m) pendingLong = m[1];
+      continue;
+    }
+    if (type !== '0' && type !== '\0' && type !== '5') { pendingLong = null; continue; }
+    const path = (pendingLong || name).replace(/^\.\//, '').replace(/^\/+/, '');
+    pendingLong = null;
+    if (!path || path.endsWith('/')) continue;
+    entries.push({ path, data: data.slice(), isDir: type === '5' });
+  }
+  return entries;
+}
+function tarRootOf(paths) {
+  const first = paths[0] || '';
+  const seg = first.split('/')[0];
+  return seg && paths.every((p) => p.split('/')[0] === seg) ? seg : '';
+}
+/** 壳层菜单“资源包导入”与 SREngine.seedFiles 的落地：按扩展名分流。 */
+async function importLocalFile(file) {
+  const name = String(file.name || '').split('/').pop();
+  const buf = new Uint8Array(await file.arrayBuffer());
+  const lower = name.toLowerCase();
+  if (/\.zip$/.test(lower)) {
+    await srFilesInstall(PACKS_DIR + name, buf);
+    return `资源包 ${name}`;
+  }
+  if (/\.smod$/.test(lower)) {
+    let modid = '';
+    try {
+      const entries = await readZipEntries(buf);
+      const mf = entries.find((e) => e.name === 'sunrise-mod.toml');
+      if (mf) modid = readTomlId(dec.decode(mf.data));
+    } catch { /* 无清单：按文件名装 */ }
+    const stem = name.replace(/\.smod$/i, '');
+    await srFilesInstall(MODS_DIR + stem + '.smod', buf);
+    if (modid) await writeModEnable(modid);
+    return `模组 ${stem}.smod${modid ? `（${modid}，已启用）` : ''}`;
+  }
+  if (/\.hmod$/.test(lower)) {
+    const retagged = await retagHmodToSmod(buf);
+    const stem = name.replace(/\.hmod$/i, '');
+    await srFilesInstall(MODS_DIR + stem + '.smod', retagged || buf);
+    let modid = '';
+    try {
+      const entries = await readZipEntries(retagged || buf);
+      const mf = entries.find((e) => e.name === 'sunrise-mod.toml' || e.name === 'horizon-mod.toml');
+      if (mf) modid = readTomlId(dec.decode(mf.data));
+    } catch { /* 同上 */ }
+    if (modid) await writeModEnable(modid);
+    return `模组 ${stem}.smod（.hmod 清单已改名）`;
+  }
+  if (/\.(tar|tar\.gz|tgz)$/.test(lower)) {
+    let tarBytes = buf;
+    if (!/\.tar$/.test(lower)) {
+      tarBytes = new Uint8Array(await new Response(
+        new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+    }
+    const entries = parseTar(tarBytes);
+    if (!entries.length) throw new Error('tar 里没有文件');
+    const inner = tarRootOf(entries.map((e) => e.path));
+    const rootName = inner || name.replace(/\.(tar|tar\.gz|tgz)$/i, '');
+    const prefix = PACKS_DIR + rootName + '/';
+    let n = 0;
+    for (const e of entries) {
+      const rel = inner ? e.path.slice(inner.length + 1) : e.path;
+      if (!rel) continue;
+      await srFilesInstall(prefix + rel, e.data);
+      n++;
+    }
+    return `资源包文件夹 ${rootName}/（${n} 个文件）`;
+  }
+  throw new Error('不认识的格式（支持 .zip / .smod / .hmod / .tar.gz）');
+}
+
 // ---------------------------------------------------------------- 触屏 HUD
 function initHud(canvas) {
   hud.style.display = 'block';
   document.getElementById('topbar').style.display = 'flex';
-  for (const el of document.querySelectorAll('[data-key]')) {
-    const code = el.dataset.key;
-    const down = (e) => { e.preventDefault(); canvas.dispatchEvent(new KeyboardEvent('keydown', { code, bubbles: true })); };
-    const up = (e) => { e.preventDefault(); canvas.dispatchEvent(new KeyboardEvent('keyup', { code, bubbles: true })); };
-    el.addEventListener('pointerdown', down);
-    el.addEventListener('pointerup', up);
-    el.addEventListener('pointercancel', up);
-    el.addEventListener('pointerleave', up);
-  }
-  for (const el of document.querySelectorAll('[data-mouse]')) {
-    const button = el.dataset.mouse === 'right' ? 2 : 0;
-    const down = (e) => {
-      e.preventDefault();
-      const r = canvas.getBoundingClientRect();
-      canvas.dispatchEvent(new MouseEvent('mousedown', { button, bubbles: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 }));
-    };
-    const up = (e) => { e.preventDefault(); canvas.dispatchEvent(new MouseEvent('mouseup', { button, bubbles: true })); };
-    el.addEventListener('pointerdown', down);
-    el.addEventListener('pointerup', up);
-    el.addEventListener('pointercancel', up);
-  }
-  if (IS_TOUCH) {
-    let last = null;
-    canvas.addEventListener('pointerdown', (e) => { if (e.pointerType === 'touch') last = { x: e.clientX, y: e.clientY, id: e.pointerId }; });
-    canvas.addEventListener('pointermove', (e) => {
-      if (!last || e.pointerId !== last.id || e.pointerType !== 'touch') return;
-      canvas.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, movementX: e.clientX - last.x, movementY: e.clientY - last.y, clientX: e.clientX, clientY: e.clientY }));
-      last.x = e.clientX; last.y = e.clientY;
-    });
-    canvas.addEventListener('pointerup', () => { last = null; });
-    canvas.addEventListener('pointercancel', () => { last = null; });
-  } else {
-    canvas.addEventListener('click', () => canvas.requestPointerLock?.());
-  }
-  // 画布绘制缓冲随窗口缩放（winit 监听 canvas 尺寸变化配置 surface）。
-  const sizeCanvas = () => {
-    const dpr = window.devicePixelRatio || 1;
-    const w = Math.max(1, Math.round(canvas.clientWidth * dpr));
-    const h = Math.max(1, Math.round(canvas.clientHeight * dpr));
-    if (canvas.width !== w || canvas.height !== h) {
-      canvas.width = w;
-      canvas.height = h;
+  try { canvas.focus({ preventScroll: true }); } catch { try { canvas.focus(); } catch { /* 无所谓 */ } }
+  // 画布 CSS 尺寸钉到实际可视区：引擎建窗时按参数把内联 style 写成固定像素
+  // （window_size 默认 1280×720，winit Canvas::create 直接 set_canvas_size），
+  // 压过样式表 100%——这就是“分辨率不会自适应”的根源。这里用 !important
+  // 持续压回可视区大小，随时响应工具栏收展/旋转/全屏；画布上的
+  // ResizeObserver（winit）随之把新尺寸报给引擎重建渲染表面，位图由
+  // wgpu 在 configure 时对齐，不在壳层里插手（抢写会与表面配置打架）。
+  const vv = window.visualViewport;
+  const fitCanvas = () => {
+    const w = Math.round(vv ? vv.width : window.innerWidth);
+    const h = Math.round(vv ? vv.height : window.innerHeight);
+    if (w > 0 && h > 0) {
+      canvas.style.setProperty('width', `${w}px`, 'important');
+      canvas.style.setProperty('height', `${h}px`, 'important');
     }
   };
-  window.addEventListener('resize', sizeCanvas);
-  sizeCanvas();
+  fitCanvas();
+  if (vv) vv.addEventListener('resize', fitCanvas);
+  window.addEventListener('resize', fitCanvas);
+  window.addEventListener('orientationchange', fitCanvas);
+  document.addEventListener('fullscreenchange', fitCanvas);
+  setInterval(fitCanvas, 600);
   let frames = 0, last = performance.now();
   const tick = () => {
     frames++;
@@ -377,6 +787,7 @@ function initHud(canvas) {
 // 引擎导出提升到模块作用域：定时存档回调也要访问。
 let wasmExports = null;
 let spawnFn = () => -1;
+const progressCallbacks = new Set();
 
 async function boot() {
   try {
@@ -464,6 +875,22 @@ async function boot() {
     window.SRWorkers = workers;
     window.SRCtrl = () => Array.from(new Int32Array(spawnCtrl).slice(0, 72));
 
+    // SREngine 真身：ui.js 的资源导入/分辨率/就绪契约由这里兑现。
+    window.SREngine = {
+      ready: () => !!wasmExports,
+      onProgress(cb) { if (typeof cb === 'function') progressCallbacks.add(cb); },
+      setResolutionScale() { /* 渲染分辨率由画布可视区 + wgpu 对齐，壳层不抢写位图 */ },
+      async seedFiles(files) {
+        let ok = 0;
+        for (const f of Array.from(files || [])) {
+          try { await importLocalFile(f); ok++; }
+          catch (e) { logLine(`[壳] ${f.name} 导入失败：${e && e.message}`); SRShell?.toast?.(`${f.name} 导入失败：${e && e.message}`); }
+        }
+        if (ok) SRShell?.toast?.(`已导入 ${ok} 个文件：资源包在 设置 → 资源包 启用；模组重启生效`);
+        return { installed: ok };
+      },
+    };
+
     // 应用被动数据段（--shared-memory 下 wasm-ld 把全部数据段改为 passive，
     // 由 __wasm_init_memory 原子守卫地应用；必须在任何 malloc 之前调用）。
     g.__wasm_init_memory();
@@ -518,6 +945,10 @@ async function boot() {
         g.sr_vfs_seed_dir(p.p, p.n);
       }
     }
+
+    // 商店/本地导入装过的内容（资源包/模组/启用列表）：转储恢复后回种。
+    // 种子函数带幂等建父目录；mods.txt 在转储之后种，覆盖旧转储里的版本。
+    await seedStoredFiles(g);
 
     // env / args / cwd
     setProgress(62, '播种环境与参数…');

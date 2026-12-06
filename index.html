@@ -28,6 +28,7 @@
     </div>
     <div class="tag-group">
       <button class="tag tag-btn" id="fsBtn" type="button">全屏</button>
+      <button class="tag tag-btn" id="marketBtn" type="button">商店</button>
       <button class="tag tag-btn" id="menuBtn" type="button">菜单</button>
     </div>
   </div>
@@ -62,6 +63,7 @@
 
     <nav class="menu-buttons">
       <button class="mc-btn primary" id="btn-start" type="button">开 始 游 戏</button>
+      <button class="mc-btn" id="btn-market" type="button">资 源 包 · 模 组 中 心</button>
       <button class="mc-btn" id="btn-settings" type="button">设 置</button>
       <button class="mc-btn" id="btn-about" type="button">关 于</button>
     </nav>
@@ -95,11 +97,7 @@
       <input type="range" id="set-sens" min="0.5" max="2" step="0.05" value="1">
     </div>
 
-    <div class="set-row">
-      <label for="set-scale">渲染分辨率缩放 <output id="set-scale-out">100%</output></label>
-      <input type="range" id="set-scale" min="50" max="100" step="5" value="100">
-      <div class="set-note" id="scale-note"></div>
-    </div>
+    <div class="set-note">画面尺寸自动跟随屏幕（含工具栏收展/旋转/全屏）。</div>
 
     <div class="set-row set-inline">
       <label for="set-fs">全屏显示</label>
@@ -170,10 +168,14 @@
 <!-- ══ 第 7 层：浮动通知 ══ -->
 <div id="toast-container"></div>
 
+<!-- 输入桥（普通脚本，先于模块执行）：把触屏手势变成 winit 认的
+     PointerEvent/键盘/滚轮，并装虚拟指针锁（iOS 无 requestPointerLock） -->
+<script src="./sr-input.js"></script>
 <script type="importmap">
 { "imports": { "sr": "./sr-host.js" } }
 </script>
 <script type="module" src="./main.js"></script>
 <script type="module" src="./ui.js"></script>
+<script type="module" src="./market.js"></script>
 </body>
 </html>

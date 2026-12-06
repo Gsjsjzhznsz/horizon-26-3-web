@@ -307,30 +307,34 @@ function canvasCenter() {
   return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
 }
 
-/** 派发合成键盘事件到 canvas（与 main.js 旧方向键一致）+ window 'sr-key' */
+/** 派发合成键盘事件到 canvas（winit 的 keydown/keyup 监听在画布上）+ window 'sr-key' */
 function emitKey(code, down) {
   if (!canvas) return;
   const meta = KEY_META[code] || { key: '', keyCode: 0 };
-  const ev = new KeyboardEvent(down ? 'keydown' : 'keyup', {
-    code, key: meta.key, bubbles: true, cancelable: true, composed: true,
-  });
-  try {
-    Object.defineProperty(ev, 'keyCode', { get: () => meta.keyCode });
-    Object.defineProperty(ev, 'which', { get: () => meta.keyCode });
-  } catch { /* 老引擎忽略 keyCode 亦可 */ }
-  canvas.dispatchEvent(ev);
+  // sr-input.sendKey：先抢焦点（winit 设备事件/键盘需要画布持有焦点），再派发。
+  if (window.SRInput) window.SRInput.sendKey(code, meta.key, down, meta.keyCode);
+  else canvas.dispatchEvent(new KeyboardEvent(down ? 'keydown' : 'keyup', { code, key: meta.key, bubbles: true }));
   window.dispatchEvent(new CustomEvent('sr-key', { detail: { code, down } }));
 }
 function keyDown(code) { if (!state.keysDown.has(code)) { state.keysDown.add(code); emitKey(code, true); } }
 function keyUp(code) { if (state.keysDown.has(code)) { state.keysDown.delete(code); emitKey(code, false); } }
 
-/** 派发合成鼠标键事件到 canvas（挖掘=0 / 使用=2，落点为画布中心）+ window 'sr-mouse' */
+/** 派发合成鼠标键到 canvas（挖掘=0 / 使用=2，落点画布中心）+ window 'sr-mouse'。
+ *  必须是 PointerEvent(pointerType=mouse)：winit 只注册 pointerdown/pointerup，
+ *  真实 touch 指针又被转成引擎不消费的 WindowEvent::Touch —— 旧版
+ *  MouseEvent('mousedown') 两头都不沾，这就是“挖掘/使用按不动”的根源。 */
 function emitMouse(button, down) {
   if (!canvas) return;
   const c = canvasCenter();
-  canvas.dispatchEvent(new MouseEvent(down ? 'mousedown' : 'mouseup', {
-    button, bubbles: true, cancelable: true, clientX: c.x, clientY: c.y,
-  }));
+  if (window.SRInput) {
+    window.SRInput.sendPointer(down ? 'pointerdown' : 'pointerup', c.x, c.y, {
+      button, buttons: down ? (button === 2 ? 2 : 1) : 0,
+    });
+  } else {
+    canvas.dispatchEvent(new MouseEvent(down ? 'mousedown' : 'mouseup', {
+      button, bubbles: true, cancelable: true, clientX: c.x, clientY: c.y,
+    }));
+  }
   window.dispatchEvent(new CustomEvent('sr-mouse', { detail: { button, down } }));
 }
 
@@ -471,39 +475,58 @@ function bindMouseButtons() {
   });
 }
 
-/* ── 触屏视角层：把拖动按灵敏度缩放后转成 canvas mousemove（兼容 main.js 旧逻辑）── */
+/* ── 触屏视角层：手势 → winit 认的鼠标语义事件 ──
+ *  按下 = 落点 pointerdown(button0)（菜单=点选按钮；游戏内=挖掘/攻击开始）
+ *  拖动 = 游戏内：pointermove + movementX/Y（灵敏度缩放）转视角；
+ *         菜单里：光标跟随（pointermove 落点）+ 纵向增量折算行滚轮（列表滚动）
+ *  抬起 = pointerup（游戏内=挖掘停止；菜单=点击完成）
+ *  游戏/菜单的判定读虚拟锁（SRInput.isLocked）：引擎 capture(true) →
+ *  requestPointerLock（虚拟锁置位）；开菜单 capture(false) → exitPointerLock。 */
 function bindLookLayer() {
   const look = $('look-layer');
   if (!look) return;
-  let lx = 0, ly = 0;
+  const IN = window.SRInput;
+  const send = IN ? IN.sendPointer.bind(IN)
+    : (t, x, y, o) => canvas.dispatchEvent(new MouseEvent(t, { bubbles: true, clientX: x, clientY: y }));
+  const wheel = IN ? IN.sendWheel.bind(IN) : () => {};
+  const locked = () => (IN ? IN.isLocked() : !!document.pointerLockElement);
+  let id = null, lx = 0, ly = 0, accY = 0;
+
   look.addEventListener('pointerdown', (e) => {
-    if (state.lookId !== null) return;           // 只跟踪第一根视角手指
-    state.lookId = e.pointerId;
-    lx = e.clientX; ly = e.clientY;
+    if (id !== null) return;                     // 只跟踪第一根视角手指
+    id = e.pointerId; lx = e.clientX; ly = e.clientY; accY = 0;
     try { look.setPointerCapture(e.pointerId); } catch { /* 忽略 */ }
+    // 按下即按住左键：菜单=选中控件，游戏内=开始挖掘/攻击（抬起=停止）。
+    send('pointerdown', e.clientX, e.clientY, { button: 0, buttons: 1 });
     e.preventDefault();
   });
   look.addEventListener('pointermove', (e) => {
-    if (e.pointerId !== state.lookId || !canvas) return;
-    const dx = (e.clientX - lx) * settings.sens;
-    const dy = (e.clientY - ly) * settings.sens;
+    if (e.pointerId !== id || !canvas) return;
+    const dx = e.clientX - lx, dy = e.clientY - ly;
     lx = e.clientX; ly = e.clientY;
-    if (!dx && !dy) return;
-    // 形态与 main.js 的 canvas 触屏视角派发一致（mousemove + movementX/Y）
-    const ev = new MouseEvent('mousemove', {
-      bubbles: true, cancelable: true, clientX: e.clientX, clientY: e.clientY,
-    });
-    try {
-      Object.defineProperty(ev, 'movementX', { get: () => dx });
-      Object.defineProperty(ev, 'movementY', { get: () => dy });
-    } catch { /* 忽略 */ }
-    canvas.dispatchEvent(ev);
-    window.dispatchEvent(new CustomEvent('sr-look', { detail: { dx, dy } }));
+    if (locked()) {
+      if (!dx && !dy) return;
+      // 视角：movementX/Y 是 winit DeviceEvent::MouseMotion 的唯一来源。
+      send('pointermove', e.clientX, e.clientY, {
+        button: -1, buttons: 1,
+        movementX: dx * settings.sens, movementY: dy * settings.sens,
+      });
+    } else {
+      // 菜单：光标跟随（引擎菜单靠 CursorMoved 定位控件）+ 单指滚动列表。
+      send('pointermove', e.clientX, e.clientY, { button: -1, buttons: 0 });
+      accY += dy;
+      const rows = Math.trunc(accY / 34);        // 34px ≈ 一行（deltaMode=1）
+      if (rows) { accY -= rows * 34; wheel(e.clientX, e.clientY, rows); }
+    }
   });
-  const end = (e) => { if (e.pointerId === state.lookId) state.lookId = null; };
+  const end = (e) => {
+    if (e.pointerId !== id) return;
+    id = null;
+    send('pointerup', e.clientX, e.clientY, { button: 0, buttons: 0 });
+  };
   look.addEventListener('pointerup', end);
   look.addEventListener('pointercancel', end);
-  look.addEventListener('lostpointercapture', end); // 指针捕获丢失时复位，避免视角“卡住”
+  look.addEventListener('lostpointercapture', end); // 指针捕获丢失时复位，避免“卡住”
   look.addEventListener('contextmenu', (e) => e.preventDefault());
 }
 
