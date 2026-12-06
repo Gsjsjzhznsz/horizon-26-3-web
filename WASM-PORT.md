@@ -207,3 +207,24 @@ python3 web/patch-std.py /home/z/my-project/tools/nightly/tool/lib/rustlib/src/r
 **下一步**：看新日志的 startup summary 拆解 62.7s 归属（renderer.pipelines 疑似主体），据数据决定下一刀（管线构建拆帧、boot.tar 预生成 data.bin、或 VFS children 索引）。
 
 **部署（第八轮）**：CI run 47529669243（0359f151，首轮 d00520b1 因 SummaryEvent 缺 `#[derive(Clone)]` E0599 失败，补派生后过）→ artifact 15937181125 → gh-pages 10a0739，wasm hash `2eadedb2dc996cce`，main.js 播种 SR_PARALLELISM=4/SUNRISE_WORKER_THREADS=4（触屏 1）/SR_STARTUP_SUMMARY=1。线上核验：main.js 新版可达、wasm.gz 200、CI 内 memory import/export surgery 校验通过（shared 8193-65536 页）。
+
+## 第九轮会话（2026-12-06）：mob-animations.json 补齐——第八轮遗留清零，"沙箱不可完成"前提被推翻
+
+**目标**：第七轮确诊、第八轮列为遗留的 mob-animations.json 缺失（生物 T-pose + 启动警告"no mob-animations.json in the prepared vanilla data"）。当时的结论是"需 MC 客户端 jar + Java 导出器，无法在沙箱内完成"——本轮推翻：沙箱有 OpenJDK 21、6GB 磁盘与完整外网，缺的只是 JDK 25 和把流程脚本化，全部由无头环境独立完成（用户无任何设备）。
+
+**取证/实现路径（可复现，`tools/web/export-mob-animations.sh` 一键重放）**：
+1. 环境盘点：JDK 21 读不了客户端类文件（major 69 = Java 25），下载 Adoptium Temurin JDK 25（javac 25.0.5.1）。
+2. 客户端 jar 获取：Mojang 官方通道 version_manifest_v2 → 26.3 版本 JSON → client.jar（40MB），sha1 `e877b6a07acd633fb3bb475002175cec036e7b87` 与 research-lock 钉住值**逐字节一致**。版本 JSON 自身 sha1 与钉住的 8696584e 不同——是 Mojang 11 月重发的同内容 JSON（锁文件注释明确接受），真实性由 client jar 与 libraries 哈希把关。另：Mojang manifest 用版本 JSON sha1 定位条目，与包内容校验解耦，链路成立。
+3. 依赖库：版本 JSON 的 114 件 artifact 逐件 sha1 校验下载（113MB）。**坑**：`"\n".join` 生成的列表末行无换行，`while read` 会静默丢最后一行（恰好是 slf4j-api）→ `Bootstrap.bootStrap()` 在 `SharedConstants.tryDetectVersion` 处 NoClassDefFoundError org/slf4j/MarkerFactory；补行后即通。脚本已固化此修复。
+4. 导出器：编译并运行本仓自带的 `VanillaMobAnimationExporter.java`（反射枚举客户端 jar 的 `net/minecraft/client/animation/definitions/*` 静态 AnimationDefinition 字段）。产物 **335KB，74 条定义 / 848 通道 / 5070 关键帧**（Armadillo/Axolotl 幼体/Bat/Breeze/Camel/CopperGolem/Creaking/Fox 幼体/Frog/Nautilus/Rabbit/Sniffer/Warden），TreeMap/TreeSet 保证**两次运行逐字节一致**；schema 与 `crates/sunrise-sim/src/mobs/keyframes.rs` 解析器逐项对齐（length/looping/bones/target/keyframes[t,pre,post,linear|catmullrom]）。
+5. boot 重组：线上 boot.tar.gz 全新解包（24055 项保真）→ 注入 `.local/sunrise-client/26.3/mob-animations.json` → 重打（24060 项；GNU tar 的 `./` 前缀条目经 VFS `normalize` 归一化，与旧包路径完全一致）→ 新 sha256-16 `ba47fe635aa8c403` 更新 main.js `?v=` 戳。**坑**：首跑把 tar 输出写进被打包目录（"file changed as we read it"）；首验 staging 忘了把新包覆盖进部署目录，导致警告照旧——两处均已修正并记录。
+
+**验证（本地 staging + 线上 origin 各一轮，无头 Chrome + CDP 读 #log 全文）**：
+- 警告 0 处；`resources loaded 8.5s/4.1s`（本地/线上）→ `rest-ready` → `world resources joined 11.3s/10.5s` → `worldgen data loaded 3.9s/2.8s`，`SR_WASM: rest.items` 四标记齐全，零 panic——启动链与第八轮基线一致无退化。JSON 不只是存在：解析失败会以 Err 传播成 "world rest load failed"（第七轮加固），日志中无此错误，即文件被引擎成功读取并解析为 74 条动画。
+- 工具沉淀：引擎日志不走 console 走页面 `#log` DOM（第六轮已知），探针 `verify_boot_probe3.py` 每 5s 读 `#log.textContent`——CDP 页面级 console 采集不到 worker 里的引擎日志，auto-attach 也覆盖不了启动早于探针连接的既有 worker，读 DOM 是唯一可靠姿势。
+
+**部署（第九轮）**：gh-pages 313ffd0a（boot.tar.gz 新包 + main.js 戳 ba47fe635aa8c403），Pages 40 秒构建完成；curl 实测 CDN 已回新哈希。导出物 + 复现脚本固化在 `docs/web-prepared/26.3/mob-animations.json` 与 `tools/web/export-mob-animations.sh`（docs/tools 不在 wasm-port.yml 的 paths 触发器内，不空烧 CI）。wasm 零改动，本机 hash 仍 `2eadedb2dc996cce`。
+
+**观察（未动）**：分支 `web/shell/main.js` 落后于 gh-pages 部署版（内存 initial 4096 页 vs 部署版 8193 页、缺第八轮并行度/摘要播种）——部署版为准，分支壳层同步留待下次壳层改动一并做，避免无意义 CI。render-pipelines.json 仍缺（非启动关键，同款导出器可出，若需 mod 注册再补）。
+
+**已知遗留**：wasm 无音频后端（cpal wasm32 无输出宿主）；UI atlas walk 不走 data.bin（files_under 只接 read() 系）；主线程 start_game 长同步段（等 JSPI）。
