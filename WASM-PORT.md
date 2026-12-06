@@ -228,3 +228,27 @@ python3 web/patch-std.py /home/z/my-project/tools/nightly/tool/lib/rustlib/src/r
 **观察（未动）**：分支 `web/shell/main.js` 落后于 gh-pages 部署版（内存 initial 4096 页 vs 部署版 8193 页、缺第八轮并行度/摘要播种）——部署版为准，分支壳层同步留待下次壳层改动一并做，避免无意义 CI。render-pipelines.json 仍缺（非启动关键，同款导出器可出，若需 mod 注册再补）。
 
 **已知遗留**：wasm 无音频后端（cpal wasm32 无输出宿主）；UI atlas walk 不走 data.bin（files_under 只接 read() 系）；主线程 start_game 长同步段（等 JSPI）。
+
+## 第十轮会话（2026-12-07）：黑屏悬案总破案——winit web 自建离屏画布，游戏从未画上屏
+
+**用户报告**："问题依旧。卡这里多久了啊"——深蓝屏 + FPS 芯片跳动 + 触摸 HUD 在，但标题画面从未出现。此前九轮所有验证止步于日志行，从未确认过像素。
+
+**取证（线上真浏览器 CDP 全套，脚本沉淀 scripts/probe_*.py）**：
+1. 线上探针（probe_live_now.py）：59 步启动全部完成、事件循环泵活着（rAF 双消费：壳 tick + wasm-bindgen real 各 31/s）、17 worker 全就位、零网络失败、零 mob-animations 警告——**游戏"健康"，但画布永远深蓝**。
+2. **画布透明性判定**（probe_surface/probe_ctx_lost）：JS 直接 clear 红色能上屏且**不被游戏帧覆盖**（1.2 秒后仍全红）——游戏 present 从未到达可见画布，深蓝 = 页面背景透过透明画布。
+3. **GL 调用计数**（probe_gl_counts）：WebGL2 原型级 hook 只见 2 次 configure 建 1×1 交换链 FBO（texStorage2D 20/bindFramebuffer 2/framebufferTexture2D 2），之后零 clear/零 drawArrays/零 blitFramebuffer。
+4. **画布写入身份标记**（probe5）：`width=1` 的写入打在 **[OTHER] 元素**（≠#canvas），`#canvas` 只有壳层的 1280×577；`document.querySelectorAll("canvas")` 仅 1 个——**游戏在写一个不在 DOM 里的离屏画布**。
+5. **1×1 来源**：vendored wgpu-hal gles/web.rs `configure()` 直接 `canvas.set_width(extent)`；extent 来自 `window.inner_size()`=缓存 current_size 初值 0×0 → clamp 1×1。
+6. **栈采样**（probe_stack_live，Debugger.pause）：主线程两次采样均在 `RedrawRequested → limit_frame → SleepingClock → std::thread::sleep`（补丁 std 主线程 sleep=自旋，97% 时间在睡属正常帧循环）——**帧循环在跑，泵在跑，只是画进不可见元素**。
+
+**根因（全部观察的唯一解释）**：wasm32 上游戏以 `Window::default_attributes()` 建窗口（window_handler.rs resumed()），**未传 canvas** → vendored winit web `Canvas::create` 走 `document.create_element("canvas")` 自建元素且未入 DOM →
+- 页面看不见：游戏每帧渲染+present 全部落进离屏画布（#canvas 透明，深蓝=页背景）；
+- 尺寸恒 0×0：离屏元素无布局 → inner_size() 恒 0×0 → 表面恒 1×1；
+- **ResizeObserver 永不触发**（离屏元素不参与渲染）→ Resized 永不到达 → 表面永不重配置；
+- winit 的指针/键盘监听、tabindex 焦点全在离屏元素上 → 壳层触摸 HUD 发给 #canvas 的合成事件**九轮以来从未被游戏收到**。
+
+**修复（vendored winit 单文件，零 Cargo 依赖变更）**：`third_party/winit/src/platform_impl/web/web_sys/canvas.rs` 的 `Canvas::create`：canvas 属性为 None 时**先认领页面 `#canvas`**（get_element_by_id + dyn_into），认领失败才自建。认领后 `document.contains` 为真不重复 append；tabindex/监听器/RO 全部落在 #canvas 上。RO 首回调随即送达 Resized(真实尺寸) → r.resize → 表面重配置 → 画面可见，输入链路同修。
+
+**预期**：初始 configure 仍 1×1（current_size 缓存 0×0 直到首个 RO 回调），1-2 帧内自愈为真实尺寸，无碍；手机 dpr>1 时 device-pixel content box 与壳层 sizeCanvas 一致。
+
+**已知遗留（不变）**：wasm 无音频后端；UI atlas walk 不走 data.bin；主线程 start_game 长同步段（等 JSPI）；限帧 Efficient pacing 在主线程自旋占用 CPU（SwiftShader 下 FPS 低的主因之一，可切 Precise 或后续把 park 改成 rAF 让渡）。

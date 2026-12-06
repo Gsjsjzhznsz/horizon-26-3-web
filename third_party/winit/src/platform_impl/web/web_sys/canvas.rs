@@ -83,10 +83,22 @@ impl Canvas {
                 .unwrap_or_else(|canvas| canvas.get(main_thread).clone())
         }) {
             Some(canvas) => canvas,
-            None => document
-                .create_element("canvas")
-                .map_err(|_| os_error!(OsError("Failed to create canvas element".to_owned())))?
-                .unchecked_into(),
+            // SR_WASM_PATCH: the browser host owns the visible canvas (`#canvas`). A
+            // missing canvas attribute used to create a detached element: the page never
+            // shows it, its `ResizeObserver` never fires (a detached element is not
+            // rendered), so the surface stayed 1x1 forever and every input listener
+            // missed the host page's touch HUD events. Adopt the host's canvas when the
+            // page has one, and only create an element when there is nothing to adopt.
+            None => match document
+                .get_element_by_id("canvas")
+                .and_then(|element| element.dyn_into::<HtmlCanvasElement>().ok())
+            {
+                Some(canvas) => canvas,
+                None => document
+                    .create_element("canvas")
+                    .map_err(|_| os_error!(OsError("Failed to create canvas element".to_owned())))?
+                    .unchecked_into(),
+            },
         };
 
         if attr.platform_specific.append && !document.contains(Some(&canvas)) {
