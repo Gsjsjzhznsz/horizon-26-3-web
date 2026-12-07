@@ -997,6 +997,64 @@ async function boot() {
       }
     }
 
+    // 内置（AOT）模组的包清单：引擎对启用的已编译模组做身份校验
+    // （Runtime::load_with_builtins 读 exe 同级的 sunrise-native-mods/<id>/sunrise-mod.toml；
+    // wasm 的 exe 在根，即 /sunrise-native-mods/<id>/sunrise-mod.toml）。桌面由启动器
+    // xtask stage-builtins 落盘；web 壳直接播种（seed_file 自动建父目录），内容与
+    // wasm 内嵌 BuiltInMod（web/wasm-builtins，源 extras/mods/<id>/sunrise-mod.toml）
+    // 的 id/version/side/builtin 逐字段一致。多播的文件夹无害（引擎只查内嵌表）；
+    // 新增内置模组时在此同步补一份。
+    {
+      const NATIVE_MOD_MANIFESTS = [
+        `id = "sunrise_inventory"
+name = "Sunrise Inventory"
+version = "0.1.0"
+description = "Mouse Tweaks-style inventory dragging, scroll-wheel transfers, and inventory sorting."
+authors = ["The Sunrise contributors"]
+license = "PolyForm Shield 1.0.0"
+side = "client"
+builtin = true
+default_enabled = false
+legacy_enabled_from = [
+    { file = "sunrise-extras.txt", key = "mouseTweaks" },
+    { file = "sunrise-extras.txt", key = "sort" },
+]
+`,
+        `id = "jei"
+name = "Just Enough Items"
+version = "26.3.0"
+description = "View Items and Recipes."
+authors = ["mezz", "The Sunrise contributors"]
+license = "MIT"
+side = "both"
+builtin = true
+library = true
+default_enabled = false
+`,
+        `id = "sunrise_video_plus"
+name = "Video+"
+version = "0.1.0"
+description = "Extended graphics, performance, upscaling, culling, and HDR settings."
+authors = ["The Sunrise contributors"]
+license = "PolyForm Shield 1.0.0"
+side = "client"
+builtin = true
+default_enabled = true
+`,
+      ];
+      for (const text of NATIVE_MOD_MANIFESTS) {
+        const id = (text.match(/^id = "([^"]+)"/m) || [])[1];
+        if (!id) continue;
+        const b = enc.encode(text);
+        const p = seedStr(g, '/sunrise-native-mods/' + id + '/sunrise-mod.toml');
+        const d = writeScratch(g, b);
+        g.sr_vfs_seed_file(p.p, p.n, d, b.length);
+        g.sr_seed_free(d, b.length);
+        g.sr_seed_free(p.p, p.n);
+      }
+      logLine('[壳] 内置模组包清单已播种（' + NATIVE_MOD_MANIFESTS.length + ' 个）');
+    }
+
     // 商店/本地导入装过的内容（资源包/模组/启用列表）：转储恢复后回种。
     // 种子函数带幂等建父目录；mods.txt 在转储之后种，覆盖旧转储里的版本。
     await seedStoredFiles(g);
