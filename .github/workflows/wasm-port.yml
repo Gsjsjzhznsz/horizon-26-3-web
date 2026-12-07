@@ -90,19 +90,38 @@ jobs:
             web/shell/out/sunrise_client_bg.wasm --raw=web/shell/out/raw-sunrise-client.wasm || true
           node -e "const fs=require('fs');WebAssembly.compile(fs.readFileSync('web/shell/out/sunrise_client_bg.wasm')).then(m=>{const im=WebAssembly.Module.imports(m);const mem=im.find(i=>i.kind==='memory');console.log('memory import:', JSON.stringify(mem));if(!mem)throw new Error('memory import missing');const names=WebAssembly.Module.exports(m).map(e=>e.name);for(const n of ['__wasm_init_tls','__stack_pointer','__tls_base','__tls_size','__tls_align','sr_audio_open','sr_audio_pull'])if(!names.includes(n))throw new Error('missing export '+n);console.log('wasm surgery verified, memory module =', mem.module)})"
 
-      - name: Patch glue (defer __wbindgen_start, export getImports)
+      - name: Patch glue (adoptInstance for the manual-instantiation shell)
         run: |
           python3 - <<'PY'
-          import re
           p = 'web/shell/out/sunrise_client.js'
           s = open(p, encoding='utf-8').read()
-          s = s.replace('    wasm.__wbindgen_start();\n', '')
-          s = s.replace('const imports = __wbg_get_imports();',
-                        'const imports = Object.assign(__wbg_get_imports(), globalThis.__sunriseImports());')
-          s = s.replace('export { initSync, __wbg_init as default };',
-                        'export { initSync, __wbg_init as default, __wbg_get_imports as getImports };')
-          open(p, 'w', encoding='utf-8').write(s)
-          print('glue patched')
+          # 0.2.129 胶水已原生导出 getImports；壳层(main.js)走手动实例化路径：
+          #   WebAssembly.instantiate(module, getImports(memory)) + 手工播种 + 裸调
+          #   __wbindgen_start —— 需要胶水有 adoptInstance 把内部 wasm/缓存引用
+          #   接到我们的 Instance 上（initSync/finalize 路径不被壳层使用）。
+          old_export = "export { initSync, __wbg_init as default, __wbg_get_imports as getImports };"
+          adopt = """function adoptInstance(instance, module) {
+    wasmInstance = instance;
+    wasm = instance.exports;
+    wasmModule = module;
+    cachedDataViewMemory0 = null;
+    cachedFloat32ArrayMemory0 = null;
+    cachedInt16ArrayMemory0 = null;
+    cachedInt32ArrayMemory0 = null;
+    cachedInt8ArrayMemory0 = null;
+    cachedUint16ArrayMemory0 = null;
+    cachedUint32ArrayMemory0 = null;
+    cachedUint8ArrayMemory0 = null;
+    return wasm;
+}
+
+"""
+          if 'adoptInstance' not in s:
+              if old_export not in s:
+                  raise SystemExit('glue export line pattern changed; update patch')
+              s = s.replace(old_export, adopt + "export { initSync, __wbg_init as default, __wbg_get_imports as getImports , adoptInstance };")
+              open(p, 'w', encoding='utf-8').write(s)
+          print('glue patched: adoptInstance exported (idempotent)')
           PY
 
       - name: Upload artifact
