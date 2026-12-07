@@ -289,3 +289,29 @@ python3 web/patch-std.py /home/z/my-project/tools/nightly/tool/lib/rustlib/src/r
 1. 首跑抓到 audio.js 真事故：`openTries` 变量漏声明——SRAudio.go() 在 main.js boot 的 try 块里抛 ReferenceError，把整个启动判成"启动失败"（主菜单点开始游戏即横幅）。修复+防御：音频桥全部回调（手势/visibilitychange/go/轮询）包 try/catch，任何异常只进日志绝不上抛炸 boot；单元冒烟（node 桩 arm→手势→go→open=0→建泵）全过。
 2. 修后两跑零 JS 错误：页面 200、COOP/COEP 隔离成立（crossOriginIsolated=true）、wasm 实例化成功、`SRWasm.sr_audio_open/sr_audio_pull` 均为函数（导出面 ✓）、默认语言 zh_cn 播种 ✓、主菜单点开始游戏后引擎链路 core-ready(≈30s) → handoff CPU resources prepared → w11-w25 二十余 worker 世界生成请求齐发——启动链健康，End of stream 未复现（io_pool serve 循环生效的直接证据）。
 3. headless 渲染器在 chunk 生成期崩（SwiftShader+25 worker 内存极限，非回归）；未到 loading screen 的 renderer-ready 阶段。按 loading_screen.rs:416，Audio::with_device（output=true → web_audio::register）在那一步才创建混音器——冒烟里 sr_audio_open 的 -1（"mixer 尚未就绪，稍后自动重试"）与 2 秒重试路径工作正常，属设计内；真浏览器到达 renderer-ready 后打开通道（单元冒烟已验证 open=0 → 建泵全链）。
+
+## 第十四轮会话（2026-12-07）：AOT 内置模组上 wasm + 两个"永不复现"级根因（data.bin 陈旧缓存 / 解包预算 32 位溢出）
+
+**用户三问**：中文方框不消失；下载的资源包在游戏里找不到文件；模组能否预先 AOT 处理以便加载。
+
+### AOT：模组预编译进 wasm 本体（回答"模组不能预先经过aot处理吗"）
+- 浏览器无动态加载器：注册表原生模组的 .so/.dll 机器码永远无法在浏览器执行（native_libraries_wasm 恒空集），运行时解释器不在 web 构建图里——**AOT = 把模组源码预编译进 wasm**，引擎恰好有 built-in 通道（sunrise_mod_host::BuiltInMod，桌面官方版经 sunrise-official build.rs 从 extras/mods/* 生成）。
+- 新 crate `web/wasm-builtins`（workspace 成员）：web 版 BUILTINS 表，收录 **inventory / jei / video-plus** 三个 typed-API 模组（controllers 因 gilrs/dualsense 无浏览器后端暂缓）；`sunrise-game` wasm32 依赖表加它，`main.rs` wasm32 传 BUILTINS 给 `main_with`（原生路径不动）。
+- 桌面由启动器 `xtask stage-builtins` 落盘 `sunrise-native-mods/<id>/sunrise-mod.toml` 包文件夹供身份校验——**web 壳缺位**导致启动即 "Compiled native mods cannot be loaded" exit 1。壳层 main.js 直接播种三份清单（与 wasm 内嵌 BuiltInMod 逐字段一致）。
+- **准入死锁**：清单到位后引擎过校验进 admit_startup_packages → read_package_inputs——内置包列表从此非空，worker_count()>1 分支派生 worker 后主线程 join；补丁版 std 主线程 join 自旋轮询（函数注释自认会挂死事件循环）→ renderer 99.6% CPU、evaluate/截图全超时、worker 全闲。旧构建包列表恒空+校验恒拒两巧合掩住此路径。修：wasm32 无条件内联（第八轮 write_prepared_files 同款先例）。
+
+### 中文方框根因①：sunrise-data.bin 陈旧缓存遮蔽新 boot
+- data.bin 有效性只比对 sunrise-resources.json（boot 更新不变）与根路径：用户旧局写下的 data.bin 持有无字形页的旧 default.json 与旧字体纹理，boot 换新后每帧仍读旧资产。壳层 main.js 记录 SR_BOOT_V（boot 戳），变化时恢复跳过全部 */sunrise-data.bin 并把持久转储里的旧缓存一并清除，游戏从新 boot 重生成（rest-ready 多 1-3s，一次）。
+
+### 中文方框根因② + 资源包 + 内容模组 + unihex：解包预算 32 位溢出（"永不复现"级）
+- `MAX_TOTAL: usize = 4 << 30` 在 wasm32（usize=u32）release 环绕为 **0**：每个 zip 以 0 预算开门，任何条目读立刻 take 失败（"the packs unpack to more than their size allows"）且静默——内置资源包、用户下载的 zip 资源包、.smod 内容模组、unihex 字体档案全部打不开；目录式资源包不走 zip 读所以一直正常（AB 对照锁定）。
+- 定位链（全部沉淀可复用）：线上 AB 对照（folder 1 vs folder 0，无 filtered/无 warn）→ Zip::open wasm 臂诊断（fs::read 与中央目录全部正常）→ read_meta 三段诊断（read 失败+错误原文）→ read_within 预算可视化（**take failed: 181 bytes, budget left 0**）→ 常量溢出实锤。诊断日志已全部还原。
+- 修：`MAX_TOTAL: u64`（32 位下不必塞进 usize）。部署后实测 **`SR packs: built-in 2 + folder 1 (entries ["R14Pack.zip"])`** ——内置 2 包恢复、用户下载的 zip 资源包进游戏内列表。
+
+### 壳层工程：脚本全部 ?v= 内容哈希戳化
+- 诊断期间两轮假阴性即 Fastly 600s 边缘缓存的陈旧 main.js（无 ?v 的 URL 各探测/用户各撞运气）。index.html 的 audio/sr-input/main/ui/market/style/sr-host(importmap) 与 main.js 动态 worker.js 全部带内容哈希戳（与 wasm/boot 同机制）；SW 对带 ?v 的 URL 走 hashed 通道（换戳换键，旧键自清）。每次部署更新戳。
+
+### 部署/验证
+- wasm-port 分支：afdb3f15（AOT）→ 7209893c（read_package_inputs 内联）→ bf563ecd/bc1625e4（诊断）→ 3bbc6738（预算修复）；gh-pages：60ea5fa（data.bin 失效）→ 8765f3b（清单播种）→ 8bf1ffb/534e7ba/c461153/eb2b94e（各版 wasm 部署）→ eb1fc1f（戳化）→ ea2fa1b（最终 wasm 7ac10b57e74e70be）。
+- 线上冒烟（headless + #log）：启动链健康、引擎/JS 零错误、内置模组无拒载、`built-in 2 + folder 1 (entries ["R14Pack.zip"])` PASS。画布主菜单的中文按钮在无头 SwiftShader 下未能到渲染点（loading screen 后长加载），真机复测为准；引擎侧前置全部就位（131 页+zh_cn 在 boot、data.bin 作废、unihex 档案可读）。
+- 已知遗留不变：主线程 start_game 长同步段（等 JSPI）；UI atlas walk 不走 data.bin；controllers 内置模组待浏览器手柄后端。
