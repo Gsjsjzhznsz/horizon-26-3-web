@@ -315,3 +315,21 @@ python3 web/patch-std.py /home/z/my-project/tools/nightly/tool/lib/rustlib/src/r
 - wasm-port 分支：afdb3f15（AOT）→ 7209893c（read_package_inputs 内联）→ bf563ecd/bc1625e4（诊断）→ 3bbc6738（预算修复）；gh-pages：60ea5fa（data.bin 失效）→ 8765f3b（清单播种）→ 8bf1ffb/534e7ba/c461153/eb2b94e（各版 wasm 部署）→ eb1fc1f（戳化）→ ea2fa1b（最终 wasm 7ac10b57e74e70be）。
 - 线上冒烟（headless + #log）：启动链健康、引擎/JS 零错误、内置模组无拒载、`built-in 2 + folder 1 (entries ["R14Pack.zip"])` PASS。画布主菜单的中文按钮在无头 SwiftShader 下未能到渲染点（loading screen 后长加载），真机复测为准；引擎侧前置全部就位（131 页+zh_cn 在 boot、data.bin 作废、unihex 档案可读）。
 - 已知遗留不变：主线程 start_game 长同步段（等 JSPI）；UI atlas walk 不走 data.bin；controllers 内置模组待浏览器手柄后端。
+
+## 第十五轮会话（2026-12-07 晚）：SR packs 后卡死定位（进行中）+ 自建 AOT 模组仓
+
+**用户报障**：真机 Mac 启动卡死——loading screen（7459 ms）→ `SR packs: built-in 2 + folder 1 (entries ["Better-Leaves-9.6.zip"])` 后日志静止，菜单不出。另提出：自建模组仓库，通用 CI 从 playsunrise.net 与 playhorizon.dev 批量抓模组做 AOT。
+
+### 卡死复现与二分（headless 复现，全部可复跑）
+- 复现：全新上下文（无任何用户包）同样卡死，日志末行与真机一致；零 JS 错误、渲染线程活着（61 FPS）——不是崩溃，是某线程卡死/自旋。
+- parallel=1（单核内联，旧真机验证过的路径）与 parallel=4 都卡——排除并行 spawn 路径。
+- **预置 sunrise-mods.txt 停用三个 AOT 模组 → rest-ready 72s 正常到达**；逐个启用二分：仅 inventory 卡 / 仅 jei 卡 / 仅 video_plus 卡——**任意 AOT 模组被准入即卡**，与具体模组无关，卡点在 SR packs（discover 后）到 core-ready 之间的模组公共路径（startup_root 的 content_root/overlay、load_core 的 item_data 等候选）。
+- 无插桩无法进一步定位 → 主 wasm 加 [wasm-boot] A0-A13 / L0-L9 / S1-S3 插桩（wasm32 only），重建部署后按最后打印的标记落刀。
+
+### 自建 AOT 模组仓（Gsjsjzhznsz/sunrise-aot-mods）
+- 数据后端实锤：playsunrise 的官方注册表 `sunrise-org.github.io/sunrise-mods/v2/index.json`（142 项目，repository 字段指向 67 个 GitHub 源仓库）；playhorizon 无 JSON 后端，列表页 306 slug + 详情页解析 `dl.playhorizon.dev/...hmod|.zip`。两站发行包都带完整 Rust 源码。
+- 模组契约：`#[mod_api::sunrise_mod]` / `#[mod_api::horizon_mod]` 宏在 impl Hooks 处生成 `pub fn hooks()`（源码文本看不到，检测宏痕迹）；extern crate 名取决于依赖键——Horizon 的 `horizon-mod-api` 需改写为 `mod-api = { package = "sunrise-mod-api" }` 才能保住 `use mod_api::...`。
+- 工具链：fetch_index.py（两站快照）→ fetch_mods.py（按 mods.json 准入清单抓 .smod/.hmod 解包）→ gen_bundle.py（干净 sunrise-mod.toml（builtin=true，deny_unknown_fields 兼容）+ SDK path 依赖改写 + 生成 wasm-builtins 表 + 壳层 NATIVE_MOD_MANIFESTS 追加项）→ build_check.py（应用到引擎树逐模组 wasm32 check，失败自动剪除并记录错误尾段，终检 -p sunrise-web-builtins）。
+- CI 首轮战果：**appleskin、armorhud wasm32 编译通过**；villagefolk 诚实失败（API 漂移 `world_data_files`，引擎 pin 更新后 --retry-failed 重试）；zoom 诚实失败（Horizon SDK ABI 与 sunrise-mod-api 漂移）。
+- 修过三处管线 bug：依赖键重命名（mod-api）、剪除不得被 gen_bundle 复活（build-failed 状态机）、终检前同步 wasm-builtins 回引擎树。
+
