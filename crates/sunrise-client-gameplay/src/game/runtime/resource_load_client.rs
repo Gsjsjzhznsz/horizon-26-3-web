@@ -251,7 +251,7 @@ pub fn load_resources_for_mods_with_limit(
 ) -> Result<Loaded> {
     // SR_WASM_PATCH：第十五轮启动链路插桩（mods 被准入后 core load 卡死的定位）。
     #[cfg(target_arch = "wasm32")]
-    log::info!("[wasm-boot] A0 begin menu={menu} threads={} is_client={}", settings.sunrise.worker_threads(), role.is_client());
+    log::info!("[wasm-boot] A0 begin menu={menu} threads={}", settings.sunrise.worker_threads());
     let load_role: mods::LoadRole = role.into();
     let role = load_role.execution;
     let packs::PackRoots {
