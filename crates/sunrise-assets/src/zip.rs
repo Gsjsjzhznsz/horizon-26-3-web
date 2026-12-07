@@ -302,7 +302,23 @@ impl Zip {
             log::info!("SR zip: read '{name}' failed: {err}");
         }
         let bytes = result?;
-        take(budget, bytes.len() as u64)?;
+        // SR_WASM_PATCH 诊断（一次性）：take 失败即预算异常，打印长度与余量；成功也打印
+        // 长度与余量——定位 4GiB 全新预算为何被耗尽。
+        if let Err(err) = take(budget, bytes.len() as u64) {
+            #[cfg(target_arch = "wasm32")]
+            log::info!(
+                "SR zip: take failed reading '{name}': {} bytes, budget left {} ({err})",
+                bytes.len(),
+                budget.load(Ordering::Relaxed)
+            );
+            return Err(err);
+        }
+        #[cfg(target_arch = "wasm32")]
+        log::info!(
+            "SR zip: read '{name}' ok {} bytes, budget left {}",
+            bytes.len(),
+            budget.load(Ordering::Relaxed)
+        );
         Ok(bytes)
     }
     /// Read an entry under a caller's size limit, checking actual output rather
