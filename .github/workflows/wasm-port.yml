@@ -132,6 +132,20 @@ jobs:
           # 音频桥的 JS 包装必须存在（wasm 侧导出已在上一步断言）——缺了就大声失败。
           if 'sr_audio_open' not in s:
               raise SystemExit('glue has no sr_audio_open wrapper; wasm-bindgen dropped the export')
+          # getImports 别名（壳层 main.js 的手动实例化路径取导入表用）：
+          # wasm-bindgen 的输出在构建间波动——有的构建带 `__wbg_get_imports as getImports`，
+          # 有的不带（函数本体 __wbg_get_imports 恒在）。这里幂等补齐别名。
+          if '__wbg_get_imports as getImports' not in s and '__wbg_get_imports' in s:
+              last = None
+              for m in re.finditer(r'export\s*\{[^{}]*\}\s*;', s):
+                  last = m
+              if not last:
+                  raise SystemExit('no export { ... } statement found in glue; update patch (getImports)')
+              stmt = last.group(0)
+              patched = stmt[:-1].rstrip()[:-1].rstrip() + ' , __wbg_get_imports as getImports };'
+              s = s[:last.start()] + patched + s[last.end():]
+              open(p, 'w', encoding='utf-8').write(s)
+              print('glue patched: getImports alias added')
           print('glue patched: adoptInstance exported (idempotent)')
           PY
 
