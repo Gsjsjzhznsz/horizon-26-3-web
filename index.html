@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#0b0e14">
 <title>Sunrise Web（WASM 版）</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%230b0e14'/%3E%3Crect x='3' y='3' width='10' height='10' fill='%23f4c95d'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="./style.css">
+<link rel="stylesheet" href="./style.css?v=75d6b6ca3e66f94d">
 </head>
 <body data-ctrl="auto">
 
@@ -170,15 +170,15 @@
 
 <!-- 音频桥（普通脚本，先于模块执行）：手势解锁 AudioContext + ScriptProcessor
      从引擎混音器拉帧（wasm 导出 sr_audio_open/pull，十一轮构建起） -->
-<script src="./audio.js"></script>
+<script src="./audio.js?v=75d6b6ca3e66f94d"></script>
 <!-- 输入桥（普通脚本，先于模块执行）：把触屏手势变成 winit 认的
      PointerEvent/键盘/滚轮，并装虚拟指针锁（iOS 无 requestPointerLock） -->
-<script src="./sr-input.js"></script>
+<script src="./sr-input.js?v=75d6b6ca3e66f94d"></script>
 <script type="importmap">
-{ "imports": { "sr": "./sr-host.js" } }
+{ "imports": { "sr": "./sr-host.js?v=75d6b6ca3e66f94d" } }
 </script>
-<script type="module" src="./main.js"></script>
-<script type="module" src="./ui.js"></script>
-<script type="module" src="./market.js"></script>
+<script type="module" src="./main.js?v=75d6b6ca3e66f94d"></script>
+<script type="module" src="./ui.js?v=75d6b6ca3e66f94d"></script>
+<script type="module" src="./market.js?v=75d6b6ca3e66f94d"></script>
 </body>
 </html>
