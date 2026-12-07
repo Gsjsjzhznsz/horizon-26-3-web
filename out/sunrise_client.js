@@ -3367,5 +3367,4 @@ function adoptInstance(instance, module) {
     cachedUint8ArrayMemory0 = null;
     return wasm;
 }
-
-export { initSync, __wbg_init as default, __wbg_get_imports as getImports , adoptInstance };
+export { initSync, __wbg_init as default , adoptInstance };
