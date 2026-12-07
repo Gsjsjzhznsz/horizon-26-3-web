@@ -14,6 +14,7 @@
   let opened = false;       // sr_audio_open 成功（通道已建）
   let started = false;      // 引擎已进入事件循环（main.js 的 go() 调过）
   let opening = false;      // open 进行中（防并发）
+  let openTries = 0;        // open 尝试次数（首次 -1 时才打"未就绪"日志）
   let pullFailures = 0;     // 连续拉帧异常计数（引擎退出/恐慌后停泵）
 
   // 2048 帧 @48kHz ≈ 43ms：太小吃主线程抖动，太大延迟明显。
@@ -73,7 +74,7 @@
       }
     };
     // 不接任何输入源：onaudioprocess 照常触发（空输入是预期）。
-    // destination 直连；加一个零增益 Gain 兜底某些浏览器要求节点有上游。
+    // 中间加一个 Gain 兜底某些浏览器要求节点有上游，再连 destination。
     try {
       const sink = ctx.createGain();
       sink.gain.value = 1;
@@ -102,10 +103,11 @@
     openTries++;
   }
 
+  // 音频桥的任何异常都绝不上抛（在 main.js boot 的 try 块里被调，
+  // 抛出去会把整个启动判成失败——本轮冒烟抓过 openTries 未声明这种真事故）。
   function onGesture() {
-    ensureCtx();
-    tryResume();
-    tryOpen();
+    try { ensureCtx(); tryResume(); tryOpen(); }
+    catch (e) { log('[音频] 手势解锁异常：' + (e && e.message)); }
   }
 
   window.SRAudio = {
@@ -119,16 +121,19 @@
         window.addEventListener(t, onGesture, { capture: true, passive: true });
       }
       document.addEventListener('visibilitychange', () => {
-        if (!document.hidden) { tryResume(); if (ctx && ctx.state === 'running') tryOpen(); }
+        try {
+          if (!document.hidden) { tryResume(); if (ctx && ctx.state === 'running') tryOpen(); }
+        } catch (e) { log('[音频] visibilitychange 异常：' + (e && e.message)); }
       });
       // mixer 就绪前的兜底轮询（started 后每 2 秒试一次，开了就停）。
-      setInterval(() => { if (started && !opened && ctx) tryOpen(); }, 2000);
+      setInterval(() => { try { if (started && !opened && ctx) tryOpen(); } catch (e) { /* 下轮再试 */ } }, 2000);
       log('[音频] 音频桥已布防（等手势解锁 + 引擎启动）');
     },
     /** main.js 在引擎进入事件循环（游戏开跑）后调用。 */
     go() {
       started = true;
-      if (ctx) tryOpen();
+      try { if (ctx) tryOpen(); }
+      catch (e) { log('[音频] go 异常：' + (e && e.message)); }
     },
     /** 诊断：页面控制台直接看状态。 */
     state() {
