@@ -911,6 +911,8 @@ pub(in crate::game) fn content_overlay_with_refusals(
 ) -> sunrise_game_data::Result<ContentOverlay> {
     use sunrise_sim::mod_content::{self, ContentMod};
     let original_base = root.to_owned();
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] C0 content_overlay begin");
 
     *sources.refused.lock().unwrap() = refused.to_vec();
     if let Some(missing) = sources.fatal_missing_jar(refused) {
@@ -964,6 +966,8 @@ pub(in crate::game) fn content_overlay_with_refusals(
         })
         .collect();
     let manifests: Vec<_> = packages.iter().map(|source| source.manifest).collect();
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] C1 packages collected={}", packages.len());
     refuse_primary_namespace_claims(&manifests)?;
     let overrides = sunrise_mod_package::dependencies::Overrides::read(&sources.overrides_dir)?;
     let resolution = sunrise_mod_package::dependencies::resolve_manifests(
@@ -973,6 +977,8 @@ pub(in crate::game) fn content_overlay_with_refusals(
     )
     .map_err(|error| error.to_string())?;
     let order = resolution.order;
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] C2 deps resolved order={:?}", order);
     // Hooks are queried on the calling thread, never from a content reader.
     let declared = native_declared();
     let requests: Vec<_> = order
@@ -987,6 +993,8 @@ pub(in crate::game) fn content_overlay_with_refusals(
         })
         .collect();
     let read = read_contents(&requests);
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] C3 package contents read");
     for (&index, content) in order.iter().zip(read) {
         let source = &packages[index];
         let m = source.manifest;
@@ -1174,9 +1182,13 @@ pub(in crate::game) fn content_overlay_with_refusals(
     // Content admission and the live code-dispatch boundary jointly determine
     // what loaded. Namespaces and raw startup metadata cannot answer this.
     let inventory = sources.enabled_inventory(|id| mods.iter().any(|loaded| loaded.id == id));
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] C4 content_root_with_conditions begin mods={}", mods.len());
     let prepared = super::load_conditions::content_root_with_conditions(
         root, jar_store, &mods, &cache, &inventory, sources,
     )?;
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] C5 conditions root done, materialize next");
     let materialize = if sources.installation_side == sunrise_mod_package::manifest::Side::Server {
         mod_content::resolved_server_resources
     } else {
@@ -1185,6 +1197,8 @@ pub(in crate::game) fn content_overlay_with_refusals(
             .unwrap_or(mod_content::resolved_server_resources)
     };
     let root = materialize(root, prepared, jar_store, &mods, cache)?;
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] C6 materialize done");
     let _ = sources.content_base.set(original_base);
     *sources.load_notices.lock().unwrap() = resolved.warnings;
     Ok(ContentOverlay {
@@ -1294,17 +1308,26 @@ pub fn content_root_with(
     sources: &ModsState,
     set_fluid_looks: impl FnOnce(&[sunrise_sim::mod_content::ContentMod]),
 ) -> sunrise_game_data::Result<sunrise_assets::resource_source::ResourceRoot> {
+    // SR_WASM_PATCH：第十五轮 content_root 内部插桩。
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] B0 content_root_with begin");
     let _step = sunrise_level::spans::startup::step("mods.content_root");
     let jar_store = sunrise_level::logging::game_home().join("jars");
     let overlay = {
         let _step = sunrise_level::spans::startup::step("mods.overlay");
         content_overlay(root, sources, &jar_store)?
     };
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] B1 overlay done mods={}", overlay.mods.len());
     let world_fluids = sunrise_sim::mod_content::register_world_fluids(&overlay.mods)?;
     register_block_entity_types(overlay.root.prepared(), &overlay.mods)?;
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] B2 fluids+bet registered");
     if overlay.announce {
         sunrise_protocol::mod_list::set_local(overlay.announced);
     }
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] B3 mod_list set");
     // What every level.dat saved from here on records, and what a world is checked against
     // before it opens (`level_mods`).
     sunrise_sim::save::level_mods::set_content_mods(Some(overlay.content_mods));
@@ -1317,6 +1340,8 @@ pub fn content_root_with(
     }
     register_mob_effects(&overlay.mods, &sources.selected);
     resolve_particle_providers(overlay.root.source())?;
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] B4 mob effects + particles");
     // A package whose content was refused is not admitted: an optional dependent's effect Part
     // on it is dropped, while an admitted provider that lacks the effect is still refused.
     let provider_admitted = |package: &str| {
@@ -1335,6 +1360,8 @@ pub fn content_root_with(
         provider_admitted,
     )
     .map_err(|errors| errors.join("\n"))?;
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] B5 effects resolved");
     mod_api::__private::validate_effect_part_owners(
         |id| sunrise_game_data::potions::effect(id)?.owner,
         provider_admitted,
@@ -1362,6 +1389,8 @@ pub fn content_root_with(
             .join("\n")
     })?;
     register_entity_types(&overlay.mods);
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] B6 fluids resolved + entity types");
     register_menu_types(&overlay.mods)?;
     set_fluid_looks(&overlay.mods);
     sunrise_sim::mod_content::set_fluid_interactions(&overlay.mods);
@@ -1395,6 +1424,8 @@ pub fn content_root_with(
             .iter()
             .map(|menu| (menu.id, content_layer_owner(menu.owner, &sources.selected))),
     );
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] B7 content owners installed, content_root done");
     Ok(overlay.root)
 }
 
