@@ -100,26 +100,28 @@ jobs:
           #   __wbindgen_start —— 需要胶水有 adoptInstance 把内部 wasm/缓存引用
           #   接到我们的 Instance 上（initSync/finalize 路径不被壳层使用）。
           old_export = "export { initSync, __wbg_init as default, __wbg_get_imports as getImports };"
-          adopt = """function adoptInstance(instance, module) {
-    wasmInstance = instance;
-    wasm = instance.exports;
-    wasmModule = module;
-    cachedDataViewMemory0 = null;
-    cachedFloat32ArrayMemory0 = null;
-    cachedInt16ArrayMemory0 = null;
-    cachedInt32ArrayMemory0 = null;
-    cachedInt8ArrayMemory0 = null;
-    cachedUint16ArrayMemory0 = null;
-    cachedUint32ArrayMemory0 = null;
-    cachedUint8ArrayMemory0 = null;
-    return wasm;
-}
-
-"""
+          adopt_lines = [
+            "function adoptInstance(instance, module) {",
+            "    wasmInstance = instance;",
+            "    wasm = instance.exports;",
+            "    wasmModule = module;",
+            "    cachedDataViewMemory0 = null;",
+            "    cachedFloat32ArrayMemory0 = null;",
+            "    cachedInt16ArrayMemory0 = null;",
+            "    cachedInt32ArrayMemory0 = null;",
+            "    cachedInt8ArrayMemory0 = null;",
+            "    cachedUint16ArrayMemory0 = null;",
+            "    cachedUint32ArrayMemory0 = null;",
+            "    cachedUint8ArrayMemory0 = null;",
+            "    return wasm;",
+            "}",
+            "",
+          ]
+          new_export = "export { initSync, __wbg_init as default, __wbg_get_imports as getImports , adoptInstance };"
           if 'adoptInstance' not in s:
               if old_export not in s:
                   raise SystemExit('glue export line pattern changed; update patch')
-              s = s.replace(old_export, adopt + "export { initSync, __wbg_init as default, __wbg_get_imports as getImports , adoptInstance };")
+              s = s.replace(old_export, "\n".join(adopt_lines) + new_export)
               open(p, 'w', encoding='utf-8').write(s)
           print('glue patched: adoptInstance exported (idempotent)')
           PY
