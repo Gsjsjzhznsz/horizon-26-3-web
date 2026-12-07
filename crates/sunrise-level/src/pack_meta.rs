@@ -669,8 +669,33 @@ pub fn filter_of(meta: &serde_json::Value) -> Vec<Filter> {
 }
 
 pub fn read_meta(source: &Source) -> Option<serde_json::Value> {
-    let bytes = source.open().ok()?.read("pack.mcmeta").ok()?;
-    parse_meta(&bytes)
+    // SR_WASM_PATCH 诊断（一次性）：zip 包在 wasm 上全部静默丢弃（目录包正常），
+    // 失败必在此链的三个静默 None 点之一。逐段落日志定位后移除。
+    let opened = match source.open() {
+        Ok(source) => source,
+        Err(err) => {
+            log::info!("SR meta: source open failed: {err}");
+            return None;
+        }
+    };
+    let bytes = match opened.read("pack.mcmeta") {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            log::info!("SR meta: read failed: {err}");
+            return None;
+        }
+    };
+    match parse_meta(&bytes) {
+        Some(meta) => Some(meta),
+        None => {
+            log::info!(
+                "SR meta: parse failed ({} bytes: {:?})",
+                bytes.len(),
+                String::from_utf8_lossy(&bytes[..bytes.len().min(48)])
+            );
+            None
+        }
+    }
 }
 /// The first JSON value of a `pack.mcmeta`: what follows it is ignored, as some packs sign the
 /// file with a comment after the closing brace. Gson reads past a UTF-8 byte order mark;
