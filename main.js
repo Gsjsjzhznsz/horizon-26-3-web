@@ -90,7 +90,7 @@ const enc = new TextEncoder();
 const dec = new TextDecoder('utf-8', { fatal: false });
 
 const workers = [];
-const workerUrl = new URL('./worker.js?v=75d6b6ca3e66f94d', import.meta.url).href;
+const workerUrl = new URL('./worker.js?v=9f64fb4d049af544', import.meta.url).href;
 // 线程生成控制块：worker 内的嵌套 spawn（资源加载的并行步骤）经消息请求页面
 // 创建 Worker，请求方在共享控制块上原子等待应答。布局：tid*2=请求位，tid*2+1=应答位。
 // SharedArrayBuffer 只在跨源隔离页面可用，故在 boot() 内（共享内存创建成功后）再建。
