@@ -96,6 +96,8 @@ pub fn startup_root(
     mod_sources: &super::mods::ModsState,
 ) -> sunrise_game_data::Result<PackRoots> {
     let mut all = packs::discover(vanilla, &packs_dir());
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] S1 mod pack discovery begin");
     all.extend(
         sunrise_gameplay_common::game::pack_discovery::discover(
             mod_api::PackType::ClientResources,
@@ -104,7 +106,11 @@ pub fn startup_root(
         .into_iter()
         .map(into_resource_pack),
     );
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] S2 mod packs found={}", all.len());
     let base = crate::game::client_side::mods_client::content_root(vanilla, mod_sources)?;
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] S3 content_root done, for_selection next");
     Ok(PackRoots::for_selection(base, &all, selected, server))
 }
 

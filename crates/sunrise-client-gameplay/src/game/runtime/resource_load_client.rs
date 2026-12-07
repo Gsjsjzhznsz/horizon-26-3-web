@@ -249,6 +249,9 @@ pub fn load_resources_for_mods_with_limit(
     clear_pack_selection: &mut dyn FnMut() -> Result<()>,
     mod_sources: &mods::ModsState,
 ) -> Result<Loaded> {
+    // SR_WASM_PATCH：第十五轮启动链路插桩（mods 被准入后 core load 卡死的定位）。
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] A0 begin menu={menu} threads={} is_client={}", settings.sunrise.worker_threads(), role.is_client());
     let load_role: mods::LoadRole = role.into();
     let role = load_role.execution;
     let packs::PackRoots {
@@ -289,6 +292,8 @@ pub fn load_resources_for_mods_with_limit(
     };
 
     let mut resolved = stage(resolved);
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] A1 resolved staged");
     let threads = settings.sunrise.worker_threads();
     // One pool of workers for every level's streaming, the client's and the
     // server thread's (sunrise_threads::jobs), sized before any world opens.
@@ -331,10 +336,14 @@ pub fn load_resources_for_mods_with_limit(
         }
     };
     let inventory = sunrise_mod_package::enabled::EnabledMods::read(&root)?;
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] A2 enabled mods read");
     let conditions = sunrise_gameplay_common::game::load_conditions::conditions_for_mods(
         mod_sources,
         &inventory,
     );
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] A3 conditions ready");
     // The generation's settings, captured once before its reload listeners register: they and
     // the item data read this capture, never the files again.
     let captured = mods::item_data_load::capture_load_settings(&root, role, load_role.owning)?;
@@ -343,6 +352,8 @@ pub fn load_resources_for_mods_with_limit(
             client_reload::register_startup_client_reload_listeners(Some(settings), &captured)
         });
         let (client_ui, core) = std::thread::scope(|scope| {
+            #[cfg(target_arch = "wasm32")]
+            log::info!("[wasm-boot] A4 core/ui scope enter");
             let core = |_unit: &()| {
                 // A failed pack starts core again from the game's own
                 // resources, which the world's preload must read: with packs
@@ -397,17 +408,25 @@ pub fn load_resources_for_mods_with_limit(
             } else {
                 Ok(None)
             };
+            #[cfg(target_arch = "wasm32")]
+            log::info!("[wasm-boot] A5 ui done, joining core");
 
             (ui, core.join())
         });
+        #[cfg(target_arch = "wasm32")]
+        log::info!("[wasm-boot] A6 scope joined");
         // A cloud texture vanilla would read past fails its reload (`CloudRenderer.prepare`),
         // and so this load: checked here, where the packs can still be dropped, before the
         // pack tables read it again. A server draws no clouds.
         let clouds = if is_client {
+            #[cfg(target_arch = "wasm32")]
+            log::info!("[wasm-boot] A7 clouds begin");
             sunrise_client::clouds::load(resolved.source()).map(drop)
         } else {
             Ok(())
         };
+        #[cfg(target_arch = "wasm32")]
+        log::info!("[wasm-boot] A8 clouds done");
         // Core data is provisional: a selected world pack may replace an entry.
         let (failure, required) = match (client_ui, core, clouds, rollback.take()) {
             (Ok(gui), Ok((core, applies)), Ok(()), _) => {
@@ -430,6 +449,8 @@ pub fn load_resources_for_mods_with_limit(
         pack_error = Some(failure);
     };
     let (loaded_gui, client_applies) = client_load;
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] A9 prepare_core begin");
 
     let (
         PreparedCore {
@@ -458,6 +479,8 @@ pub fn load_resources_for_mods_with_limit(
         launch_world,
         started,
     )?;
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] A10 prepare_core done");
     let (client_pack, entity_models) = if let Some(ClientCore {
         render,
         item_renderer,
@@ -494,6 +517,8 @@ pub fn load_resources_for_mods_with_limit(
 
     pack.additional_data = additional_data.into();
     drop(pack_step);
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] A11 mesh tables + client pack assembled");
     log::info!("load pack tables: {:.2}s", started.elapsed().as_secs_f32());
     progress.set(4);
     if !menu {
@@ -507,6 +532,8 @@ pub fn load_resources_for_mods_with_limit(
         });
     }
     progress.set(5);
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] A12 finish_core begin");
     let resources = finish_core(
         &root,
         item_data,
@@ -517,6 +544,8 @@ pub fn load_resources_for_mods_with_limit(
         motion,
         threads,
     )?;
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] A13 finish_core done");
     if menu {
         log::info!(
             "Sunrise: core-ready after {} ms",

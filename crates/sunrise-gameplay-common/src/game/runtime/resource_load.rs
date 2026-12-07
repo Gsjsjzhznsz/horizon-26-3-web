@@ -369,11 +369,16 @@ pub fn load_core<P: CorePresentation>(
     progress: &Progress,
     launch_world: Option<&str>,
 ) -> std::result::Result<std::result::Result<(CoreTables, P::Output), String>, String> {
+    // SR_WASM_PATCH：第十五轮 load_core 插桩。
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] L0 load_core begin");
     let role = load_role.execution;
     let root = resources.prepared();
     let (assets, mut early) = P::alongside_assets(resources, parallel, || {
         startup::time("core.assets", || Assets::load(root))
     });
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] L1 core.assets done");
     let assets = match assets {
         Ok(assets) => assets,
         Err(e) => return Ok(Err(e.to_string())),
@@ -381,13 +386,21 @@ pub fn load_core<P: CorePresentation>(
     progress.set(1);
     let item_data =
         Arc::new(mods::load_item_data(root, role, captured).map_err(|e| e.to_string())?);
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] L2 item_data done");
     let registry = assets.registry;
     let (render, gameplay, visibility, biomes, environment, collision) =
         std::thread::scope(|scope| {
+            #[cfg(target_arch = "wasm32")]
+            log::info!("[wasm-boot] L3 parallel scope enter");
             let assets = &assets;
             let item_data = &item_data;
             let render = Step::spawn(scope, parallel, "render", move || {
+                #[cfg(target_arch = "wasm32")]
+                log::info!("[wasm-boot] L4 render begin");
                 let visual = P::render(resources, assets, &mut early, emissive_sprites)?;
+                #[cfg(target_arch = "wasm32")]
+                log::info!("[wasm-boot] L5 render visual done");
                 let item_defaults = startup::time("core.item_defaults", || {
                     sunrise_world::item_defaults::shared(root)
                 })
@@ -427,6 +440,8 @@ pub fn load_core<P: CorePresentation>(
                     .map_err(|e| e.to_string())
             });
             let gameplay = gameplay_tables(root, assets, conditions, parallel, progress);
+            #[cfg(target_arch = "wasm32")]
+            log::info!("[wasm-boot] L6 all steps spawned");
             (
                 render.join(),
                 gameplay,
@@ -437,6 +452,8 @@ pub fn load_core<P: CorePresentation>(
             )
         });
     // The packs' failure first: it rolls back whatever else failed.
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] L7 joins returned");
     let (client, item_defaults) = match render {
         Ok(render) => render,
         Err(e) => return Ok(Err(e)),
@@ -447,7 +464,11 @@ pub fn load_core<P: CorePresentation>(
     let environment = environment?;
     let visibility = visibility?;
     let client = client?;
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] L8 client done, item_tables next");
     let (item_models, item_ids) = P::item_tables(root, &item_data, &client)?;
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] L9 load_core done");
     Ok(Ok((
         CoreTables {
             item_data,
