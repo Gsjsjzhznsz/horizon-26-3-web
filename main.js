@@ -236,9 +236,12 @@ function seedStr(g, s) {
   return { p, n: b.length };
 }
 
+// boot 内容版本戳（= fetchBootTar URL 的 ?v=）。boot 更新（字形页/资产/清单变更）时它变化。
+const BOOT_STAMP = '52094e409ec8331b';
+
 async function fetchBootTar() {
   try {
-    const res = await fetch('./boot.tar.gz?v=52094e409ec8331b', { cache: 'no-cache' });
+    const res = await fetch('./boot.tar.gz?v=' + BOOT_STAMP, { cache: 'no-cache' });
     if (!res.ok) return null;
     const gz = new Uint8Array(await res.arrayBuffer());
     setProgress(30, `资源已下载（${(gz.length / 1048576).toFixed(1)} MB），解压中…`);
@@ -908,11 +911,20 @@ async function boot() {
     // 恢复存档（若有）
     setProgress(20, '检查本地存档…');
     const save = await loadSaveFromIdb();
+    // boot 内容更新后必须作废引擎的 sunrise-data.bin 预读缓存：其有效性只比对
+    // sunrise-resources.json（boot 更新不变），旧缓存会把新 boot 的字体/资产全部
+    // 遮蔽成旧文件（中文方框不消失的根因）。boot 戳变化时：恢复跳过 + 持久转储
+    // 一并清除，游戏随后从新 boot 重新生成（rest-ready 多 ~1-3s，一次）。
+    let prevBoot = null;
+    try { prevBoot = localStorage.getItem('SR_BOOT_V'); } catch { /* 隐私模式按变更处理 */ }
+    const BOOT_CHANGED = prevBoot !== BOOT_STAMP;
     if (save && save.byteLength > 16) {
       try {
         const files = parseDump(save);
         let n = 0;
+        let skipped = 0;
         for (const f of files) {
+          if (BOOT_CHANGED && f.path && f.path.endsWith('/sunrise-data.bin')) { skipped++; continue; }
           if (f.data) {
             const p = seedStr(g, f.path);
             const d = writeScratch(g, f.data);
@@ -924,8 +936,21 @@ async function boot() {
           }
         }
         setProgress(24, `已恢复存档（${n} 个文件）`);
+        if (BOOT_CHANGED && skipped) logLine(`[壳] boot 已更新：作废旧预读缓存 ${skipped} 个（将重新生成）`);
       } catch (e) { console.warn('存档恢复失败，忽略', e); }
     }
+    if (BOOT_CHANGED) {
+      // 持久转储里的旧 data.bin 也清掉：防止本局未重生成（早退/崩溃）时下一次又被恢复。
+      try {
+        const dump = await loadSaveFromIdb();
+        if (dump && dump.byteLength > 16) {
+          const all = parseDumpToFiles(dump);
+          const rest = all.filter((f) => !(f.path && f.path.endsWith('/sunrise-data.bin')));
+          if (rest.length !== all.length) await saveDump(buildDump(rest));
+        }
+      } catch { /* 清理失败不影响启动 */ }
+    }
+    try { localStorage.setItem('SR_BOOT_V', BOOT_STAMP); } catch { /* 无法记录则每次启动都作废（偏安全） */ }
 
     // 播种 boot.tar.gz（若存在）
     const tar = await fetchBootTar();
