@@ -122,7 +122,7 @@ function seedStr(g, s) {
 
 async function fetchBootTar() {
   try {
-    const res = await fetch('./boot.tar.gz?v=8ff34f006ef52573', { cache: 'no-cache' });
+    const res = await fetch('./boot.tar.gz?v=52094e409ec8331b', { cache: 'no-cache' });
     if (!res.ok) return null;
     const gz = new Uint8Array(await res.arrayBuffer());
     setProgress(30, `资源已下载（${(gz.length / 1048576).toFixed(1)} MB），解压中…`);
