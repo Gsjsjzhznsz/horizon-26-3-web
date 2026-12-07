@@ -303,7 +303,10 @@ async function boot() {
     let instance = null;
     for (let attempt = 0; attempt < 3; attempt++) {
       setSrContext({ memory, write: hostWrite, exit: (c) => { throw new ExitSignal(c); }, spawn: null });
-      const imports = glue.getImports(memory);
+      // glue 形状防御：别名 getImports 可能随 wasm-bindgen 输出波动，回退到本名。
+      const getImports = glue.getImports || glue.__wbg_get_imports;
+      if (typeof getImports !== 'function') throw new Error('glue 无 getImports/__wbg_get_imports 导出（胶水形状不符）');
+      const imports = getImports(memory);
       imports['./sunrise_client_bg.js'].memory = memory; // bindgen 从自身模块导入共享内存
       imports.sr = { sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn: (tid) => spawnFn(tid) };
       try {
