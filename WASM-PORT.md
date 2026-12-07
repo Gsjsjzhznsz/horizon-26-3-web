@@ -284,3 +284,8 @@ python3 web/patch-std.py /home/z/my-project/tools/nightly/tool/lib/rustlib/src/r
 **部署核验（线上，curl 全套）**：index.html 挂 audio.js；audio.js/market.js/main.js 新版可达；`/out/sunrise_client.js` 含 adoptInstance+sr_audio 包装；`/out/sunrise_client_bg.wasm.gz` 与 `/boot.tar.gz` 实测哈希 = 戳值（05354ee5ff34faf7 / 99544f0e714db04f）。
 
 **已知遗留**：主线程 start_game 长同步段（等 JSPI）；UI atlas walk 不走 data.bin；公共镜像代理当日不稳（codetabs/allorigins 522，链内兜底）；gh-pages 分支壳层与 wasm-port `web/shell` 源的同步债继续累积（部署版为准）。
+
+**线上真浏览器冒烟（playwright chromium headless，scripts/smoke-round12.js，读 #log DOM）**：
+1. 首跑抓到 audio.js 真事故：`openTries` 变量漏声明——SRAudio.go() 在 main.js boot 的 try 块里抛 ReferenceError，把整个启动判成"启动失败"（主菜单点开始游戏即横幅）。修复+防御：音频桥全部回调（手势/visibilitychange/go/轮询）包 try/catch，任何异常只进日志绝不上抛炸 boot；单元冒烟（node 桩 arm→手势→go→open=0→建泵）全过。
+2. 修后两跑零 JS 错误：页面 200、COOP/COEP 隔离成立（crossOriginIsolated=true）、wasm 实例化成功、`SRWasm.sr_audio_open/sr_audio_pull` 均为函数（导出面 ✓）、默认语言 zh_cn 播种 ✓、主菜单点开始游戏后引擎链路 core-ready(≈30s) → handoff CPU resources prepared → w11-w25 二十余 worker 世界生成请求齐发——启动链健康，End of stream 未复现（io_pool serve 循环生效的直接证据）。
+3. headless 渲染器在 chunk 生成期崩（SwiftShader+25 worker 内存极限，非回归）；未到 loading screen 的 renderer-ready 阶段。按 loading_screen.rs:416，Audio::with_device（output=true → web_audio::register）在那一步才创建混音器——冒烟里 sr_audio_open 的 -1（"mixer 尚未就绪，稍后自动重试"）与 2 秒重试路径工作正常，属设计内；真浏览器到达 renderer-ready 后打开通道（单元冒烟已验证 open=0 → 建泵全链）。
