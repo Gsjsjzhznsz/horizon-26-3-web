@@ -21,7 +21,13 @@ pub use zip::{ZipArchive, ZipWriter, write};
 const MAX_ENTRY: usize = 1 << 30;
 /// The most every entry inflates to together, once per archive: per-entry
 /// limits still let a bomb spend its budget one 1 GiB entry at a time.
-const MAX_TOTAL: usize = 4 << 30;
+///
+/// `u64`, not `usize`: on wasm32 `4 << 30` overflows the 32-bit `usize` to 0
+/// (release wraps), so every archive opened with a zero budget and every zip
+/// read failed with "the packs unpack to more than their size allows" — all
+/// zip packs (built-in packs, downloaded resource packs, `.smod` content mods,
+/// the unihex font archives) were silently dropped there (2026-12-07).
+const MAX_TOTAL: u64 = 4 << 30;
 
 use crate::resource_source::metadata_fingerprint;
 
@@ -154,29 +160,7 @@ impl Zip {
         // holding the bytes is the right trade. (Resource packs, shader packs,
         // data packs and their icons all come through here.)
         #[cfg(target_arch = "wasm32")]
-        {
-            // SR_WASM_PATCH 诊断（一次性）：内置 zip 包与用户 zip 包在 wasm 上全部
-            // 静默丢弃而目录包正常（2026-12-07），在三个静默失败点落可见日志。
-            match fs::read(path) {
-                Ok(bytes) => {
-                    log::info!("SR zip: {} {} bytes", path.display(), bytes.len());
-                    match Self::from_bytes(bytes) {
-                        Ok(zip) => {
-                            log::info!("SR zip: central directory ok, {} entries", zip.entries.len());
-                            Ok(zip)
-                        }
-                        Err(err) => {
-                            log::info!("SR zip: central directory failed: {err}");
-                            Err(err)
-                        }
-                    }
-                }
-                Err(err) => {
-                    log::info!("SR zip: fs::read failed: {err}");
-                    Err(err)
-                }
-            }
-        }
+        return Self::from_bytes(fs::read(path)?);
         #[cfg(not(target_arch = "wasm32"))]
         {
             let file = fs::File::open(path)?;
@@ -229,7 +213,7 @@ impl Zip {
             entries,
             folders,
             len,
-            budget: AtomicU64::new(MAX_TOTAL as u64),
+            budget: AtomicU64::new(MAX_TOTAL),
         })
     }
     /// The central directory on, as read at opening: every entry's name, sizes
@@ -295,30 +279,8 @@ impl Zip {
         self.read_within(name, &self.budget)
     }
     fn read_within(&self, name: &str, budget: &AtomicU64) -> io::Result<Vec<u8>> {
-        let result = self.read_limited(name, MAX_ENTRY as u64);
-        // SR_WASM_PATCH 诊断（一次性）：条目级失败的可见化（与 Zip::open 的 wasm 诊断同批）。
-        #[cfg(target_arch = "wasm32")]
-        if let Err(err) = &result {
-            log::info!("SR zip: read '{name}' failed: {err}");
-        }
-        let bytes = result?;
-        // SR_WASM_PATCH 诊断（一次性）：take 失败即预算异常，打印长度与余量；成功也打印
-        // 长度与余量——定位 4GiB 全新预算为何被耗尽。
-        if let Err(err) = take(budget, bytes.len() as u64) {
-            #[cfg(target_arch = "wasm32")]
-            log::info!(
-                "SR zip: take failed reading '{name}': {} bytes, budget left {} ({err})",
-                bytes.len(),
-                budget.load(Ordering::Relaxed)
-            );
-            return Err(err);
-        }
-        #[cfg(target_arch = "wasm32")]
-        log::info!(
-            "SR zip: read '{name}' ok {} bytes, budget left {}",
-            bytes.len(),
-            budget.load(Ordering::Relaxed)
-        );
+        let bytes = self.read_limited(name, MAX_ENTRY as u64)?;
+        take(budget, bytes.len() as u64)?;
         Ok(bytes)
     }
     /// Read an entry under a caller's size limit, checking actual output rather
