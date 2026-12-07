@@ -147,26 +147,37 @@ impl Zip {
     /// Reads the central directory, not the entries: opening a pack of many
     /// gigabytes for its `pack.mcmeta` costs what opening a small one does.
     pub fn open(path: &Path) -> io::Result<Self> {
-        let file = fs::File::open(path)?;
-        let len = file.metadata()?.len();
-        let mut tail_at = len.saturating_sub((END_HEADER + u16::MAX as usize) as u64);
-        let mut tail = read_range(&file, tail_at, len)?;
-        if let Some(end) = find_end(&tail) {
-            let directory = u32_at(&tail, end + 12);
-            let start = (tail_at + end as u64).saturating_sub(directory.into());
-            // All ones says the real length is in the Zip64 record instead.
-            if directory != u32::MAX && start < tail_at {
-                tail_at = start;
-                tail = read_range(&file, tail_at, len)?;
+        // wasm32 (SR_WASM_PATCH): the VFS File has no positional reads (`read_at`
+        // below is Unsupported off unix/windows), so the tail-scan would fail for
+        // every pack. Whole-file read + `from_bytes` instead: the memory reader
+        // needs no positioning, and the browser's packs are small enough that
+        // holding the bytes is the right trade. (Resource packs, shader packs,
+        // data packs and their icons all come through here.)
+        #[cfg(target_arch = "wasm32")]
+        return Self::from_bytes(fs::read(path)?);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let file = fs::File::open(path)?;
+            let len = file.metadata()?.len();
+            let mut tail_at = len.saturating_sub((END_HEADER + u16::MAX as usize) as u64);
+            let mut tail = read_range(&file, tail_at, len)?;
+            if let Some(end) = find_end(&tail) {
+                let directory = u32_at(&tail, end + 12);
+                let start = (tail_at + end as u64).saturating_sub(directory.into());
+                // All ones says the real length is in the Zip64 record instead.
+                if directory != u32::MAX && start < tail_at {
+                    tail_at = start;
+                    tail = read_range(&file, tail_at, len)?;
+                }
             }
+            normalize_end(&mut tail);
+            Self::new(Reader {
+                file: Some(Arc::new(file)),
+                tail: Arc::from(tail),
+                tail_at,
+                position: 0,
+            })
         }
-        normalize_end(&mut tail);
-        Self::new(Reader {
-            file: Some(Arc::new(file)),
-            tail: Arc::from(tail),
-            tail_at,
-            position: 0,
-        })
     }
     pub fn from_bytes(mut data: Vec<u8>) -> io::Result<Self> {
         normalize_end(&mut data);
