@@ -93,13 +93,15 @@ jobs:
       - name: Patch glue (adoptInstance for the manual-instantiation shell)
         run: |
           python3 - <<'PY'
+          import re
           p = 'web/shell/out/sunrise_client.js'
           s = open(p, encoding='utf-8').read()
           # 0.2.129 胶水已原生导出 getImports；壳层(main.js)走手动实例化路径：
           #   WebAssembly.instantiate(module, getImports(memory)) + 手工播种 + 裸调
           #   __wbindgen_start —— 需要胶水有 adoptInstance 把内部 wasm/缓存引用
           #   接到我们的 Instance 上（initSync/finalize 路径不被壳层使用）。
-          old_export = "export { initSync, __wbg_init as default, __wbg_get_imports as getImports };"
+          # 导出行内容在构建间有非确定性差异（对象/函数名与顺序），
+          # 不整行匹配：正则找最后一个 export { ... }; 语句追加 adoptInstance。
           adopt_lines = [
             "function adoptInstance(instance, module) {",
             "    wasmInstance = instance;",
@@ -117,12 +119,19 @@ jobs:
             "}",
             "",
           ]
-          new_export = "export { initSync, __wbg_init as default, __wbg_get_imports as getImports , adoptInstance };"
           if 'adoptInstance' not in s:
-              if old_export not in s:
-                  raise SystemExit('glue export line pattern changed; update patch')
-              s = s.replace(old_export, "\n".join(adopt_lines) + new_export)
+              last = None
+              for m in re.finditer(r'export\s*\{[^{}]*\}\s*;', s):
+                  last = m
+              if not last:
+                  raise SystemExit('no export { ... } statement found in glue; update patch')
+              stmt = last.group(0)
+              patched = stmt[:-1].rstrip()[:-1].rstrip() + ' , adoptInstance };'
+              s = s[:last.start()] + "\n".join(adopt_lines) + patched + s[last.end():]
               open(p, 'w', encoding='utf-8').write(s)
+          # 音频桥的 JS 包装必须存在（wasm 侧导出已在上一步断言）——缺了就大声失败。
+          if 'sr_audio_open' not in s:
+              raise SystemExit('glue has no sr_audio_open wrapper; wasm-bindgen dropped the export')
           print('glue patched: adoptInstance exported (idempotent)')
           PY
 
