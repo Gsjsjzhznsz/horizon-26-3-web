@@ -1450,13 +1450,19 @@ fn stamp(
         std::sync::OnceLock::new();
     let exe = match crate::save::level_mods::build_commit() {
         Some(commit) => commit.to_owned(),
-        None => EXE
-            .get_or_init(|| {
-                let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-                hash(&exe).map_err(|e| e.to_string())
-            })
-            .clone()?,
+        None => {
+            #[cfg(target_arch = "wasm32")]
+            log::info!("[wasm-boot] E0 exe hash begin (current_exe)");
+            let exe = EXE
+                .get_or_init(|| {
+                    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+                    hash(&exe).map_err(|e| e.to_string())
+                })
+                .clone()?
+        }
     };
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] E1 exe hash done");
     let mut parts = vec![
         "sunrise mod content 10".to_owned(),
         serde_json::to_string(inventory)?,
@@ -1467,6 +1473,8 @@ fn stamp(
     parts.push(
         String::from_utf8_lossy(&fs::read(base.join("sunrise-resources.json"))?).into_owned(),
     );
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] E2 resources.json read, tables meta next");
     for name in JSON_TABLES.iter().chain(&NBT_TABLES).chain(&TAG_BUNDLES) {
         if base.join(name).exists() {
             parts.push(meta(&base.join(name))?);
@@ -1508,6 +1516,8 @@ fn stamp(
             parts.push(hash(source)?);
         }
     }
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] E3 mods loop done parts={}", parts.len());
     let mut hasher = Sha256::new();
     for part in &parts {
         hasher.update((part.len() as u64).to_le_bytes());

@@ -774,8 +774,13 @@ pub fn resource_root_with_conditions(
     inventory: &sunrise_mod_package::enabled::EnabledMods,
     conditions: &sunrise_world::conditions::LoadConditions,
 ) -> Result<PathBuf> {
+    // SR_WASM_PATCH：第十五轮 D 系列插桩（C4 内部）。
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] D0 resource_root_with_conditions begin");
     check_namespace_clashes(mods)?;
     let has_content = mods.iter().any(contributes_tables_or_data);
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] D1 has_content={has_content} inventory_empty={}", inventory.is_empty());
     if inventory.is_empty() && !has_content {
         return Ok(base.to_owned());
     }
@@ -795,11 +800,15 @@ pub fn resource_root_with_conditions(
             .hash(&mut hash);
         stamp = format!("{:016x}{stamp}", hash.finish());
     }
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] D2 stamp done len={}", stamp.len());
     let roots = cache.join("mod-content");
     let out = roots.join(&stamp[..ROOT_NAME]);
     // Game folders that reach one stamp share its root: one process at a time checks, builds
     // or prunes in this cache, so none deletes or replaces a root another is reading.
     let _lock = lock_roots(&roots)?;
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] D3 lock done, stamp-check next");
     if fs::read(out.join(STAMP)).is_ok_and(|s| s == stamp.as_bytes())
         && fs::read(out.join(sunrise_mod_package::enabled::MARKER)).is_ok_and(|bytes| {
             serde_json::from_slice::<sunrise_mod_package::enabled::EnabledMods>(&bytes)
@@ -814,6 +823,8 @@ pub fn resource_root_with_conditions(
         let _ = fs::write(used_path(&out), b"");
         return Ok(out);
     }
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] D4 cache miss, building (has_content={has_content})");
     if has_content {
         for warning in build_with_conditions(base, jar_store, mods, &out, inventory, conditions)? {
             log::warn!("Sunrise: {warning}");
@@ -828,7 +839,11 @@ pub fn resource_root_with_conditions(
         )?;
         overlay.write(GENERATED_FILES, b"[]")?;
     }
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] D5 build done, stamp write next");
     fs::write(out.join(STAMP), stamp)?;
     prune_roots(&roots, &out, KEEP_ROOTS);
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] D6 resource_root_with_conditions done");
     Ok(out)
 }
