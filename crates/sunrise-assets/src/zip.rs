@@ -154,7 +154,29 @@ impl Zip {
         // holding the bytes is the right trade. (Resource packs, shader packs,
         // data packs and their icons all come through here.)
         #[cfg(target_arch = "wasm32")]
-        return Self::from_bytes(fs::read(path)?);
+        {
+            // SR_WASM_PATCH 诊断（一次性）：内置 zip 包与用户 zip 包在 wasm 上全部
+            // 静默丢弃而目录包正常（2026-12-07），在三个静默失败点落可见日志。
+            match fs::read(path) {
+                Ok(bytes) => {
+                    log::info!("SR zip: {} {} bytes", path.display(), bytes.len());
+                    match Self::from_bytes(bytes) {
+                        Ok(zip) => {
+                            log::info!("SR zip: central directory ok, {} entries", zip.entries.len());
+                            Ok(zip)
+                        }
+                        Err(err) => {
+                            log::info!("SR zip: central directory failed: {err}");
+                            Err(err)
+                        }
+                    }
+                }
+                Err(err) => {
+                    log::info!("SR zip: fs::read failed: {err}");
+                    Err(err)
+                }
+            }
+        }
         #[cfg(not(target_arch = "wasm32"))]
         {
             let file = fs::File::open(path)?;
@@ -273,7 +295,13 @@ impl Zip {
         self.read_within(name, &self.budget)
     }
     fn read_within(&self, name: &str, budget: &AtomicU64) -> io::Result<Vec<u8>> {
-        let bytes = self.read_limited(name, MAX_ENTRY as u64)?;
+        let result = self.read_limited(name, MAX_ENTRY as u64);
+        // SR_WASM_PATCH 诊断（一次性）：条目级失败的可见化（与 Zip::open 的 wasm 诊断同批）。
+        #[cfg(target_arch = "wasm32")]
+        if let Err(err) = &result {
+            log::info!("SR zip: read '{name}' failed: {err}");
+        }
+        let bytes = result?;
         take(budget, bytes.len() as u64)?;
         Ok(bytes)
     }
