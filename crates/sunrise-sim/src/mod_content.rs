@@ -1453,16 +1453,17 @@ fn stamp(
         None => {
             #[cfg(target_arch = "wasm32")]
             log::info!("[wasm-boot] E0 exe hash begin (current_exe)");
-            let exe = EXE
+            let hashed = EXE
                 .get_or_init(|| {
                     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
                     hash(&exe).map_err(|e| e.to_string())
                 })
-                .clone()?
+                .clone()?;
+            #[cfg(target_arch = "wasm32")]
+            log::info!("[wasm-boot] E0 exe hash done");
+            hashed
         }
     };
-    #[cfg(target_arch = "wasm32")]
-    log::info!("[wasm-boot] E1 exe hash done");
     let mut parts = vec![
         "sunrise mod content 10".to_owned(),
         serde_json::to_string(inventory)?,
