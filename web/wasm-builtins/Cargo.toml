@@ -1,0 +1,19 @@
+[package]
+name = "sunrise-web-builtins"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Statically linked built-in mods for the wasm32 web client: AOT-compiled typed-API mods embedded in the browser binary"
+
+[dependencies]
+# `BuiltInMod` (re-exported by sunrise-game) and the loading machinery that consumes it.
+sunrise-mod-host = { path = "../../crates/sunrise-mod-host", default-features = false }
+# AOT'd built-in mods (typed-API source compiled into the wasm blob). `controllers`
+# stays out: gilrs/sunrise-dualsense are desktop input stacks with no browser backend.
+sunrise-inventory = { path = "../../extras/mods/inventory" }
+jei = { path = "../../extras/mods/jei" }
+sunrise-video-plus = { path = "../../extras/mods/video-plus" }
+
+[lints]
+workspace = true

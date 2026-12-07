@@ -5032,6 +5032,7 @@ dependencies = [
  "sunrise-mod-host",
  "sunrise-mod-package",
  "sunrise-protocol",
+ "sunrise-web-builtins",
  "tempfile",
  "winresource",
 ]
@@ -5940,6 +5941,16 @@ name = "sunrise-video-plus"
 version = "0.1.0"
 dependencies = [
  "sunrise-mod-api",
+]
+
+[[package]]
+name = "sunrise-web-builtins"
+version = "0.1.0"
+dependencies = [
+ "jei",
+ "sunrise-inventory",
+ "sunrise-mod-host",
+ "sunrise-video-plus",
 ]
 
 [[package]]

@@ -88,6 +88,7 @@ members = [
     "crates/sunrise-release-sign",
     "crates/sunrise-mod-deps",
     "crates/sunrise-dependency-rule",
+    "web/wasm-builtins",
     "xtask",
 ]
 resolver = "2"

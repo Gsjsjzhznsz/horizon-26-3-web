@@ -54,6 +54,9 @@ sunrise-mod-package = { path = "../sunrise-mod-package", default-features = fals
 getrandom-02 = { package = "getrandom", version = "0.2", features = ["js"] }
 getrandom-03 = { package = "getrandom", version = "0.3", features = ["wasm_js"] }
 getrandom-04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
+# Built-in (AOT-compiled) mods for the web client: the browser has no dynamic
+# loader, so `main` passes these to `main_with` — see web/wasm-builtins.
+sunrise-web-builtins = { path = "../../web/wasm-builtins" }
 
 [dev-dependencies]
 sunrise-protocol = { path = "../sunrise-protocol" }
