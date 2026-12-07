@@ -250,7 +250,16 @@ pub fn discover(resources: &Path, packs_dir: &Path) -> Vec<Pack> {
             out.push(p);
         }
     }
-    out.extend(folder(packs_dir, RESOURCE_FORMAT));
+    let from_dir = folder(packs_dir, RESOURCE_FORMAT);
+    // SR_WASM_PATCH 诊断：资源包列表空的可视化（读目录条目数 vs 成包数）。
+    #[cfg(target_arch = "wasm32")]
+    log::info!(
+        "SR packs: built-in {} + folder {} (entries {:?})",
+        out.len(),
+        from_dir.len(),
+        std::fs::read_dir(packs_dir).map(|rd| rd.filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned())).collect::<Vec<_>>()).unwrap_or_default()
+    );
+    out.extend(from_dir);
     out
 }
 /// The packs (folders and zips) in `dir`, by name, as `FolderRepositorySource`
@@ -272,7 +281,12 @@ pub(crate) fn folder_with(
             let name = e.file_name().to_string_lossy().into_owned();
             let path = match detected_pack_path(&e.path(), validator) {
                 Ok(Some(path)) => path,
-                Ok(None) => return None,
+                Ok(None) => {
+                    // SR_WASM_PATCH 诊断：被过滤掉的条目可视化。
+                    #[cfg(target_arch = "wasm32")]
+                    log::info!("SR packs: entry '{name}' filtered (symlink/forbidden/not found)");
+                    return None;
+                }
                 Err(err) => {
                     log::warn!(
                         "Failed to read properties of '{}', ignoring: {err}",
