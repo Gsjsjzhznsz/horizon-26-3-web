@@ -252,3 +252,35 @@ python3 web/patch-std.py /home/z/my-project/tools/nightly/tool/lib/rustlib/src/r
 **预期**：初始 configure 仍 1×1（current_size 缓存 0×0 直到首个 RO 回调），1-2 帧内自愈为真实尺寸，无碍；手机 dpr>1 时 device-pixel content box 与壳层 sizeCanvas 一致。
 
 **已知遗留（不变）**：wasm 无音频后端；UI atlas walk 不走 data.bin；主线程 start_game 长同步段（等 JSPI）；限帧 Efficient pacing 在主线程自旋占用 CPU（SwiftShader 下 FPS 低的主因之一，可切 Precise 或后续把 park 改成 rAF 让渡）。
+
+## 第十一轮会话（2026-12-07）：单机可玩（io_pool 内存管道 serve 循环）+ 浏览器音频输出桥
+
+**用户报告**：单机进世界即"End of stream"踢出；声音缺失（四问题之一：下载校验失败/中文/声音/end of stream）。
+
+**End of stream 根因（源码级实锤）**：wasm32 的 `io_pool_wasm.rs` 是"停摆替身"——`adopt()` 对所有连接直接 `session.left("the browser build does not serve network connections yet")` 并关管道（注释自认"内存管道路径恢复后本模块的 serve 循环才会接管"），移植清单明写的"唯一硬骨头"。内置服线程因此秒死 → 客户端读到 EOF → "End of stream"。
+
+**修复（`crates/sunrise-sim/src/lan/io_pool_wasm.rs` 全量重写，表面积不变）**：
+1. 内存管道 serve 循环：`adopt` 不再拒绝，改为注册会话进入真实 accept/pump 循环——对齐原生 `io_pool.rs` 的语义（fill_from/frame_body 读写路径、读超时、Write trait）。
+2. Worker 唤醒：worker.js 的 sr 线程模型上补真实 kick 写路径（Kick → 唤醒阻塞读端），`Pipe` 补 `set_read_timeout`；droppable 丢失风险（spawn 失败时值随闭包丢弃）修正为只记日志。
+3. 上层 API 面（Kick/Session/ConnReader/ConnWriter/Queued）逐一对过原生版调用者，零改动。
+
+**音频（`crates/sunrise-client-render/src/audio.rs` 新 `web_audio` 模块，`#[cfg(all(feature = "audio", target_arch = "wasm32"))]`）**：
+1. pull 模型导出（crate 有 `#![forbid(unsafe_code)]`，走 wasm-bindgen 安全导出而非裸 no_mangle 指针写）：`sr_audio_open(rate, channels) -> i32`（AudioContext 的率/声道定混音形状 + HRTF install，0 成功/-1 无 mixer）与 `sr_audio_pull(frames) -> Vec<f32>`（交错 frame=[L,R]；`mix_pieces` 复用原生混音路径，未开时静音）。
+2. `with_output` 在 wasm32+audio 下注册 mixer（`output=true` 即 `web_audio::register`），引擎视作 live。
+
+**本地验证**：cargo check 全绿（含 wasm32 目标）；wasm-bindgen 0.2.129 最小探针复现并实证了 CI 链接失败机制（见第十二轮）。
+
+## 第十二轮会话（2026-12-07）：CI 链接修复 + 第十一轮 wasm 部署；壳层：下载黑洞/GitHub 镜像链、中文 vanilla 语言、audio.js 拉帧
+
+**CI 失败→修复（第十一轮 wasm 首推 run 47690560317 链接失败）**：rust-lld 报 `symbol exported via --export not found: sr_audio_open/sr_audio_pull`。本地 wasm-bindgen 0.2.129 最小探针复现并实锤机制：`#[wasm_bindgen]` 导出的裸符号名带哈希后缀（`probe_open_5ad20fd4fd619ee2`），明名导出是 wasm-bindgen CLI 后处理生成的——`--export` 链接参数对它只会报错，删掉即可（.cargo/config.toml + workflow RUSTFLAGS 两处）。CI 校验步骤新增 sr_audio_open/pull 导出存在性断言（此类回归以后 CI 就红）。重跑 run 47720650578 **success**，产物导出面 node 验证：memory/main/sr_audio_open/sr_audio_pull 全在（56 导出）。
+
+**部署（第十一轮 wasm）**：artifact 16017509426 → glue 补 adoptInstance（CI 旧补丁模式对 0.2.129 全是 no-op，壳层手动实例化路径必需；已在 d32de4ea 把 CI 补丁修成真实幂等逻辑）→ gh-pages e143f209，wasm hash `05354ee5ff34faf7`。线上逐字节核验：wasm.gz/boot.tar.gz 哈希与戳一致、glue 面（adoptInstance/getImports/sr_audio_*）齐全。
+
+**壳层（gh-pages 19b0339a，Pages 全绿）**：
+1. **下载校验失败**：market.js `fetchBinProgress` 响应流接了空 transform 的 TransformStream（不 enqueue）——每 chunk 被丢，下载恒 0 字节，任意资源必"校验失败"（上轮冒烟直读 fetch 绕过了此链未暴露）。改 getReader 逐块聚合，完整性仍由 SHA 把关；镜像链按主机选路：GitHub 资产（注册表模组全是 release 资产，无 CORS 头）直连→gh-proxy.com→ghfast.top（当日下午实测与原站 sha256 逐字节一致）→codetabs→allorigins 兜底；Modrinth 自带 ACAO 直连优先；同源内置镜像不加代理。
+2. **中文**：boot.tar.gz 追加 vanilla zh_cn.json（boot 自带 asset-index.json 内的官方哈希 0f670c97 逐字节校验，8665 键，官方资源服拉取）；main.js 转储无 options.txt 时播种 `lang:zh_cn`（用户改过设置则转储已有，不覆盖）；字形链 boot 自带 default.json→include/unifont.json→unihex→unifont_jp.zip，引擎 font.rs 原生支持 unihex（tests 在），无需旧壳 131 字形页。boot 戳 `99544f0e714db04f`。
+3. **声音壳层**：新增 audio.js（手势解锁 AudioContext + iOS statechange/visibility resume + ScriptProcessor 2048 帧拉 sr_audio_pull 摊双声道；open -1 由手势与 2s 轮询重试）；index.html 挂载，main.js arm（adoptInstance 后）/go（winit 事件循环）接线。
+
+**部署核验（线上，curl 全套）**：index.html 挂 audio.js；audio.js/market.js/main.js 新版可达；`/out/sunrise_client.js` 含 adoptInstance+sr_audio 包装；`/out/sunrise_client_bg.wasm.gz` 与 `/boot.tar.gz` 实测哈希 = 戳值（05354ee5ff34faf7 / 99544f0e714db04f）。
+
+**已知遗留**：主线程 start_game 长同步段（等 JSPI）；UI atlas walk 不走 data.bin；公共镜像代理当日不稳（codetabs/allorigins 522，链内兜底）；gh-pages 分支壳层与 wasm-port `web/shell` 源的同步债继续累积（部署版为准）。
