@@ -49,39 +49,49 @@ pub(in crate::game) fn read_package_inputs<T: Sync, U: Send>(
     }
     // SR_WASM_PATCH: the web main thread cannot block on a worker join (the
     // patched std spin-polls it, which hangs the browser event loop and gets
-    // the page killed). With one worker, read inline on the calling thread.
-    if sunrise_threads::worker_count() <= 1 {
-        return requests.iter().map(|request| read(request)).collect();
-    }
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    let next = AtomicUsize::new(0);
-    let threads = sunrise_threads::worker_count().clamp(1, requests.len());
-    let mut done: Vec<_> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..threads)
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut done = Vec::new();
-                    loop {
-                        let index = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(request) = requests.get(index) else {
-                            return done;
-                        };
-                        done.push((index, read(request)));
-                    }
+    // the page killed). Inline on wasm32 whatever the configured pool: the
+    // admission/declaration reads are a handful of tiny package folders and
+    // zip headers, and the parallel path wedged the whole page — main thread
+    // at 100% in join's spin-poll with every worker idle, observed live with
+    // a non-empty built-in package list (2026-12-07; the empty list on builds
+    // before the AOT built-ins is why this never fired before).
+    #[cfg(target_arch = "wasm32")]
+    return requests.iter().map(|request| read(request)).collect();
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if sunrise_threads::worker_count() <= 1 {
+            return requests.iter().map(|request| read(request)).collect();
+        }
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let next = AtomicUsize::new(0);
+        let threads = sunrise_threads::worker_count().clamp(1, requests.len());
+        let mut done: Vec<_> = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..threads)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut done = Vec::new();
+                        loop {
+                            let index = next.fetch_add(1, Ordering::Relaxed);
+                            let Some(request) = requests.get(index) else {
+                                return done;
+                            };
+                            done.push((index, read(request)));
+                        }
+                    })
                 })
-            })
-            .collect();
-        workers
-            .into_iter()
-            .flat_map(|worker| {
-                worker
-                    .join()
-                    .unwrap_or_else(|e| std::panic::resume_unwind(e))
-            })
-            .collect()
-    });
-    done.sort_by_key(|(index, _)| *index);
-    done.into_iter().map(|(_, result)| result).collect()
+                .collect();
+            workers
+                .into_iter()
+                .flat_map(|worker| {
+                    worker
+                        .join()
+                        .unwrap_or_else(|e| std::panic::resume_unwind(e))
+                })
+                .collect()
+        });
+        done.sort_by_key(|(index, _)| *index);
+        done.into_iter().map(|(_, result)| result).collect()
+    }
 }
 
 pub(in crate::game) fn read_contents(
