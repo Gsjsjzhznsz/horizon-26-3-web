@@ -39,8 +39,37 @@
         "mcwtrpdoors-1.2.0.smod": "ebeb2d556d9306cc0d81f76ee231bbc1173859e83c25265335464bcb2dbdc831",
         "jrftl-0.1.1.smod": "ad10de68d2e39099fa670d4dec93c17c8d51bdd85c05e9d43e6bea940f2aca31",
     };
-    // 下载通道链代理:直连失败后经公共镜像(带 ACAO,字节一致,完整性由哈希把关)。
-    const MK_PROXIES = [(u) => "https://api.allorigins.win/raw?url=" + encodeURIComponent(u)];
+    // 下载通道链（按 URL 选镜像，字节由 SHA 校验把关）：
+    //   - GitHub 资产（注册表模组文件全是 release 资产）无 CORS 头，浏览器直连必败；
+    //     gh-proxy.com / ghfast.top 实测字节与原站逐字节一致且大陆可达，codetabs /
+    //     allorigins 公共镜像兜底（偶发限流/5xx，实测字节一致）。
+    //   - Modrinth CDN / API 自带 ACAO 直连可用；同源内置镜像直连即可。
+    const GH_MIRRORS = [
+        (u) => "https://gh-proxy.com/" + u,
+        (u) => "https://ghfast.top/" + u,
+        (u) => "https://api.codetabs.com/v1/proxy/?quest=" + encodeURIComponent(u),
+        (u) => "https://api.allorigins.win/raw?url=" + encodeURIComponent(u),
+    ];
+    const PUBLIC_MIRRORS = [
+        (u) => "https://api.codetabs.com/v1/proxy/?quest=" + encodeURIComponent(u),
+        (u) => "https://api.allorigins.win/raw?url=" + encodeURIComponent(u),
+    ];
+    function mirrorsFor(u) {
+        let parsed;
+        try { parsed = new URL(u, location.href); } catch (e) { parsed = null; }
+        if (parsed) {
+            // 同源（内置镜像 market/smods 等）：不需要代理
+            if (parsed.origin === location.origin) return [];
+            // 判断主机名（不能拿整条 URL 做锚定匹配，路径会干扰）
+            const h = parsed.hostname;
+            const isGitHub = /(^|\.)github\.com$/.test(h)
+                || /(^|\.)githubusercontent\.com$/.test(h)
+                || /(^|\.)github\.io$/.test(h);
+            const m = isGitHub ? GH_MIRRORS : PUBLIC_MIRRORS;
+            return m.map((p) => ({ u: p(parsed.href), via: "镜像" }));
+        }
+        return PUBLIC_MIRRORS.map((p) => ({ u: p(u), via: "镜像" }));
+    }
 
     let built = false;
     let mode = "browse";        // browse / detail / installed
@@ -95,30 +124,37 @@
             const timer = setTimeout(() => ctl.abort(), timeoutMs || 120000);
             fetch(url, { signal: ctl.signal }).then((res) => {
                 if (!res.ok) throw new Error("HTTP " + res.status);
+                // total 只用于进度显示（镜像与压缩响应会少报/多报），完整性由哈希把关。
                 const total = Number(res.headers.get("Content-Length")) || 0;
                 let got = 0;
-                return res.body.pipeThrough(new TransformStream({
-                    transform(chunk, ctl2) {
-                        got += chunk.length;
+                const reader = res.body.getReader();
+                const chunks = [];
+                const pull = () => reader.read().then(({ done, value }) => {
+                    if (done) return chunks;
+                    if (value && value.length) {
+                        chunks.push(value);
+                        got += value.length;
                         if (prog2) prog2(got, total);
-                        ctl2.enqueue(chunk);
-                    },
-                })).pipeThrough(new TransformStream({
-                    transform() {}, flush() {},
-                }));
-                // 收尾在 arrayBuffer 后
-            }).then((stream) => new Response(stream).arrayBuffer()).then((ab) => {
+                    }
+                    return pull();
+                });
+                return pull();
+            }).then((chunks) => {
                 clearTimeout(timer);
-                resolve({ buf: new Uint8Array(ab) });
+                const out = new Uint8Array(chunks.reduce((s, c) => s + c.length, 0));
+                let at = 0;
+                for (const c of chunks) { out.set(c, at); at += c.length; }
+                resolve({ buf: out });
             }).catch(() => { clearTimeout(timer); resolve(null); });
         });
     }
     function fetchBinChain(urls, prog2, stat) {
         const list = [];
-        urls.forEach((u) => list.push({ u, via: "" }));
         urls.forEach((u) => {
-            let abs; try { abs = new URL(u, location.href).href; } catch (e) { abs = u; }
-            MK_PROXIES.forEach((p) => list.push({ u: p(abs), via: "镜像" }));
+            // 每个直连 URL 后跟它专属的镜像通道（GitHub 资产走 gh-proxy/ghfast，
+            // 其余走公共镜像；同源 URL 不加镜像）。
+            list.push({ u, via: "" });
+            mirrorsFor(u).forEach((m) => list.push(m));
         });
         let i = 0;
         const tryOne = () => {

@@ -168,6 +168,9 @@
 <!-- ══ 第 7 层：浮动通知 ══ -->
 <div id="toast-container"></div>
 
+<!-- 音频桥（普通脚本，先于模块执行）：手势解锁 AudioContext + ScriptProcessor
+     从引擎混音器拉帧（wasm 导出 sr_audio_open/pull，十一轮构建起） -->
+<script src="./audio.js"></script>
 <!-- 输入桥（普通脚本，先于模块执行）：把触屏手势变成 winit 认的
      PointerEvent/键盘/滚轮，并装虚拟指针锁（iOS 无 requestPointerLock） -->
 <script src="./sr-input.js"></script>

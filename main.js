@@ -238,7 +238,7 @@ function seedStr(g, s) {
 
 async function fetchBootTar() {
   try {
-    const res = await fetch('./boot.tar.gz?v=ba47fe635aa8c403', { cache: 'no-cache' });
+    const res = await fetch('./boot.tar.gz?v=99544f0e714db04f', { cache: 'no-cache' });
     if (!res.ok) return null;
     const gz = new Uint8Array(await res.arrayBuffer());
     setProgress(30, `资源已下载（${(gz.length / 1048576).toFixed(1)} MB），解压中…`);
@@ -868,6 +868,8 @@ async function boot() {
       spawnCoordinator = null;
     }
     wasmExports = g;
+    // 音频桥：把胶水模块交给它（sr_audio_open/pull 的 JS 包装），游戏开跑后手势解锁
+    window.SRAudio?.arm?.(glue, logLine);
     // 崩溃取证钩子：页面控制台可直接 sr_vfs_dump() 拉引擎写的崩溃报告。
     window.SRWasm = g;
     window.SRMemory = memory;
@@ -935,6 +937,27 @@ async function boot() {
         throw new Error('boot.tar.gz 播种失败（tar 解析错误）');
       }
       g.sr_seed_free(tp, tar.length);
+    }
+
+    // 中文默认：转储里没有 options.txt（用户从未在游戏里动过设置）时播种
+    // lang:zh_cn 默认语言——引擎内置的 sunrise.* 中文与 boot.tar 里的 vanilla
+    // zh_cn.json 随之生效（settings.rs 从 options.txt 的 lang 键读语言）。
+    // 用户在游戏里改过设置后 options.txt 会进转储：这里就不再播种，尊重选择。
+    {
+      let hasOptions = false;
+      if (save && save.byteLength > 16) {
+        try { hasOptions = parseDump(save).some((f) => f.path.endsWith('options.txt')); }
+        catch { /* 转储异常按无处理 */ }
+      }
+      if (!hasOptions) {
+        const b = enc.encode('lang:zh_cn\n');
+        const p = seedStr(g, '/tmp/sunrise/options.txt');
+        const d = writeScratch(g, b);
+        g.sr_vfs_seed_file(p.p, p.n, d, b.length);
+        g.sr_seed_free(d, b.length);
+        g.sr_seed_free(p.p, p.n);
+        logLine('[壳] 默认语言 zh_cn（options.txt 播种）');
+      }
     }
 
     // 游戏目录（日志/存档/崩溃报告所在）
@@ -1010,6 +1033,7 @@ async function boot() {
         // winit 用 JS 异常解栈跨越事件循环边界，下一帧由它自己重新捕获。
         // 游戏正在运行：切换到游戏态，不落盘、不报错。
         console.log('[壳] 游戏进入事件循环（winit 控制流异常，属正常）');
+        window.SRAudio?.go?.();
         window.SRShell?.showGame?.();
         return;
       } else {
