@@ -277,7 +277,7 @@
                 desc: String(p.summary || ""),
                 fulldesc: String(p.description || p.summary || ""),
                 page: p.homepage ? String(p.homepage) : (p.slug ? "https://playsunrise.net/mods/" + encodeURIComponent(p.slug) : ""),
-                icon: p.icon ? base + p.icon : "",
+                icon: p.icon ? (/^https?:\/\//i.test(p.icon) ? p.icon : base + p.icon) : "",  // r19: 支持绝对 URL 图标
                 shots: (p.screenshots || []).map((s) => base + s.path),
                 cats: (p.categories || []).map((c) => catName[c] || c),
                 catsRaw: (p.categories || []).slice(),
@@ -650,9 +650,13 @@
                 sel.appendChild(o);
             });
         } else if (reg.v2) {
+            // r19: 零计数分类自动隐藏（当前 content=0——列出空分类只会让人以为商店内容缺失）
+            const cnt = {};
+            (reg.entries || []).forEach((e) => (e.catsRaw || []).forEach((id) => { cnt[id] = (cnt[id] || 0) + 1; }));
             reg.categories.forEach((c) => {
+                if (!cnt[c.id]) return;
                 const o = document.createElement("option");
-                o.value = c.id; o.textContent = c.name || c.id;
+                o.value = c.id; o.textContent = (c.name || c.id) + " (" + cnt[c.id] + ")";
                 sel.appendChild(o);
             });
         }
