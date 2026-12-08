@@ -105,6 +105,7 @@ pub fn start(
     // keeps the lazy first use (the OS never refuses a thread there).
     #[cfg(target_arch = "wasm32")]
     {
+        spawn_alloc_heartbeat();
         sunrise_threads::jobs::pool();
         sunrise_sim::parallel::warm_tick_pool();
     }
@@ -331,6 +332,39 @@ mod installation_tests {
             ]
         );
         assert!(super::installation_refusals(&[]).is_empty());
+    }
+}
+
+// SR_WASM_PATCH: allocation heartbeat. The wasm allocator serialises every
+// thread behind one global spin-lock, and a thread stuck inside memory.grow
+// freezes the whole process with no output at all. This thread polls std's
+// allocation-liveness snapshot every 2s and prints it, so a freeze (who is
+// in-flight, for how long, grow/fail counters) stays visible in the log.
+// The snapshot is a same-module extern call into the patched std's
+// `sr_alloc_snapshot` export (wasm-ld resolves it locally; no JS import).
+// The snapshot path is atomics-only; the loop allocates nothing beyond
+// stdout's one-time line buffer, and its 64 KiB stack comes from std's
+// static pool.
+#[cfg(target_arch = "wasm32")]
+fn spawn_alloc_heartbeat() {
+    extern "C" {
+        fn sr_alloc_snapshot(buf: *mut u8, len: u32) -> usize;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("alloc-heartbeat".into())
+        .stack_size(64 * 1024)
+        .spawn(|| {
+            let mut buf = [0u8; 1024];
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                let n = unsafe { sr_alloc_snapshot(buf.as_mut_ptr(), buf.len() as u32) };
+                if let Ok(s) = std::str::from_utf8(&buf[..n]) {
+                    println!("{s}");
+                }
+            }
+        });
+    if let Err(e) = spawned {
+        eprintln!("[hb] heartbeat spawn failed: {e}");
     }
 }
 

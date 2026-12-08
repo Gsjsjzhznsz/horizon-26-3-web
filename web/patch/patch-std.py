@@ -27,6 +27,10 @@ COPIES = [
     ("time_wasm.rs",  "sys/time/wasm.rs"),
     ("stdio_wasm.rs", "sys/stdio/wasm.rs"),
     ("thread_wasm.rs","sys/thread/wasm.rs"),      # replaces upstream stub
+    # NOTE: do NOT patch library/vendor here. build-std resolves vendor crates
+    # from ~/.cargo/registry (not the rust-src vendor dir), so vendor edits
+    # silently never compile. All grow observability lives in std itself
+    # (see alloc_trace_* in sys/pal/wasm/abi.rs + the sys/alloc/wasm.rs edits).
 ]
 
 ARM = ('    all(target_family = "wasm", target_os = "unknown") => {\n'
@@ -101,6 +105,97 @@ EDITS = [
      '// SR_WASM_PATCH: one process on the web; a constant pid is unique enough\n'
      '    // for the engine\'s temp-path uniquing (mod caches, server lists, ...).\n'
      '    1000'),
+    # SR_WASM_PATCH: allocation liveness on the four sys::alloc entry points.
+    # enter/exit wrap the locked region; exit runs after the lock is dropped
+    # so a slow-op report can never recurse into the allocator. All trace
+    # bookkeeping is atomics + host calls only (it must never allocate).
+    ("sys/alloc/wasm.rs",
+     '''#[inline]
+pub unsafe fn alloc(layout: Layout) -> *mut u8 {
+    // SAFETY: DLMALLOC access is guaranteed to be safe because the lock gives us unique and non-reentrant access.
+    // Calling malloc() is safe because preconditions on this function match the trait method preconditions.
+    let _lock = lock::lock();
+    unsafe { (*DLMALLOC.get()).0.malloc(layout.size(), layout.align()) }
+}''',
+     '''#[inline]
+pub unsafe fn alloc(layout: Layout) -> *mut u8 {
+    // SR_WASM_PATCH: liveness trace (enter/exit are allocation-free).
+    let tid = crate::sys::pal::wasm::abi::current_tid();
+    crate::sys::pal::wasm::abi::alloc_trace_enter(tid, layout.size());
+    let r = {
+        // SAFETY: DLMALLOC access is guaranteed to be safe because the lock gives us unique and non-reentrant access.
+        // Calling malloc() is safe because preconditions on this function match the trait method preconditions.
+        let _lock = lock::lock();
+        unsafe { (*DLMALLOC.get()).0.malloc(layout.size(), layout.align()) }
+    };
+    crate::sys::pal::wasm::abi::alloc_trace_exit(tid, layout.size(), !r.is_null());
+    r
+}'''),
+    ("sys/alloc/wasm.rs",
+     '''#[inline]
+pub unsafe fn alloc_zeroed(layout: Layout) -> *mut u8 {
+    // SAFETY: DLMALLOC access is guaranteed to be safe because the lock gives us unique and non-reentrant access.
+    // Calling calloc() is safe because preconditions on this function match the trait method preconditions.
+    let _lock = lock::lock();
+    unsafe { (*DLMALLOC.get()).0.calloc(layout.size(), layout.align()) }
+}''',
+     '''#[inline]
+pub unsafe fn alloc_zeroed(layout: Layout) -> *mut u8 {
+    // SR_WASM_PATCH: liveness trace.
+    let tid = crate::sys::pal::wasm::abi::current_tid();
+    crate::sys::pal::wasm::abi::alloc_trace_enter(tid, layout.size());
+    let r = {
+        // SAFETY: DLMALLOC access is guaranteed to be safe because the lock gives us unique and non-reentrant access.
+        // Calling calloc() is safe because preconditions on this function match the trait method preconditions.
+        let _lock = lock::lock();
+        unsafe { (*DLMALLOC.get()).0.calloc(layout.size(), layout.align()) }
+    };
+    crate::sys::pal::wasm::abi::alloc_trace_exit(tid, layout.size(), !r.is_null());
+    r
+}'''),
+    ("sys/alloc/wasm.rs",
+     '''#[inline]
+pub unsafe fn dealloc(ptr: *mut u8, layout: Layout) {
+    // SAFETY: DLMALLOC access is guaranteed to be safe because the lock gives us unique and non-reentrant access.
+    // Calling free() is safe because preconditions on this function match the trait method preconditions.
+    let _lock = lock::lock();
+    unsafe { (*DLMALLOC.get()).0.free(ptr, layout.size(), layout.align()) }
+}''',
+     '''#[inline]
+pub unsafe fn dealloc(ptr: *mut u8, layout: Layout) {
+    // SR_WASM_PATCH: liveness trace.
+    let tid = crate::sys::pal::wasm::abi::current_tid();
+    crate::sys::pal::wasm::abi::alloc_trace_enter(tid, layout.size());
+    {
+        // SAFETY: DLMALLOC access is guaranteed to be safe because the lock gives us unique and non-reentrant access.
+        // Calling free() is safe because preconditions on this function match the trait method preconditions.
+        let _lock = lock::lock();
+        unsafe { (*DLMALLOC.get()).0.free(ptr, layout.size(), layout.align()) }
+    }
+    crate::sys::pal::wasm::abi::alloc_trace_exit(tid, layout.size(), true);
+}'''),
+    ("sys/alloc/wasm.rs",
+     '''#[inline]
+pub unsafe fn realloc(ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+    // SAFETY: DLMALLOC access is guaranteed to be safe because the lock gives us unique and non-reentrant access.
+    // Calling realloc() is safe because preconditions on this function match the trait method preconditions.
+    let _lock = lock::lock();
+    unsafe { (*DLMALLOC.get()).0.realloc(ptr, layout.size(), layout.align(), new_size) }
+}''',
+     '''#[inline]
+pub unsafe fn realloc(ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+    // SR_WASM_PATCH: liveness trace.
+    let tid = crate::sys::pal::wasm::abi::current_tid();
+    crate::sys::pal::wasm::abi::alloc_trace_enter(tid, new_size);
+    let r = {
+        // SAFETY: DLMALLOC access is guaranteed to be safe because the lock gives us unique and non-reentrant access.
+        // Calling realloc() is safe because preconditions on this function match the trait method preconditions.
+        let _lock = lock::lock();
+        unsafe { (*DLMALLOC.get()).0.realloc(ptr, layout.size(), layout.align(), new_size) }
+    };
+    crate::sys::pal::wasm::abi::alloc_trace_exit(tid, new_size, !r.is_null());
+    r
+}'''),
     # futex wait: browsers forbid Atomics.wait on the main thread (tid 0).
     # Main thread spin-polls the futex value with a wall-clock deadline;
     # workers keep the real atomic wait.
@@ -146,18 +241,34 @@ EDITS = [
 
 
 def apply(std_src: str) -> None:
+    import glob as _glob
     for src_name, dest_rel in COPIES:
         src = os.path.join(HERE, "wasm", src_name)
-        dst = os.path.join(std_src, dest_rel)
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        matches = sorted(_glob.glob(os.path.join(std_src, dest_rel)))
+        if "*" in dest_rel:
+            if not matches:
+                raise SystemExit(
+                    f"COPY WILDCARD UNRESOLVED for {dest_rel}: no vendor dir matches"
+                )
+            dst = matches[0]
+        else:
+            dst = os.path.join(std_src, dest_rel)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
         with open(src, "r", encoding="utf-8") as f:
             body = f.read()
         with open(dst, "w", encoding="utf-8") as f:
             f.write(body)
-        print(f"copied {dest_rel} ({len(body)} bytes)")
+        print(f"copied {dest_rel} -> {dst} ({len(body)} bytes)")
 
     for dest_rel, old, new in EDITS:
-        dst = os.path.join(std_src, dest_rel)
+        if "*" in dest_rel:
+            import glob as _glob_edits
+            matches = sorted(_glob_edits.glob(os.path.join(std_src, dest_rel)))
+            if not matches:
+                raise SystemExit(f"EDIT WILDCARD UNRESOLVED for {dest_rel}")
+            dst = matches[0]
+        else:
+            dst = os.path.join(std_src, dest_rel)
         with open(dst, "r", encoding="utf-8") as f:
             text = f.read()
         if MARK in text and new.strip() in text:

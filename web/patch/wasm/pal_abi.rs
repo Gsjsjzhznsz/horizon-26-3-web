@@ -47,8 +47,15 @@ pub fn host_exit(code: i32) -> ! {
 // PAL surface expected by the rest of std
 // ---------------------------------------------------------------------------
 
-// SAFETY: called once during runtime init; nothing to do on the web platform.
-pub unsafe fn init(_argc: isize, _argv: *const *const u8, _sigpipe: u8) {}
+// SAFETY: called once during runtime init on the main thread; nothing on the
+// web platform needs doing -- except the SR_WASM_PATCH arena: reserving the
+// oversized-thread-stack blocks *here* is the whole point of the fix. All
+// memory.grow for thread stacks then happens once, before any Worker exists,
+// instead of inside dlmalloc's global lock during the spawn burst.
+pub unsafe fn init(_argc: isize, _argv: *const *const u8, _sigpipe: u8) {
+    TRACE_START_MS.store(now_ms() as u64, Ordering::Release);
+    reserve_stack_arena();
+}
 
 // SAFETY: called once during runtime cleanup; may not run on abort.
 pub unsafe fn cleanup() {}
@@ -204,6 +211,281 @@ pub extern "C" fn sr_seed_free(ptr: *mut u8, size: u32) {
 }
 
 // ---------------------------------------------------------------------------
+// SR_WASM_PATCH: reserved arena for oversized thread stacks.
+// ---------------------------------------------------------------------------
+// Every engine worker thread asks for 8 MiB (GAME_THREAD_STACK_BYTES). Handing
+// those requests to dlmalloc serialises the spawn burst on the allocator's
+// global spin-lock, and each miss triggers a memory.grow *while holding that
+// lock* -- the wasm allocator's own comments call grow the long case. With a
+// dozen workers spawning at once the lock holder sits in grow while everyone
+// else spins (observed: two workers frozen between two small allocations in
+// `normalize()`, i.e. purely waiting for the malloc lock, no FS involvement).
+//
+// So: on the main thread, before any Worker exists, reserve one contiguous
+// arena and slice it into fixed 8 MiB blocks (a lock-free tagged free list).
+// `spawn_thread` pops a block instead of calling the allocator; `join_thread`
+// returns it. The only remaining memory.grow for thread stacks happens once,
+// single-threaded, during std init.
+//
+// 20 blocks = 160 MiB of linear memory. Browsers commit pages lazily, so this
+// costs real RAM only as stacks are actually touched; an exhausted arena falls
+// back to the old dlmalloc path rather than failing the spawn.
+
+pub const RESERVED_STACK_BLOCK: usize = 8 << 20; // matches GAME_THREAD_STACK_BYTES
+pub const RESERVED_STACK_COUNT: usize = 20;
+const RESERVED_ARENA_BYTES: usize = RESERVED_STACK_BLOCK * RESERVED_STACK_COUNT;
+
+static RESERVED_ARENA_BASE: AtomicUsize = AtomicUsize::new(0);
+static RESERVED_ARENA_END: AtomicUsize = AtomicUsize::new(0);
+// Tagged free-list head: high 32 bits = version, low 32 bits = block address
+// (0 = empty). The version defeats the ABA race a plain Treiber stack has
+// here: a popped block can be returned and re-popped inside one CAS window.
+static RESERVED_FREE_HEAD: crate::sync::atomic::AtomicU64 =
+    crate::sync::atomic::AtomicU64::new(0);
+
+/// Reserve and slice the arena. Called from `init` (main thread, no Workers
+/// yet); allocation failures degrade gracefully (spawn falls back to dlmalloc).
+fn reserve_stack_arena() {
+    if RESERVED_ARENA_BASE.load(Ordering::Acquire) != 0 {
+        return;
+    }
+    let layout = crate::alloc::Layout::from_size_align(RESERVED_ARENA_BYTES, 16).unwrap();
+    let base = unsafe { crate::alloc::alloc(layout) } as usize;
+    if base == 0 {
+        spawn_trace("[wasm-std] stack arena reserve FAILED (dlmalloc fallback stays)\n");
+        return;
+    }
+    let mut head: u64 = 0;
+    for i in (0..RESERVED_STACK_COUNT).rev() {
+        let block = base + i * RESERVED_STACK_BLOCK;
+        // push (packed version+addr); arena is untouched fresh memory, safe
+        unsafe { (block as *mut u64).write_volatile(head) };
+        head = (1 << 32) | block as u64;
+    }
+    RESERVED_FREE_HEAD.store(head, Ordering::Release);
+    RESERVED_ARENA_BASE.store(base, Ordering::Release);
+    RESERVED_ARENA_END.store(base + RESERVED_ARENA_BYTES, Ordering::Release);
+    spawn_trace("[wasm-std] stack arena reserved (20 x 8MiB)\n");
+}
+
+fn pop_reserved_block(min_size: usize) -> *mut u8 {
+    if min_size > RESERVED_STACK_BLOCK {
+        return core::ptr::null_mut();
+    }
+    if RESERVED_ARENA_BASE.load(Ordering::Acquire) == 0 {
+        return core::ptr::null_mut();
+    }
+    loop {
+        let cur = RESERVED_FREE_HEAD.load(Ordering::Acquire);
+        let addr = (cur & 0xffff_ffff) as usize;
+        if addr == 0 {
+            return core::ptr::null_mut();
+        }
+        let next = unsafe { (addr as *mut u64).read_volatile() };
+        if RESERVED_FREE_HEAD
+            .compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            return addr as *mut u8;
+        }
+    }
+}
+
+unsafe fn push_reserved_block(block: *mut u8) {
+    let blk = block as usize as u64;
+    loop {
+        let cur = RESERVED_FREE_HEAD.load(Ordering::Acquire);
+        let ver = (cur >> 32) + 1;
+        let packed = (ver << 32) | blk;
+        unsafe { (block as *mut u64).write_volatile(packed) };
+        if RESERVED_FREE_HEAD
+            .compare_exchange_weak(cur, packed, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            return;
+        }
+    }
+}
+
+fn is_reserved_block(block: *mut u8) -> bool {
+    let p = block as usize;
+    let base = RESERVED_ARENA_BASE.load(Ordering::Acquire);
+    let end = RESERVED_ARENA_END.load(Ordering::Acquire);
+    base != 0 && p >= base && p < end
+}
+
+// ---------------------------------------------------------------------------
+// SR_WASM_PATCH: allocation liveness tracing.
+// ---------------------------------------------------------------------------
+// The allocator lock is a global spin-lock; a thread stuck inside a slow
+// malloc/grow freezes *every* thread with no output at all. These slots record
+// per-tid in-flight allocations so a dedicated heartbeat thread can keep the
+// freeze observable. All bookkeeping is atomics only -- the trace must never
+// allocate (printing is hand-formatted into caller buffers).
+//
+// - `alloc_trace_enter/exit` wrap the four sys::alloc entry points (exit runs
+//   after the allocator lock is dropped; slow ops are reported immediately).
+// - `alloc_trace_snapshot` renders the current state for the engine's
+//   heartbeat thread (exposed as `std::wasm_alloc_trace::snapshot`).
+
+use crate::sync::atomic::AtomicU64;
+
+const TRACE_TIDS: usize = MAX_THREADS + 1; // tid 0 (main) .. MAX_THREADS
+static ALLOC_INFLIGHT_MS: [AtomicU64; TRACE_TIDS] = {
+    #[allow(clippy::declare_interior_mutable_const)]
+    const Z: AtomicU64 = AtomicU64::new(0);
+    [Z; TRACE_TIDS]
+};
+static ALLOC_INFLIGHT_SIZE: [AtomicU64; TRACE_TIDS] = {
+    #[allow(clippy::declare_interior_mutable_const)]
+    const Z: AtomicU64 = AtomicU64::new(0);
+    [Z; TRACE_TIDS]
+};
+static TRACE_START_MS: AtomicU64 = AtomicU64::new(0);
+static TRACE_SLOW_COUNT: AtomicU64 = AtomicU64::new(0);
+static TRACE_ALLOC_FAIL: AtomicU64 = AtomicU64::new(0);
+
+const SLOW_ALLOC_MS: u64 = 250;
+
+fn trace_slot(tid: u32) -> usize {
+    (tid as usize).min(MAX_THREADS)
+}
+
+pub fn alloc_trace_enter(tid: u32, size: usize) {
+    let t0 = now_ms() as u64;
+    let s = trace_slot(tid);
+    ALLOC_INFLIGHT_SIZE[s].store(size as u64, Ordering::Relaxed);
+    ALLOC_INFLIGHT_MS[s].store(t0, Ordering::Release);
+}
+
+pub fn alloc_trace_exit(tid: u32, size: usize, ok: bool) {
+    let s = trace_slot(tid);
+    let t0 = ALLOC_INFLIGHT_MS[s].swap(0, Ordering::AcqRel);
+    ALLOC_INFLIGHT_SIZE[s].store(0, Ordering::Relaxed);
+    if !ok {
+        // grow failures land here: dlmalloc only reports OOM as a null return
+        // (visible in the heartbeat as fail= and in the immediate report).
+        TRACE_ALLOC_FAIL.fetch_add(1, Ordering::Relaxed);
+    }
+    if t0 == 0 {
+        return;
+    }
+    let elapsed = (now_ms() as u64).saturating_sub(t0);
+    if elapsed < SLOW_ALLOC_MS {
+        return;
+    }
+    TRACE_SLOW_COUNT.fetch_add(1, Ordering::Relaxed);
+    // Lock-free report (caller holds no allocator lock here): the report
+    // itself must not allocate, so format by hand into a stack buffer.
+    let mut buf = [0u8; 160];
+    let mut w = 0usize;
+    w += put_bytes(&mut buf[w..], b"[slow-alloc] tid=");
+    w += put_u64(&mut buf[w..], tid as u64);
+    w += put_bytes(&mut buf[w..], b" size=");
+    w += put_u64(&mut buf[w..], size as u64);
+    w += put_bytes(&mut buf[w..], b" ms=");
+    w += put_u64(&mut buf[w..], elapsed);
+    if !ok {
+        w += put_bytes(&mut buf[w..], b" FAILED(oom)");
+    }
+    w += put_bytes(&mut buf[w..], b"\n");
+    host_write(1, &buf[..w]);
+}
+
+/// Render the allocation liveness state for the heartbeat thread. Never
+/// allocates; returns bytes written to `buf` (silently truncated).
+pub fn alloc_trace_snapshot(buf: &mut [u8]) -> usize {
+    let now = now_ms() as u64;
+    let start = TRACE_START_MS.load(Ordering::Acquire).max(1);
+    let up = now.saturating_sub(start);
+    let mut w = 0usize;
+    w += put_bytes(buf, b"[hb] up=");
+    w += put_u64(&mut buf[w..], up);
+    w += put_bytes(&mut buf[w..], b"ms |");
+    let mut busy = 0usize;
+    for (s, slot) in ALLOC_INFLIGHT_MS.iter().enumerate().take(TRACE_TIDS) {
+        let t0 = slot.load(Ordering::Acquire);
+        if t0 == 0 {
+            continue;
+        }
+        let size = ALLOC_INFLIGHT_SIZE[s].load(Ordering::Relaxed);
+        let for_ms = now.saturating_sub(t0);
+        busy += 1;
+        if w + 48 > buf.len() {
+            break;
+        }
+        w += put_bytes(&mut buf[w..], b" tid=");
+        w += put_u64(&mut buf[w..], s as u64);
+        w += put_bytes(&mut buf[w..], b" sz=");
+        w += put_u64(&mut buf[w..], size);
+        w += put_bytes(&mut buf[w..], b" for=");
+        w += put_u64(&mut buf[w..], for_ms);
+        w += put_bytes(&mut buf[w..], b"ms |");
+    }
+    if busy == 0 && w + 6 <= buf.len() {
+        w += put_bytes(&mut buf[w..], b" idle |");
+    }
+    if w + 48 <= buf.len() {
+        // Linear-memory watermark instead of dlmalloc-internal grow counters:
+        // build-std resolves the vendor dlmalloc from the cargo registry, so
+        // vendor patches never compile -- growth is observable here as the
+        // memory watermark plus the alloc-failure count above.
+        #[cfg(target_arch = "wasm32")]
+        let pages = unsafe { core::arch::wasm32::memory_size(0) };
+        #[cfg(not(target_arch = "wasm32"))]
+        let pages = 0usize;
+        w += put_bytes(&mut buf[w..], b" mem=");
+        w += put_u64(&mut buf[w..], (pages as u64) * 64);
+        w += put_bytes(&mut buf[w..], b"KiB");
+        w += put_bytes(&mut buf[w..], b" slow=");
+        w += put_u64(&mut buf[w..], TRACE_SLOW_COUNT.load(Ordering::Relaxed));
+        w += put_bytes(&mut buf[w..], b" fail=");
+        w += put_u64(&mut buf[w..], TRACE_ALLOC_FAIL.load(Ordering::Relaxed));
+    }
+    w
+}
+
+fn put_bytes(buf: &mut [u8], bytes: &[u8]) -> usize {
+    let n = bytes.len().min(buf.len());
+    buf[..n].copy_from_slice(&bytes[..n]);
+    n
+}
+
+fn put_u64(buf: &mut [u8], mut v: u64) -> usize {
+    if buf.is_empty() {
+        return 0;
+    }
+    if v == 0 {
+        buf[0] = b'0';
+        return 1;
+    }
+    let mut tmp = [0u8; 20];
+    let mut n = 0;
+    while v > 0 && n < 20 {
+        tmp[n] = b'0' + (v % 10) as u8;
+        v /= 10;
+        n += 1;
+    }
+    let n = n.min(buf.len());
+    for i in 0..n {
+        buf[i] = tmp[n - 1 - i];
+    }
+    n
+}
+
+/// SR_WASM_PATCH: heartbeat-facing snapshot export. The engine's heartbeat
+/// thread calls this via a same-module `extern "C"` declaration -- wasm-ld
+/// resolves that against this export_name symbol (no JS import involved),
+/// which keeps the API out of std's stability-checked public surface.
+#[unsafe(export_name = "sr_alloc_snapshot")]
+pub extern "C" fn sr_alloc_snapshot(buf: *mut u8, len: u32) -> usize {
+    if buf.is_null() || len == 0 {
+        return 0;
+    }
+    alloc_trace_snapshot(unsafe { core::slice::from_raw_parts_mut(buf, len as usize) })
+}
+
+// ---------------------------------------------------------------------------
 // Threads: slot table + pools + worker bootstrap exports
 // ---------------------------------------------------------------------------
 
@@ -266,18 +548,27 @@ pub(crate) fn spawn_trace(msg: &str) {
 pub fn spawn_thread(stack: usize, init: Box<crate::thread::ThreadInit>) -> io::Result<u32> {
     spawn_trace("[wasm-std] spawn_thread enter\n");
     // SR_WASM_PATCH: honor the caller's stack size. Threads asking for more
-    // than a pool slot get a dedicated heap block (freed at join); the global
-    // allocator is thread-safe (dlmalloc behind a global lock under atomics).
+    // than a pool slot take a block from the reserved arena first (no
+    // allocator lock, no memory.grow -- see the arena notes above); only an
+    // empty arena or an over-8MiB request falls back to the global allocator
+    // (freed at join). The global allocator is thread-safe (dlmalloc behind a
+    // global lock under atomics).
+    let mut from_arena = false;
     let heap = if stack > WORKER_STACK_SIZE {
-        unsafe {
-            crate::alloc::alloc(crate::alloc::Layout::from_size_align(stack, 16).unwrap())
+        let b = pop_reserved_block(stack);
+        if !b.is_null() {
+            from_arena = true;
+            spawn_trace("[wasm-std] stack block from reserved arena\n");
+            b
+        } else {
+            spawn_trace("[wasm-std] arena empty -> dlmalloc stack block\n");
+            unsafe {
+                crate::alloc::alloc(crate::alloc::Layout::from_size_align(stack, 16).unwrap())
+            }
         }
     } else {
         crate::ptr::null_mut()
     };
-    if stack > WORKER_STACK_SIZE {
-        spawn_trace("[wasm-std] stack heap alloc ok\n");
-    }
     if stack > WORKER_STACK_SIZE && heap.is_null() {
         // SR_WASM_PATCH: a specific reason beats the bare platform-unsupported
         // error: the crash report can tell a memory-starved device (stack
@@ -300,11 +591,17 @@ pub fn spawn_thread(stack: usize, init: Box<crate::thread::ThreadInit>) -> io::R
                 return Ok(tid);
             }
             if !heap.is_null() {
-                unsafe {
-                    crate::alloc::dealloc(
-                        heap,
-                        crate::alloc::Layout::from_size_align(stack, 16).unwrap(),
-                    )
+                // SR_WASM_PATCH: arena blocks go back to the free list; only
+                // dlmalloc-backed ones are actually deallocated.
+                if from_arena {
+                    unsafe { push_reserved_block(heap) };
+                } else {
+                    unsafe {
+                        crate::alloc::dealloc(
+                            heap,
+                            crate::alloc::Layout::from_size_align(stack, 16).unwrap(),
+                        )
+                    }
                 }
             }
             SLOTS[i].init.store(0, Ordering::Release);
@@ -320,8 +617,12 @@ pub fn spawn_thread(stack: usize, init: Box<crate::thread::ThreadInit>) -> io::R
         }
     }
     if !heap.is_null() {
-        unsafe {
-            crate::alloc::dealloc(heap, crate::alloc::Layout::from_size_align(stack, 16).unwrap())
+        if from_arena {
+            unsafe { push_reserved_block(heap) };
+        } else {
+            unsafe {
+                crate::alloc::dealloc(heap, crate::alloc::Layout::from_size_align(stack, 16).unwrap())
+            }
         }
     }
     // SR_WASM_PATCH: name the case (the slot table is 32 entries; reaching it
@@ -359,15 +660,21 @@ pub fn join_thread(tid: u32) {
     loop {
         match slot.state.load(Ordering::Acquire) {
             SLOT_EXITED => {
-                // SR_WASM_PATCH: release a heap-backed stack (see spawn_thread).
+                // SR_WASM_PATCH: release the thread's stack block. Reserved-
+                // arena blocks return to the free list; only dlmalloc-backed
+                // ones are deallocated (see spawn_thread).
                 let base = slot.stack_base.swap(0, Ordering::AcqRel) as *mut u8;
                 let size = slot.stack_size.swap(0, Ordering::AcqRel);
                 if !base.is_null() && size != 0 {
-                    unsafe {
-                        crate::alloc::dealloc(
-                            base,
-                            crate::alloc::Layout::from_size_align(size, 16).unwrap(),
-                        )
+                    if is_reserved_block(base) {
+                        unsafe { push_reserved_block(base) };
+                    } else {
+                        unsafe {
+                            crate::alloc::dealloc(
+                                base,
+                                crate::alloc::Layout::from_size_align(size, 16).unwrap(),
+                            )
+                        }
                     }
                 }
                 slot.state.store(SLOT_FREE, Ordering::Release);
