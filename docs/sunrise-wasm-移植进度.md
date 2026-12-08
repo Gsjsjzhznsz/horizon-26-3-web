@@ -166,3 +166,11 @@ python3 web/patch-std.py /home/z/my-project/tools/nightly/tool/lib/rustlib/src/r
 - **关键教训（vendor 补丁陷阱）**：build-std 从 **cargo registry**（非 rust-src 的 library/vendor）解析 vendor crate——本地与 CI 均如此，vendor 目录补丁永不编译（本地验证：registry 的 dlmalloc wasm.rs 无标记而 sysroot 有；dlmalloc rmeta hash 不变）。放弃 vendor 补丁，grow 观测全部移到 std 侧：`wasm32::memory_size(0)` 内存水位 + alloc 失败计数，效果等同（大分配水位跳变 + FAILED 报告）。
 - **校验闭环（verify-std-patch.sh 入 /home/z/my-project/scripts/）**：reset rust-src → 重打补丁 → 源码标记断言 → std-only `cargo check`（-Z build-std，flags 与 CI 一致）→ **rlib 内 'stack arena reserved' 标记确认**。注意两坑：cargo 缓存不感知 sysroot 源码变化（必须验产物而非信 check 通过）；脚本 `set -o pipefail` 下 `strings|grep -q` 的 SIGPIPE 陷阱（grep 提前退出杀 strings，管道假失败——用临时文件）。
 - CI run 48016030122（99515107）构建中；产物防回退部署（deploy_wasm_safe.sh：永远从远端 gh-pages 最新检出、只换 out/ wasm 与 main.js 版本戳、保留 v19.2 清单播种）后跑 probe-r17-pool.js 验证 arena reserved / spawn-from-arena / 心跳 / rest-ready。
+
+### 第十七轮续：部署验证——栈池生效、37 FPS 标题屏，新问题＝coordinator 嵌套 spawn 风暴
+
+- **CI 修正（b587f380）**：首跑失败——entry.rs 的 extern "C" 撞 edition 2024 的 `unsafe extern` 要求 + sunrise-client `#![forbid(unsafe_code)]`。心跳移 JS 壳层：`sr_alloc_snapshot` 进 link-arg 导出与 patch_memory.py 的 WANTED/MUST_EXIST 恢复表，壳层 setInterval 直调（JS 心跳独立于 wasm 线程，wasm 全冻结时心跳仍在跳）。
+- **部署验证（gh-pages 110afe5 → 心跳 v2）**：探针战果——`stack arena reserved` ✓、`stack block from reserved arena` ×7 ✓（8MiB 线程全部走池）、SPAWN_ENTER=19/HANDSHAKE_OK=19（上轮 15 spawn 里挂死）、**SLOW_ALLOC=0、fail=0**——上轮的全局 malloc 冻结现象消失。心跳每 2s 一行（v1 的 TextDecoder 拒绝 SAB 视图 bug 已修：copy 到普通 AB 再 decode）。
+- **画面实锤（t42s 截图）**：**标题屏渲染 37 FPS**（上轮 12 FPS——spawn 不再被 grow 序列化，启动快 3 倍），E1→E1b→E2→E3、D0→D6 梯子全通（上轮卡死的区间）。`mem=1069MB` 读数正常。
+- **新问题（下一轮收网）**：title 屏后 t42→47s tab 崩溃（Target crashed，workers=4/小窗口均复现）。崩溃前 console 出现 **24 个 worker 创建（其中 15+ 来自 coordinator 嵌套 spawn 路径，且无对应 wasm spawn_thread 请求）**——coordinator.js 的 `spawnPending.has(tid)`"作废重建"路径被反复触发：同 tid 反复请求 → terminate+重建循环 → 被terminate 的 worker 携带引擎状态消失 → tab 崩溃。嵌套 spawn 的 tid 复用协议（引擎 slot 回收 vs 协调器 spawnPending 生命周期）是下轮的精确打击点。
+- 沙箱环境注意：探针 nohup 后台进程会被静默回收（前后 4 次），`setsid + disown` 可脱离进程组存活；TextDecoder 不能 decode SAB 视图；page.screenshot 对崩溃页面返回 "Target crashed"。
