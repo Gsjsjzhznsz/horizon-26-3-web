@@ -1,0 +1,201 @@
+// Sunrise Web 嵌套 spawn 协调器（专职 Worker）。
+//
+// 背景：页面主线程运行游戏 wasm 主线程，而补丁版 std 的主线程 futex/join 是
+// 自旋等待 —— 引擎在加载收尾（join_world_rest 的轮询 + JoinHandle::join）期间
+// 会把页面事件循环完全阻塞。此前嵌套 spawn 请求统一发往页面仲裁，一旦撞上
+// 这段自旋，请求就饿死：请求方只能等自己的超时（表现为"卡 60s 后继续"），
+// 且 spawn 被拒绝后引擎整段跳过对应工作（如 sunrise-data.bin 写盘）。
+//
+// 方案：把仲裁搬进这个专职 Worker —— 它不跑 wasm、永不被引擎阻塞，无论页面
+// 在干什么都能立刻受理 spawn 请求并创建 Worker（Worker 可以再建 Worker）。
+// 页面直建的 Worker 通过 MessagePort 把请求转到这里；协调器自建的 Worker
+// 天然把请求发回这里（owner 就是协调器）。
+//
+// 应答协议与旧版一致（main.js 注释）：SAB 控制块 tid*2=请求位、tid*2+1=应答位
+// （1=已受理，-1=受理失败），协调器原子写入并 notify 唤醒等待的请求方。
+'use strict';
+
+let mod = null, mem = null, ctrl = null, workerUrl = '';
+// SR_R18C: 线程相位表（wasm sr_tel_table 数据导出的地址）。
+// 每 tid 三列 u32：[相位, FS锁完成数, malloc完成数]。相位：
+// 0=run 1=spawn 2=fs-hold 3=alloc 4=park 5=exited 6=main-spin 7=fs-wait
+let telAddr = 0, telSlots = 0;
+const PH_NAMES = ['run', 'spawn', 'fs-hold', 'alloc', 'park', 'exited', 'main-spin', 'fs-wait'];
+const spawnPending = new Set();  // tid：已受理、等待初始化应答
+const spawnWorkers = new Map();  // tid -> { w, port, t0 }（超时取消时终止迟到的 Worker）
+
+// ================= SR_R18_HEARTBEAT =================
+// 页面被引擎冻结时，本 Worker 的 console 事件仍直达 CDP，IndexedDB 可写。
+// 心跳同时走两路：探针/console 直接看；监视页（同源任意页面）读 IDB。
+const T0 = Date.now();
+const COORD_IDB = 'sunrise-web-coordlog';
+function idbWrite(t, line) {
+  try {
+    const rq = indexedDB.open(COORD_IDB, 1);
+    rq.onupgradeneeded = () => rq.result.createObjectStore('log');
+    rq.onsuccess = () => {
+      try {
+        const db = rq.result;
+        const tx = db.transaction('log', 'readwrite');
+        tx.objectStore('log').put(line, 't' + String(t).padStart(8, '0'));
+        // 只留最近 120 条：按字典序删最老的
+        const st = tx.objectStore('log');
+        const keysReq = st.getAllKeys();
+        keysReq.onsuccess = () => {
+          const keys = keysReq.result;
+          if (keys.length > 120) for (const k of keys.slice(0, keys.length - 120)) st.delete(k);
+        };
+      } catch { /* 尽力而为 */ }
+    };
+  } catch { /* 无 IDB 环境 */ }
+}
+setInterval(() => {
+  const t = Math.round((Date.now() - T0) / 1000);
+  const tel = telSnapshot();
+  const line = `[壳·协调] 心跳 t=${t}s pending=${spawnPending.size} 监控中=${spawnWorkers.size}${tel ? ' | ' + tel : ''}`;
+  try { console.log(line); } catch { /* 通道尽空 */ }
+  idbWrite(t, line);
+}, 5000);
+
+// SR_R18C: 相位表快照。视图每次现建（memory.grow 会让旧视图脱钩）；
+// 纯读原子列，无 wasm 调用、无锁——主线程冻结时照样可读。
+function telSnapshot() {
+  if (!telAddr || !mem || !telSlots) return '';
+  try {
+    const memMB = Math.round(mem.buffer.byteLength / 1048576);
+    const u = new Uint32Array(mem.buffer, telAddr, telSlots * 3);
+    const parts = [];
+    for (let i = 0; i < telSlots; i++) {
+      const ph = u[i * 3], fs = u[i * 3 + 1], ml = u[i * 3 + 2];
+      if (!ph && !fs && !ml) continue;
+      parts.push(`w${i}=${PH_NAMES[ph] || 'ph' + ph}/fs${fs}/ml${ml}`);
+    }
+    const head = `mem=${memMB}MB `;
+    return head + parts.slice(0, 24).join(' ');
+  } catch { return ''; }
+}
+
+// 受理看门狗：受理超 10s 无初始化应答 → 终止迟到 Worker + ack(-1)。
+setInterval(() => {
+  const now = Date.now();
+  for (const [tid, rec] of spawnWorkers) {
+    if (now - rec.t0 > 10000) {
+      relay(`[壳·协调] 看门狗：w${tid} 受理 ${(now - rec.t0) / 1000 | 0}s 无初始化应答，终止并拒绝`);
+      try { rec.w.terminate(); } catch { /* 已退出 */ }
+      spawnWorkers.delete(tid);
+      spawnPending.delete(tid);
+      ack(tid, -1);
+    }
+  }
+}, 2500);
+
+self.addEventListener('error', (e) => {
+  relay('[壳·协调] 未捕获错误：' + ((e && e.message) || e.filename || String(e)));
+});
+self.addEventListener('unhandledrejection', (e) => {
+  relay('[壳·协调] 未处理的 rejection：' + ((e && e.reason && e.reason.message) || String(e && e.reason)));
+});
+// ====================================================
+
+
+function relay(text) {
+  // 日志/事件回传页面：走 owner 通道（页面 spawnCoordinator.onmessage）。
+  // 页面被引擎自旋阻塞时这些消息会排队，解锁后补显 —— 只是日志，不影响仲裁。
+  try { self.postMessage({ type: 'log', text }); } catch { /* 页面已关闭 */ }
+}
+
+function ack(tid, value) {
+  if (!ctrl) return;
+  const c = new Int32Array(ctrl);
+  if (!(tid >= 1) || tid * 2 + 1 >= c.length) return;
+  Atomics.store(c, tid * 2 + 1, value);
+  Atomics.notify(c, tid * 2 + 1); // 唤醒 Atomics.wait 里的请求方
+}
+
+function doSpawn(tid) {
+  if (!mod || !workerUrl) {
+    ack(tid, -1);
+    relay(`[壳·协调] w${tid} 拒绝：协调器未就绪`);
+    return;
+  }
+  if (spawnPending.has(tid)) {
+    // 引擎不应在上一线程未退出前复用 tid；这里保底：作废旧请求后重建。
+    relay(`[壳·协调] 警告：w${tid} 仍在受理中又收到生成请求，作废旧请求重建`);
+    const stale = spawnWorkers.get(tid);
+    if (stale) { try { stale.w.terminate(); } catch { /* 已退出 */ } }
+    spawnWorkers.delete(tid);
+  }
+  spawnPending.add(tid);
+  relay(`[壳·协调] +worker w${tid}`);
+  try {
+    const ch = new MessageChannel();
+    const w = new Worker(workerUrl, { type: 'module', name: `sunrise-w${tid}` });
+    // port1 进新 Worker 作嵌套 spawn 请求通道；port2 留在协调器收请求/取消。
+    // 该 Worker 的日志与初始化应答走 owner 通道（w.onmessage）。
+    w.postMessage({ tid, module: mod, memory: mem, ctrl, spawnPort: ch.port1 }, [ch.port1]);
+    w.onmessage = (e) => onWorkerMsg(e, tid);
+    ch.port2.onmessage = (e) => onWorkerMsg(e, tid);
+    spawnWorkers.set(tid, { w, port: ch.port2, t0: Date.now() });
+  } catch (err) {
+    spawnPending.delete(tid);
+    spawnWorkers.delete(tid);
+    relay(`[壳·协调] 嵌套 Worker 创建失败（tid=${tid}）：${err && err.message}`);
+    ack(tid, -1);
+  }
+}
+
+function finish(tid, ok, message) {
+  if (!spawnPending.delete(tid)) return; // 迟到/重复应答：忽略
+  const rec = spawnWorkers.get(tid);
+  spawnWorkers.delete(tid);
+  if (ok) {
+    ack(tid, 1);
+  } else {
+    relay(`[壳·协调] 嵌套 Worker w${tid} 初始化失败：${message}`);
+    if (rec) { try { rec.w.terminate(); } catch { /* 已退出 */ } }
+    // 请求方拿到 refusal：槽位回收 + 引擎 inline 回退（不重试 —— 迟到的
+    // 线程体若在已回收的槽位上跑，会双线程一槽）。
+    ack(tid, -1);
+  }
+}
+
+function cancel(tid) {
+  const rec = spawnWorkers.get(tid);
+  if (!rec) return; // 页面直建的 Worker 不归协调器管
+  spawnWorkers.delete(tid);
+  spawnPending.delete(tid);
+  try { rec.w.terminate(); } catch { /* 已退出 */ }
+}
+
+function onWorkerMsg(e, fallbackTid) {
+  const d = e.data;
+  if (!d || typeof d !== 'object') return;
+  const tid = (typeof d.tid === 'number') ? d.tid : fallbackTid;
+  switch (d.type) {
+    case 'log': relay(d.text); break;
+    case 'spawn-req': doSpawn(tid); break;
+    case 'spawn-init-ok': finish(tid, true); break;
+    case 'spawn-init-fail': finish(tid, false, d.message); break;
+    case 'spawn-cancel': cancel(tid); break;
+  }
+}
+
+self.onmessage = (e) => {
+  const d = e.data;
+  if (!d || typeof d !== 'object') return;
+  if (d.type === 'init') {
+    mod = d.module || null;
+    mem = d.memory || null;
+    ctrl = d.ctrl || null;
+    workerUrl = d.workerUrl || '';
+    telAddr = d.telAddr || 0;
+    telSlots = d.telSlots || 0;
+    relay('[壳·协调] 嵌套 spawn 协调器就绪（页面被引擎自旋阻塞时也能受理）');
+    return;
+  }
+  if (d.type === 'wire') {
+    // 页面直建 Worker 的 spawn 请求通道接入（其日志/初始化应答仍走页面）。
+    if (d.port) d.port.onmessage = (ev) => onWorkerMsg(ev, undefined);
+    return;
+  }
+};
