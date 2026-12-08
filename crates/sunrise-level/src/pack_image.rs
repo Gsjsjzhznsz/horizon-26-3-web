@@ -6,7 +6,15 @@ pub const MAX_SPRITE_SIDE: i64 = 32768;
 
 /// The largest atlas side: the 2D texture limit of the GPUs Sunrise runs on
 /// (Apple silicon, RADV and Intel allow 16384; NVIDIA 32768).
+#[cfg(not(target_arch = "wasm32"))]
 pub const MAX_ATLAS_SIZE: u32 = 16384;
+
+// SR_WASM_PATCH（r19）：web 走浏览器 WebGPU（Chrome/Firefox/Safari 默认上限
+// 8192），且 wasm 的纹理内存不是显存而是同一 4GB 地址空间——16384² 的 RGBA
+// 中间态是 1 GiB 级分配，是第十八轮装载 OOM 的首要嫌疑。8192² 一页 256 MiB，
+// 默认资源的字形页（4096x5120）仍放得下；更大的页走 layout_leaving_out 优雅留出。
+#[cfg(target_arch = "wasm32")]
+pub const MAX_ATLAS_SIZE: u32 = 8192;
 
 /// The most bytes any one buffer of a pack image may take (the decoder's, its RGBA copy, its
 /// frames made square): 8192x8192 RGBA, 256 MiB. That is far past the panorama faces and

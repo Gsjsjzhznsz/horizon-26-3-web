@@ -27,6 +27,7 @@ COPIES = [
     ("time_wasm.rs",  "sys/time/wasm.rs"),
     ("stdio_wasm.rs", "sys/stdio/wasm.rs"),
     ("thread_wasm.rs","sys/thread/wasm.rs"),      # replaces upstream stub
+    ("sunrise_heap.rs","sunrise_heap.rs"),        # SR_R19: 公开堆水位读数（wasm32）
     # NOTE: do NOT patch library/vendor here. build-std resolves vendor crates
     # from ~/.cargo/registry (not the rust-src vendor dir), so vendor edits
     # silently never compile. All grow observability lives in std itself
@@ -109,6 +110,18 @@ EDITS = [
     # enter/exit wrap the locked region; exit runs after the lock is dropped
     # so a slow-op report can never recurse into the allocator. All trace
     # bookkeeping is atomics + host calls only (it must never allocate).
+    # SR_R19: 公开堆水位模块——引擎 crate forbid(unsafe_code)，不能 extern C，
+    # 经 std::sunrise_heap 读补丁版字节账本（native 构建无此模块）。
+    ("lib.rs",
+     "pub mod prelude;",
+     '#[cfg(target_arch = "wasm32")]\n#[stable(feature = "rust1", since = "1.0.0")]\npub mod sunrise_heap;\n\npub mod prelude;'),
+    # SR_R19: sys 层 re-export（pal 私有，sunrise_heap 模块从根路径够不到
+    # crate::sys::pal::wasm::abi；从 sys 内部 pub use 抛出来）。
+    ("sys/mod.rs",
+     "pub mod alloc;",
+     '#[cfg(all(target_family = "wasm", target_os = "unknown"))]\n'
+     'pub use crate::sys::pal::wasm::abi::{live_bytes, total_alloc_bytes, total_free_bytes};\n\n'
+     'pub mod alloc;'),
     ("sys/alloc/wasm.rs",
      '''#[inline]
 pub unsafe fn alloc(layout: Layout) -> *mut u8 {
@@ -129,6 +142,7 @@ pub unsafe fn alloc(layout: Layout) -> *mut u8 {
         unsafe { (*DLMALLOC.get()).0.malloc(layout.size(), layout.align()) }
     };
     crate::sys::pal::wasm::abi::alloc_trace_exit(tid, layout.size(), !r.is_null());
+    crate::sys::pal::wasm::abi::alloc_account(1, 0, layout.size(), !r.is_null());
     r
 }'''),
     ("sys/alloc/wasm.rs",
@@ -151,6 +165,7 @@ pub unsafe fn alloc_zeroed(layout: Layout) -> *mut u8 {
         unsafe { (*DLMALLOC.get()).0.calloc(layout.size(), layout.align()) }
     };
     crate::sys::pal::wasm::abi::alloc_trace_exit(tid, layout.size(), !r.is_null());
+    crate::sys::pal::wasm::abi::alloc_account(1, 0, layout.size(), !r.is_null());
     r
 }'''),
     ("sys/alloc/wasm.rs",
@@ -173,6 +188,7 @@ pub unsafe fn dealloc(ptr: *mut u8, layout: Layout) {
         unsafe { (*DLMALLOC.get()).0.free(ptr, layout.size(), layout.align()) }
     }
     crate::sys::pal::wasm::abi::alloc_trace_exit(tid, layout.size(), true);
+    crate::sys::pal::wasm::abi::alloc_account(2, layout.size(), 0, true);
 }'''),
     ("sys/alloc/wasm.rs",
      '''#[inline]
@@ -194,6 +210,7 @@ pub unsafe fn realloc(ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 
         unsafe { (*DLMALLOC.get()).0.realloc(ptr, layout.size(), layout.align(), new_size) }
     };
     crate::sys::pal::wasm::abi::alloc_trace_exit(tid, new_size, !r.is_null());
+    crate::sys::pal::wasm::abi::alloc_account(3, layout.size(), new_size, !r.is_null());
     r
 }'''),
     # futex wait: browsers forbid Atomics.wait on the main thread (tid 0).

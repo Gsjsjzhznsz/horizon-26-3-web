@@ -608,6 +608,15 @@ impl log::Log for Logger<'_> {
         } else {
             format!("[{target}] {}", record.args())
         };
+        // SR_WASM_PATCH：每行日志附全局存活字节（std 补丁的公开模块
+        // std::sunrise_heap 读字节账本——引擎 crate forbid(unsafe_code)，
+        // 不能直接 extern C，见第十七轮心跳教训）。装载期的 [wasm-boot]
+        // 相位标记因此自带内存水位，OOM 画像零成本逐相位归因。
+        #[cfg(target_arch = "wasm32")]
+        let message = {
+            let live_mib = std::sunrise_heap::live_bytes() >> 20;
+            format!("{message} [live={live_mib}M]")
+        };
         let current = std::thread::current();
         let thread = match current.name() {
             Some("main") => self.main_thread,

@@ -434,6 +434,13 @@ static TRACE_START_MS: AtomicU64 = AtomicU64::new(0);
 static TRACE_SLOW_COUNT: AtomicU64 = AtomicU64::new(0);
 static TRACE_ALLOC_FAIL: AtomicU64 = AtomicU64::new(0);
 
+// SR_R19: 字节账本——live = 成功分配 - 已释放（Rust 分配口径；不含 dlmalloc
+// 内部元数据与 sbrk 预留）。装载期逐相位内存归因靠它：每行日志带 [live=M]，
+// 心跳 b] 行带 live=M，OOM 前后曲线直接指向吃内存的阶段。
+static LIVE_BYTES: crate::sync::atomic::AtomicI64 = crate::sync::atomic::AtomicI64::new(0);
+static TOTAL_ALLOC_BYTES: AtomicU64 = AtomicU64::new(0);
+static TOTAL_FREE_BYTES: AtomicU64 = AtomicU64::new(0);
+
 const SLOW_ALLOC_MS: u64 = 250;
 
 fn trace_slot(tid: u32) -> usize {
@@ -447,6 +454,69 @@ pub fn alloc_trace_enter(tid: u32, size: usize) {
     ALLOC_INFLIGHT_MS[s].store(t0, Ordering::Release);
     // SR_R18: 分配中相位（嵌套层保护：alloc 不递归，单槽即可）
     PHASE_PREV_ALLOC[s].store(phase_swap(tid, PH_ALLOC), Ordering::Relaxed);
+}
+
+/// SR_R19: 字节记账。kind: 1=alloc/alloc_zeroed 2=free 3=realloc(old→new)。
+/// ok=false 不记账（分配失败无字节变化；dlmalloc 内部 sbrk 残留不可见，可接受）。
+/// 必须不分配：调用点在 sys::alloc 锁外，全程原子操作。
+pub fn alloc_account(kind: u8, old: usize, new: usize, ok: bool) {
+    match kind {
+        1 => {
+            if ok {
+                TOTAL_ALLOC_BYTES.fetch_add(new as u64, Ordering::Relaxed);
+                LIVE_BYTES.fetch_add(new as i64, Ordering::Relaxed);
+            }
+        }
+        2 => {
+            TOTAL_FREE_BYTES.fetch_add(old as u64, Ordering::Relaxed);
+            LIVE_BYTES.fetch_sub(old as i64, Ordering::Relaxed);
+        }
+        3 => {
+            if ok {
+                TOTAL_ALLOC_BYTES.fetch_add(new as u64, Ordering::Relaxed);
+                TOTAL_FREE_BYTES.fetch_add(old as u64, Ordering::Relaxed);
+                LIVE_BYTES.fetch_add(new as i64 - old as i64, Ordering::Relaxed);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// 当前存活字节（所有线程合计；账本瞬时负值按 0 报）。
+pub fn live_bytes() -> u64 {
+    let v = LIVE_BYTES.load(Ordering::Relaxed);
+    if v < 0 {
+        0
+    } else {
+        v as u64
+    }
+}
+
+/// 累计成功分配字节（进程启动以来）。
+pub fn total_alloc_bytes() -> u64 {
+    TOTAL_ALLOC_BYTES.load(Ordering::Relaxed)
+}
+
+/// 累计释放字节（进程启动以来）。
+pub fn total_free_bytes() -> u64 {
+    TOTAL_FREE_BYTES.load(Ordering::Relaxed)
+}
+
+/// SR_R19: 引擎日志行与心跳读取当前堆水位——wasm-ld 同模块解析 std 导出
+/// 符号（与 sr_alloc_snapshot 同模式，无需 JS 导入）；native 构建不引用。
+#[unsafe(export_name = "sr_heap_live")]
+pub extern "C" fn sr_heap_live() -> u64 {
+    live_bytes()
+}
+
+#[unsafe(export_name = "sr_heap_total_alloc")]
+pub extern "C" fn sr_heap_total_alloc() -> u64 {
+    total_alloc_bytes()
+}
+
+#[unsafe(export_name = "sr_heap_total_free")]
+pub extern "C" fn sr_heap_total_free() -> u64 {
+    total_free_bytes()
 }
 
 pub fn alloc_trace_exit(tid: u32, size: usize, ok: bool) {
@@ -517,6 +587,13 @@ pub fn alloc_trace_snapshot(buf: &mut [u8]) -> usize {
     }
     if busy == 0 && w + 6 <= buf.len() {
         w += put_bytes(&mut buf[w..], b" idle |");
+    }
+    // SR_R19: Rust 存活字节（alloc_account 账本）——mem= 是预留水位恒定值
+    // （initial=max 后不再 grow），live= 才反映真实用量。
+    if w + 24 <= buf.len() {
+        w += put_bytes(&mut buf[w..], b" live=");
+        w += put_u64(&mut buf[w..], live_bytes() >> 20);
+        w += put_bytes(&mut buf[w..], b"M |");
     }
     if w + 48 <= buf.len() {
         // Linear-memory watermark instead of dlmalloc-internal grow counters:
