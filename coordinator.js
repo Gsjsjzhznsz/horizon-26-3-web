@@ -17,7 +17,62 @@
 
 let mod = null, mem = null, ctrl = null, workerUrl = '';
 const spawnPending = new Set();  // tid：已受理、等待初始化应答
-const spawnWorkers = new Map();  // tid -> { w, port }（超时取消时终止迟到的 Worker）
+const spawnWorkers = new Map();  // tid -> { w, port, t0 }（超时取消时终止迟到的 Worker）
+
+// ================= SR_R18_HEARTBEAT =================
+// 页面被引擎冻结时，本 Worker 的 console 事件仍直达 CDP，IndexedDB 可写。
+// 心跳同时走两路：探针/console 直接看；监视页（同源任意页面）读 IDB。
+const T0 = Date.now();
+const COORD_IDB = 'sunrise-web-coordlog';
+function idbWrite(t, line) {
+  try {
+    const rq = indexedDB.open(COORD_IDB, 1);
+    rq.onupgradeneeded = () => rq.result.createObjectStore('log');
+    rq.onsuccess = () => {
+      try {
+        const db = rq.result;
+        const tx = db.transaction('log', 'readwrite');
+        tx.objectStore('log').put(line, 't' + String(t).padStart(8, '0'));
+        // 只留最近 120 条：按字典序删最老的
+        const st = tx.objectStore('log');
+        const keysReq = st.getAllKeys();
+        keysReq.onsuccess = () => {
+          const keys = keysReq.result;
+          if (keys.length > 120) for (const k of keys.slice(0, keys.length - 120)) st.delete(k);
+        };
+      } catch { /* 尽力而为 */ }
+    };
+  } catch { /* 无 IDB 环境 */ }
+}
+setInterval(() => {
+  const t = Math.round((Date.now() - T0) / 1000);
+  const line = `[壳·协调] 心跳 t=${t}s pending=${spawnPending.size} 监控中=${spawnWorkers.size}`;
+  try { console.log(line); } catch { /* 通道尽空 */ }
+  idbWrite(t, line);
+}, 5000);
+
+// 受理看门狗：受理超 10s 无初始化应答 → 终止迟到 Worker + ack(-1)。
+setInterval(() => {
+  const now = Date.now();
+  for (const [tid, rec] of spawnWorkers) {
+    if (now - rec.t0 > 10000) {
+      relay(`[壳·协调] 看门狗：w${tid} 受理 ${(now - rec.t0) / 1000 | 0}s 无初始化应答，终止并拒绝`);
+      try { rec.w.terminate(); } catch { /* 已退出 */ }
+      spawnWorkers.delete(tid);
+      spawnPending.delete(tid);
+      ack(tid, -1);
+    }
+  }
+}, 2500);
+
+self.addEventListener('error', (e) => {
+  relay('[壳·协调] 未捕获错误：' + ((e && e.message) || e.filename || String(e)));
+});
+self.addEventListener('unhandledrejection', (e) => {
+  relay('[壳·协调] 未处理的 rejection：' + ((e && e.reason && e.reason.message) || String(e && e.reason)));
+});
+// ====================================================
+
 
 function relay(text) {
   // 日志/事件回传页面：走 owner 通道（页面 spawnCoordinator.onmessage）。
@@ -56,7 +111,7 @@ function doSpawn(tid) {
     w.postMessage({ tid, module: mod, memory: mem, ctrl, spawnPort: ch.port1 }, [ch.port1]);
     w.onmessage = (e) => onWorkerMsg(e, tid);
     ch.port2.onmessage = (e) => onWorkerMsg(e, tid);
-    spawnWorkers.set(tid, { w, port: ch.port2 });
+    spawnWorkers.set(tid, { w, port: ch.port2, t0: Date.now() });
   } catch (err) {
     spawnPending.delete(tid);
     spawnWorkers.delete(tid);
