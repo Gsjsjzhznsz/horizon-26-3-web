@@ -5,7 +5,10 @@ rustflags = [
   '-C', 'link-arg=--shared-memory',
   '-C', 'link-arg=--import-memory',
   '-C', 'link-arg=--max-memory=4294967296',
-  '-C', 'link-arg=--initial-memory=4294901760',
+  # 65534 页：bindgen 线程准备会在 initial 之后再加 1 页静态数据并把导入 min 上调 1
+  # （allocate_static_data，0.2.129 static_data_pages=1）→ 最终导入 min=65535 页，
+  # 与壳层 attempts 首档 [65535,65535] 精确匹配；__heap_end=0xFFFE0000 避开 4GB 溢出。
+  '-C', 'link-arg=--initial-memory=4294836224',
   '-C', 'link-arg=-zstack-size=8388608',
   '-C', 'link-arg=--export=__wasm_init_tls',
   '-C', 'link-arg=--export=__tls_size',
