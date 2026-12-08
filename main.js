@@ -1128,11 +1128,15 @@ default_enabled = true
     try {
       const hbPtr = g.sr_seed_alloc(1024);
       const hbU8 = new Uint8Array(memory.buffer, hbPtr, 1024);
+      const hbCopy = new Uint8Array(1024); // plain AB: TextDecoder rejects SAB views
       const hbDec = new TextDecoder();
       window.__hbTimer = setInterval(() => {
         try {
           const n = g.sr_alloc_snapshot(hbPtr, 1024);
-          if (n > 0) logLine(hbDec.decode(hbU8.subarray(0, n)));
+          if (n > 0) {
+            hbCopy.set(hbU8.subarray(0, n));
+            logLine(hbDec.decode(hbCopy.subarray(0, n)));
+          }
         } catch (e) { logLine('[hb] snapshot error: ' + e); }
       }, 2000);
     } catch (e) { console.log('[hb] heartbeat init failed:', e); }
