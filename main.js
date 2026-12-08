@@ -189,6 +189,14 @@ function makeSpawn(module) {
         else if (d.type === 'spawn-init-ok') onSpawnInitOk(d.tid);
         else if (d.type === 'spawn-init-fail') onSpawnInitFail(d.tid, d.message, w);
         else if (d.type === 'spawn-cancel') onSpawnCancel(d.tid);
+        else if (d.type === 'worker-exit') {
+          // SR_WASM_PATCH：worker abort/exit 不再无声——进程带着锁死亡会让其余
+          // 线程全部冻结（第十五轮 rest 卡死机制）。打日志 + 失败横幅提示重启。
+          const why = d.code === 134 ? '内存耗尽或 abort' : `code=${d.code}`;
+          console.error(`[壳] worker w${d.tid} 进程退出（${why}）——其余线程可能冻结，提示重启`);
+          logLine(`[壳][错误] worker w${d.tid} 进程退出（${why}）。这会带走它持有的锁，游戏无法继续；点“重试”重新启动。\n`);
+          showRetry(new Error(`worker w${d.tid} 异常退出（${why}）`));
+        }
       };
       w.onerror = (e) => logLine(`[worker ${tid} 错误] ${e.message}`);
       workers.push(w);
@@ -1070,8 +1078,15 @@ default_enabled = true
         // 核心少、内存紧，避免 spawn 风暴。嵌套 spawn 若撞上主线程长同步段
         // （start_game），协调器应答可能延迟，5s 超时后引擎 inline 回退，
         // 不挂死。
-        ['SR_PARALLELISM', IS_TOUCH ? '1' : '4'],
-        ['SUNRISE_WORKER_THREADS', IS_TOUCH ? '1' : '4'],
+        ...(() => {
+          // SR_WASM_PATCH：诊断覆盖 ?workers=N（URL 参数），低内存环境/无头冒烟
+          // 用它限制并行度避免分配失败；默认仍按触屏/桌面自动。
+          const q = new URLSearchParams(location.search).get('workers');
+          const n = q && /^\d+$/.test(q) && +q >= 1 && +q <= 8 ? q : null;
+          if (n) { console.log(`[壳] ?workers=${n} 覆盖并行度（诊断）`); }
+          const v = n ?? (IS_TOUCH ? '1' : '4');
+          return [['SR_PARALLELISM', v], ['SUNRISE_WORKER_THREADS', v]];
+        })(),
         // 启动时间线：handoff 后把全部命名步骤（≥5ms）打进日志，远程诊断
         // 启动慢的分布（renderer.pipelines / core.* / ui.* …）。
         ['SR_STARTUP_SUMMARY', '1'],

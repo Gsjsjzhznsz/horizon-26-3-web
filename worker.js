@@ -74,7 +74,16 @@ self.onmessage = async (e) => {
       log(s);
       return len;
     },
-    exit: (code) => self.close(),
+    // SR_WASM_PATCH：退出必须响亮——worker 携着持有的锁（malloc 全局锁/FS 互斥）
+    // 静默 close 会让其余线程全部冻结在锁上且无任何日志（第十五轮 rest 卡死实锤）。
+    // 先上报 tid+退出码再关闭，页面据此打日志并触发失败横幅/重启。
+    exit: (code) => {
+      try {
+        self.postMessage({ type: 'worker-exit', tid, code });
+        self.postMessage({ type: 'log', text: `[w${tid}] 进程退出 code=${code}（abort/exit），宿主将提示重启` });
+      } catch (_) { /* 通道已关时尽力而为 */ }
+      self.close();
+    },
     spawn: spawnNested,
   });
 
