@@ -357,9 +357,30 @@ pub struct OpenSpec {
     pub create_new: bool,
 }
 
+crate::thread_local! {
+    static OPEN_N: crate::cell::Cell<u32> = crate::cell::Cell::new(0);
+}
+
 pub fn open(p: &Path, spec: &OpenSpec) -> io::Result<u32> {
+    let n = OPEN_N.with(|c| {
+        let v = c.get() + 1;
+        c.set(v);
+        v
+    });
+    if n <= 2 {
+        crate::sys::pal::wasm::abi::spawn_trace(&format!(
+            "[wasm-vfs] open enter n={n} {}\n",
+            p.display()
+        ));
+    }
     let path = normalize(p);
+    if n <= 2 {
+        crate::sys::pal::wasm::abi::spawn_trace("[wasm-vfs] normalize done, lock next\n");
+    }
     let mut fs = lock();
+    if n <= 2 {
+        crate::sys::pal::wasm::abi::spawn_trace("[wasm-vfs] lock acquired\n");
+    }
     let (id, existed, is_dir, writable) = match fs.by_path.get(&path).copied() {
         Some(id) => {
             let n = &fs.nodes[&id];
@@ -370,6 +391,9 @@ pub fn open(p: &Path, spec: &OpenSpec) -> io::Result<u32> {
         }
         None => {
             if !spec.create && !spec.create_new {
+                if n <= 2 {
+                    crate::sys::pal::wasm::abi::spawn_trace("[wasm-vfs] not found\n");
+                }
                 return Err(not_found(&path));
             }
             ensure_parent_dir(&fs, &path)?;
@@ -425,6 +449,9 @@ pub fn open(p: &Path, spec: &OpenSpec) -> io::Result<u32> {
         fs.fds.resize_with(fd + 1, || None);
     }
     fs.fds[fd] = Some(Fd { id, pos, read: spec.read, write: want_write, append: spec.append });
+    if n <= 2 {
+        crate::sys::pal::wasm::abi::spawn_trace("[wasm-vfs] open done\n");
+    }
     Ok(fd as u32)
 }
 

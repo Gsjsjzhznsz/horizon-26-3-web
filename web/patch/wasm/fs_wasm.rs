@@ -202,7 +202,35 @@ impl OpenOptions {
 }
 
 impl File {
+    // SR_WASM_PATCH: round-15 stall diagnostics -- trace the first two opens
+    // per thread so a hang inside the very first FS op names itself.
+    crate::thread_local! {
+        static OPEN_N: crate::cell::Cell<u32> = crate::cell::Cell::new(0);
+    }
     pub fn open(p: &Path, opts: &OpenOptions) -> io::Result<File> {
+        let n = Self::OPEN_N.with(|c| {
+            let v = c.get() + 1;
+            c.set(v);
+            v
+        });
+        if n <= 2 {
+            crate::sys::pal::wasm::abi::spawn_trace(&format!(
+                "[wasm-fs] open enter n={n} {}\n",
+                p.display()
+            ));
+        }
+        let r = Self::open_inner(p, opts);
+        if n <= 2 {
+            match &r {
+                Ok(_) => crate::sys::pal::wasm::abi::spawn_trace("[wasm-fs] open ok\n"),
+                Err(e) => crate::sys::pal::wasm::abi::spawn_trace(&format!(
+                    "[wasm-fs] open err {e}\n"
+                )),
+            }
+        }
+        r
+    }
+    fn open_inner(p: &Path, opts: &OpenOptions) -> io::Result<File> {
         let spec = vfs::OpenSpec {
             read: opts.read || (!opts.write && !opts.append),
             write: opts.write,

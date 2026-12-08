@@ -646,6 +646,8 @@ pub fn load_resources_for_mods_with_limit(
     // waits for the tail, so no tail worker outlives its pack-loader generation.
     let prepared_at = Instant::now();
     let (game_cpu, textures_cpu) = if menu {
+        #[cfg(target_arch = "wasm32")]
+        log::info!("[wasm-boot] R5h handoff scope begin (textures + game_cpu)");
         let (game_cpu, textures_cpu) = std::thread::scope(|_scope| {
             // A server read no sprite pixels (`reload_for_server`), so it has no window textures to mip.
             let textures = client_pack.as_ref().map(|cp| {

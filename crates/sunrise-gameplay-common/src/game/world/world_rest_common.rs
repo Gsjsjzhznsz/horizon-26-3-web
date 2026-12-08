@@ -111,14 +111,22 @@ pub fn load_world_rest<P: RestPresentation + Sync>(
     // Independent tables load together, within the worker budget the settings
     // allow. Only the recipes and the stations read another table: the items.
     let load_items = || -> Result<_> {
+        #[cfg(target_arch = "wasm32")]
+        log::info!("[wasm-boot] R5 Items::load begin");
         let mut items = startup::time("rest.items", || {
             Items::load(root, registry, facts, overlay, resources.item_defaults())
         })?;
+        #[cfg(target_arch = "wasm32")]
+        log::info!("[wasm-boot] R6 Items::load done, damage catalog next");
         items.bind_component_damage_catalog(&resources.motion().health.damage);
         crate::game::world_entry::bind_world_registry_tags(
             &mut items, root, overlay, overlay, biomes,
         )?;
+        #[cfg(target_arch = "wasm32")]
+        log::info!("[wasm-boot] R7 registry tags bound, resolve_item_registry (mod hooks) next");
         api_values::resolve_item_registry(&items)?;
+        #[cfg(target_arch = "wasm32")]
+        log::info!("[wasm-boot] R8 item registry resolved (mod hooks returned)");
         log::info!("load items: {:.2}s", started.elapsed().as_secs_f32());
         progress.set(7);
         let static_view =

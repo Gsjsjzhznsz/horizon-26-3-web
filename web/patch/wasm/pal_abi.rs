@@ -258,8 +258,8 @@ pub fn current_tid() -> u32 {
 
 /// Spawn a thread: claim a slot, stash the boxed init, ask the host to start a
 /// Worker that will call `sr_thread_entry(tid)`.
-// SR_WASM_PATCH: raw stdout trace for spawn liveness (std has no log facade).
-fn spawn_trace(msg: &str) {
+// SR_WASM_PATCH: raw stdout trace for spawn/fs liveness (std has no log facade).
+pub(crate) fn spawn_trace(msg: &str) {
     host_write(1, msg.as_bytes());
 }
 
