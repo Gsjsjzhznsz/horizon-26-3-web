@@ -221,3 +221,44 @@ python3 web/patch-std.py /home/z/my-project/tools/nightly/tool/lib/rustlib/src/r
 - **画面进步**（final.png）：引擎 UI 完整渲染（顶栏/按钮/日志区）+ 壳层错误弹窗正常弹出（「worker w8 异常退出（内存耗尽或 abort）」+ 重试按钮）——对比旧版「Mojang 红屏卡死」体验质变。
 - **最终瓶颈定位**：boot.tar（238MB 原始）+ JSON/NBT 解析放大（8-15×）+ 54 模组注册表 ≈ >4GB——**数据结构内存是最终 boss**。第十九轮主攻：gameplay-facts.json（55MB）流式解析 + VFS 原始字节解析后 evict + serde 中间态消除（或评估 wasm64/memory64，V8 已支持 16GB）。资产装载线程 abort 后引擎不再挂死，弹窗重试按钮可用——用户体验已可接受地失败。
 - 探针工程：probe_r18h.py（OUT/PORT sed 派生时注意两处都要改；同机多实例 server 端口互斥；timeline.jsonl 'w' 模式截断旧数据——旧产物先清）。
+
+## 第十九轮（2026-12-08 晚）：商店全量 412 条 + 图标上线、OOM 真因翻转（RUSTFLAGS env 覆盖）、内存字节仪表落地
+
+**用户两报**：①「启动失败：worker w4 异常退出（内存耗尽或 abort）」弹窗（r18g 版线上复现，与 r18h 探针的 w8 同类）；②「模组商店只有几个，而且没有图片」。
+
+### 商店修复（②）：同源 registry 是陈旧 6 条种子，发布产物从未同步部署源
+- **根因**：market.js 的 SUN_REG_URLS 首选同源 `market/registry/index.json`，fetch 成功即停——gh-pages 上躺着的还是 5.8KB/6 条的早期种子（12-08 10:41 生成），模组仓里 412 条全量 registry（15:14 生成）从未拷进部署壳（sunrise-web-deploy/），「只有几个」由此而来；registry 条目 0 个带 icon → 「没有图片」。
+- **图标管线**（tools/publish_registry.py 新增 ensure_icons）：四级来源——本地模组目录 icon.svg → 上游 sunrise 站 index.json 的 icon 字段（149/149 全有，`sunrise-org.github.io/.../v2/pages/<id>/<hash>.png` 直链可用）→ Modrinth search 严格匹配（slug/title 规范化后精确相等才采纳，宁缺勿错，0.22s 限流+缓存 modrinth-icon-cache.json）→ 确定性 SVG 占位（slug md5 定色 + 首字母）。412 条全部落盘 registry/icons/（191 png + 113 webp + 105 svg + 3 gif，5.6MB）。
+- **market.js 两改**：parseV2 的 icon 支持 `https?://` 绝对 URL（防御未来直接引用外链图标）；fillCats 零计数分类自动隐藏并显示计数——当时 content=0（sunrise 上游内容模组全部被准入收录，不再有空壳下载条目）。
+- **部署**：registry/index.json（484KB）+ icons/ 412 文件同步进 sunrise-web-deploy/market/registry/ → gh-pages 478555f；market.js 缓存戳升级（index.html `?v=r19icons412`）。
+- **线上验证 PASS**：探针点开商店——`Sunrise 注册表已连接:412 个项目(54 个内容模组可装)`，rows=412、img=412、**naturalWidth>0 的图标 412/412 全渲染**（首页诊断截图还顺带记录了商店面板与 54 个 builtin 模组的真实图标）。真鼠标点击会被引擎画布覆盖层拦截——探针用 `element.click()` 直接派发。
+
+### 内存字节仪表（工具链重建 + 补丁版 std 三件）
+- **沙箱工具链被清**（cargo/rustc/rust-src 全没了，tools/rustup 还剩残树）：setup-toolchain.sh 重装一役完成；坑位记录——工具链真目录带 target 后缀（`nightly-2026-10-14-x86_64-unknown-linux-gnu`），setup 脚本里写的是无后缀名导致 patch-std 落到旧残树（160K 假 sysroot）；rustup remove 遇 manifest 缺文件照旧要 touch 补齐。
+- **字节账本**（pal_abi.rs SR_R19）：alloc/free/realloc 四入口全部记账（alloc_account kind 1/2/3），LIVE_BYTES(i64)/TOTAL_ALLOC/TOTAL_FREE 原子账本；导出 `sr_heap_live/total_alloc/total_free`；心跳 b] 行新增 `live=NNN M`（mem= 在 initial=max 后恒为预留值，live= 才是真实用量）。
+- **公开读数模块 std::sunrise_heap**（patch-std.py COPIES+EDITS）：引擎 crate 全部 forbid(unsafe_code)——十七轮「心跳被迫移 JS」的教训在日志增强处重演（extern C 编译失败），改走 std 根级 pub mod + `#[stable(feature="rust1")]`（根级 pub 项必须带 stability 属性，模块声明和函数都要）。sys/mod.rs re-export（pal 私有，根模块够不到 crate::sys::pal::wasm::abi）。
+- **日志行统一带水位**（sunrise-level logging.rs）：wasm32 下每行日志 append `[live=NNNM]`——所有 [wasm-boot] 相位标记零改动自带内存水位，OOM 归因零成本。
+- **MAX_ATLAS_SIZE wasm32=8192**（pack_image.rs cfg）：native 16384² 的 RGBA 中间态是 1GiB 级分配；web 走浏览器 WebGPU（Chrome/FF/Safari 默认上限 8192），8192² 一页 256MiB，默认资源字形页 4096x5120 仍放得下；layout_leaving_out 对更大的页优雅留出。纹理预算核实：Graphics::default()=0 → DEFAULT_TEXTURE_BUDGET 256MiB，之前 grep 到的 1536 是测试 fixture。
+
+### OOM 真因翻转：RUSTFLAGS env 覆盖 .cargo/config.toml，r18g 的 4GB 从未在 CI 生效
+- **推翻 r18 终局结论**：「世界生成数据管线超 4GB」不成立。r19 探针（新 wasm）实锤：**live=457MB 时 3.5MB 分配失败** abort——堆不是被数据撑爆的，是被钉死的。
+- **机制**：workflow `env.RUSTFLAGS`（第九轮引入，initial-memory=536870912）优先级高于 .cargo/config.toml 的 target rustflags——2f15dff6 只改了 config.toml，CI 构建一直被 env 钉回 512MB。dlmalloc 捐赠 chunk=[__heap_base, alignTo(initial)]≈463MB → 装载爬到 ~457MB 必 OOM（radius/test-terrain 无关 ✓ 与旧证据全部吻合）。
+- **铁证**：部署 wasm 导入段 memory limits.min=**8193 页（513MB）**（部署脚本新增导入段解析闸门当场复算），而 config.toml 是 4294901760。本地 check（无链接步）永远发现不了——链接参数类修复必须以「部署工件的导入段/导出表」为准验。
+- **教训落地**：部署脚本新增硬闸门——解析 wasm 导入段 memory min 并断言（r19 起 min==65535）；r18 终局的「×8.7 堆利用率」系本地构建（config.toml 生效）与线上工件（env 覆盖）混淆所致，读_heap_syms 验证的是本地 wasm 而非部署工件。
+
+### initial-memory 65535→65534 页：wasm-bindgen 线程准备的 +1 页
+- 4GB 链接参数真正生效后 CI 三败中新一败：wasm-bindgen `failed to prepare module for threading: static data allocation exceeds wasm32 address space`。
+- **源码定位**（transforms/threads/mod.rs `allocate_static_data`，0.2.129）：bindgen 在 `memory.initial` 之后固定分配 **1 页**线程静态数据（static_data_pages=1），并把导入 min 上调 1 页。65535 页时 base=0xFFFF0000、base+1页=2^32 溢出 u32 → 必报错。
+- **定案**：链接 initial-memory=65534 页（4294836224，__heap_end=0xFFFE0000 避开 4GB 边界）；bindgen 上调后导入 min=65535=壳层 attempts 首档 [65535,65535] 精确匹配；捐赠 chunk≈4045MB 基本无损。config.toml + workflow RUSTFLAGS + 部署闸门三处同步。
+
+### r19 探针战果（4GB 生效后的线上世界生成）
+- **OOM 弹窗类根除**：fail=0（旧版 t≈22s 必 fail=1）；live 从 329M 爬到 560M 平稳，无一处分配失败——「内存耗尽或 abort」弹窗的元凶消灭。
+- **装载大幅推进**：D4 cache miss building → L0-L2（core.assets/item_data）→ L3 parallel scope → L4 render begin（模型装载 w10→w16/w18/w19 派工全通、应答毫秒级）——旧版在 D4 内就 OOM 死。
+- **新 boss（下一轮主战）**：偶发 `<String>::from_utf16` 0xFFFFFFFF（u32::MAX，下溢特征）分配 abort——出现在 cached-collision.nbt（.sunrise-cache/mod-content/<hash>/ 下的 D4 现建缓存副本）读取线程（w16，打开该文件后立即 abort code=134）；worker 带锁退亡 → thread::scope join 永等 → 装载挂死（idle@560M 无弹窗——worker 未退出进程，壳层看门狗不管引擎内线程死）。NBT 解码链（modified_utf8::decode/count/take/BlockTableFile::read_named_streaming）全部有界——**疑似堆污染**（栈池块越界写/写读路径污染 Vec 头），恰好在 4GB 堆解锁后从旧 OOM 阴影里露头。
+- **已布的抓捕网**：壳层 RUST_BACKTRACE=full（gh-pages d358eb2，拿 from_utf16 真实调用者）；字节账本 live 曲线；[wasm-boot] 相位水位。复现方差大（SwiftShader 时序敏感：140s 中招 / 600s 不中），探针改增量转录（DOM #log 每 2s 差量落盘——console 通道收不到引擎 stderr，DOM 是唯一通道；心跳每 2s 刷屏会淹掉 30KB 窗口外的早期日志）。
+- 探针工程：probe_r19_world/store/panic 三件（SR_PROBE_URL 环境变量切本地/线上）；商店探针 PASS=rows≥400 且图标渲染≥90%；部署脚本 deploy_r19.sh 带 4GB 闸门；fetch_wasm_artifact.sh 按 run-id 取件。
+
+### 环境与工程记事
+- gh-pages 推送注意：staging 游离 HEAD 时 `git push origin gh-pages` 推的是旧分支引用（behind 拒绝），必须 `git push origin HEAD:gh-pages`。
+- aot.yml（sunrise-aot-mods）已有 Publish registry 步骤——本轮图标管线随 CI 自动再生（icon 缓存入库，重跑零请求）。
+- 第十八轮遗留待办清账：AOT 第三次重派实为上轮已全绿（run 48090102093，54/终检 PASS）；registry 发布步骤上轮已入 aot.yml，本轮为 registry 补图标管线；`--test-terrain` 不再需要（真 OOM 修掉后原版路径可走）。
