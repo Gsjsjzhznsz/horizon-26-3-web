@@ -51,7 +51,7 @@ class ExitSignal extends Error {
 }
 
 // ---------------------------------------------------------------- 内存与导入
-// 链接参数固定 initial-memory=536870912（512MiB+1 页怪）与 max 4 GiB；共享内存导入须精确匹配。
+// 链接参数固定 initial-memory=4294901760（65535 页 = 4GB-64KB，SR_R18G：让 wasm-ld 的 __heap_end 指到 4GB 边界，dlmalloc 捐赠 chunk 吃满 3.9GB——initial=max 4GB 预留下 grow 必败，堆上限曾因此缩到 480MB 触发资产装载必 OOM）与 max 4 GiB；共享内存导入须精确匹配。
 // 注意：必须在页面 cross-origin isolated 之后才能创建共享内存（Pages 上由
 // sw.js 注入隔离头 + cacheWorker() 刷新页面保证），因此延迟到 boot() 内创建。
 let memory = null;
@@ -65,8 +65,8 @@ function createSharedMemory() {
   // 与装载线程同时在 dlmalloc 内冻结 = 并发 grow 的宿主级死锁；grow 消灭后
   // 分配器锁内只剩 memcpy 级操作，该死锁类根除。设备预留失败走降级链。
   const attempts = IS_TOUCH
-    ? [[65536, 65536], [32768, 32768], [8193, 32768], [4096, 32768], [2048, 16384]]
-    : [[65536, 65536], [32768, 32768], [16384, 65536], [8193, 65536], [4096, 32768], [2048, 16384]];
+    ? [[65535, 65535], [32768, 32768], [8193, 32768], [4096, 32768], [2048, 16384]]
+    : [[65535, 65535], [32768, 32768], [16384, 65535], [8193, 65535], [4096, 32768], [2048, 16384]];
   const failures = [];
   for (let i = 0; i < attempts.length; i++) {
     const [initial, maximum] = attempts[i];
