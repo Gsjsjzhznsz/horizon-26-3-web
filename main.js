@@ -1774,7 +1774,7 @@ default_enabled = false
         // 启动慢的分布（renderer.pipelines / core.* / ui.* …）。
         ['SR_STARTUP_SUMMARY', '1'],
         // 崩溃取证：让引擎 panic 打出 wasm 符号回溯（定位 corruption 来源）。
-        ['RUST_BACKTRACE', '1'],
+        ['RUST_BACKTRACE', 'full'],  // r19: 完整 backtrace 定位 from_utf16 的真实调用者
         ['HOME', '/home/player'],
         ['LANG', 'zh_CN.UTF-8'],
         ['TZ', Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'],
