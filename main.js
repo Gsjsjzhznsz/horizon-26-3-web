@@ -815,7 +815,7 @@ async function boot() {
       }
       return await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
     }
-    const gzUrl = new URL(`./out/sunrise_client_bg.wasm.gz?v=ed9a4085339b1306`, import.meta.url).href;
+    const gzUrl = new URL(`./out/sunrise_client_bg.wasm.gz?v=ac116fc1521f2058`, import.meta.url).href;
     let wasmResp = await fetch(gzUrl);
     if (!wasmResp.ok) {
       console.log('[壳] 无 .wasm.gz（HTTP ' + wasmResp.status + '），回退未压缩 .wasm（本地开发模式）');
@@ -1120,6 +1120,22 @@ default_enabled = true
     // rt 启动。注意：wasm-ld 的 start 链会一路调用到 main——游戏的整个
     // 生命周期都在 __wbindgen_start 内运行；winit 的 Web 事件循环用 JS
     // 异常做控制流（良性），退出通过 sr_exit 抛出。
+    // SR_HEARTBEAT: JS-side allocation heartbeat (survives a wasm freeze).
+    // The buf is allocated once from the wasm heap before start; the snapshot
+    // export itself is atomics-only (no malloc lock), so the interval can
+    // never stall on the allocator. Every 2s one line:
+    //   [hb] up=…ms | tid=13 sz=8388608 for=2310ms | mem=…KiB slow=… fail=…
+    try {
+      const hbPtr = g.sr_seed_alloc(1024);
+      const hbU8 = new Uint8Array(memory.buffer, hbPtr, 1024);
+      const hbDec = new TextDecoder();
+      window.__hbTimer = setInterval(() => {
+        try {
+          const n = g.sr_alloc_snapshot(hbPtr, 1024);
+          if (n > 0) logLine(hbDec.decode(hbU8.subarray(0, n)));
+        } catch (e) { logLine('[hb] snapshot error: ' + e); }
+      }, 2000);
+    } catch (e) { console.log('[hb] heartbeat init failed:', e); }
     try {
       g.__wbindgen_start();
       setProgress(100, '游戏已退出。');
