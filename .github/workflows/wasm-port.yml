@@ -23,6 +23,9 @@ jobs:
     timeout-minutes: 120
     env:
       RUSTC_BOOTSTRAP: '1'
+      # Content-root stamp: pin the exe part to the build commit so the wasm
+      # boot never derives it from argv[0] (which names no file in the VFS).
+      SUNRISE_COMMIT: ${{ github.sha }}
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_DEV_DEBUG: 'false'
       CARGO_PROFILE_DEV_PANIC: 'abort'

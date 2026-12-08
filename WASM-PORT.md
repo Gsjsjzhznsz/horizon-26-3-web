@@ -333,3 +333,11 @@ python3 web/patch-std.py /home/z/my-project/tools/nightly/tool/lib/rustlib/src/r
 - CI 首轮战果：**appleskin、armorhud wasm32 编译通过**；villagefolk 诚实失败（API 漂移 `world_data_files`，引擎 pin 更新后 --retry-failed 重试）；zoom 诚实失败（Horizon SDK ABI 与 sunrise-mod-api 漂移）。
 - 修过三处管线 bug：依赖键重命名（mod-api）、剪除不得被 gen_bundle 复活（build-failed 状态机）、终检前同步 wasm-builtins 回引擎树。
 
+### 卡死收网（同会话续）：卡点 = stamp() 的 `hash(current_exe())`
+- 插桩三轮逐层收窄：A0-A13/L0-L9（启动链，S2 后 S3 不出、期间 spawn w9）→ B0-B7/C0-C6（content_root_with/content_overlay 内部，C4 后死）→ D0-D6/E0-E3（resource_root_with_conditions 与 stamp 内部）。
+- **E 版现场（探针实锤）**：w7 worker 上 S1→S2→B0→C0→C1→C2→C3→C4→D0→D1→`E0 exe hash begin` 全部单次打印，之后永不输出——无重试循环、无 panic、无 JS 错误、渲染 61 FPS 活着。卡死点 = `EXE.get_or_init(|| current_exe() → fs::File::open → io::copy)`，即 **worker 线程上第一次真正的 `fs::File::open` + `OnceLock` 初始化**。
+- 根因剖析：`stamp()` 在 `build_commit()`（= `option_env!("SUNRISE_COMMIT")`）为 None 时对 current_exe 做内容哈希。补丁版 std 的 `current_exe()` 恒返回 `Ok("/sunrise-client")`——但那只是壳层 argv[0]（main.js 第 402 行），**VFS 里根本不存在这个文件**；对 worker 上这个从未走过的组合（首次 worker 侧 File::open + OnceLock get_or_init）卡死且无任何错误冒出。原生平台读真二进制没问题，所以全平台从未暴露。
+- 修：wasm32 分支完全跳过 exe 哈希——exe 部分改用 `option_env!("SUNRISE_COMMIT")`（CI 注入 `github.sha`），缺省 `wasm-web@<pkg_version>`；内容身份（inventory+表+模组声明文件）不变，壳层每部署全部缓存戳化，常量即正确根身份。原生路径原样保留（OnceLock+hash 不动）。另加 E1/E1b 梯子标记（canonicalize→resources.json read），若 worker 侧 VFS 还有下一个坑直接给出现场。
+- 教训入库：补丁版 std 给 `current_exe()` 假造 `Ok("/sunrise-client")` 是反模式——任何拿它当真路径读的代码都会踩空；后续若需 worker 侧文件读诊断，先在本地最小复现再上 CI。
+- AOT 仓 CI：fetch 限流保护 + include_str 深度修复后 appleskin/armorhud 终检 PASS；commit 步骤缺写权限已补 `permissions: contents: write`（9f4bc87），workflow 仅 dispatch 触发，待引擎修复落地后手动派发。
+

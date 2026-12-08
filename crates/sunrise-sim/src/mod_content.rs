@@ -1446,22 +1446,39 @@ fn stamp(
     // This build of the game: its commit when the build knows it, else the
     // executable's contents (once per process, not on every stamp). Contents, not size and
     // time: copies of one executable in other folders must share a root.
+    #[cfg(not(target_arch = "wasm32"))]
     static EXE: std::sync::OnceLock<std::result::Result<String, String>> =
         std::sync::OnceLock::new();
     let exe = match crate::save::level_mods::build_commit() {
         Some(commit) => commit.to_owned(),
+        // SR_WASM_PATCH: on the web the "executable" is a multi-MB wasm module
+        // behind the shell's per-deploy cache versioning, and argv[0]
+        // (`/sunrise-client`) names no file the VFS holds. Hashing it bought
+        // nothing and hung the boot worker: round 15's probe printed E0 begin
+        // exactly once and nothing ever after -- the first `fs::File::open` /
+        // `OnceLock` init on a worker became the boot's last line. Content
+        // identity below already covers the inventory, the base tables and
+        // every mod's declared files, and the shell busts caches per deploy,
+        // so a build-pinned constant is the correct exe part here.
         None => {
             #[cfg(target_arch = "wasm32")]
-            log::info!("[wasm-boot] E0 exe hash begin (current_exe)");
-            let hashed = EXE
-                .get_or_init(|| {
-                    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-                    hash(&exe).map_err(|e| e.to_string())
-                })
-                .clone()?;
-            #[cfg(target_arch = "wasm32")]
-            log::info!("[wasm-boot] E0 exe hash done");
-            hashed
+            {
+                log::info!("[wasm-boot] E0 exe hash skipped (wasm: argv[0] is not a file)");
+                match option_env!("SUNRISE_COMMIT") {
+                    Some(commit) if !commit.is_empty() => commit.to_owned(),
+                    _ => concat!("wasm-web@", env!("CARGO_PKG_VERSION")).to_owned(),
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let hashed = EXE
+                    .get_or_init(|| {
+                        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+                        hash(&exe).map_err(|e| e.to_string())
+                    })
+                    .clone()?;
+                hashed
+            }
         }
     };
     let mut parts = vec![
@@ -1470,7 +1487,13 @@ fn stamp(
     ];
     parts.push(exe);
     // The root links into the base: where it really is, not how this folder reaches it.
+    // SR_WASM_PATCH: round 15 ladder markers -- these pin down the first worker-side
+    // VFS step if the boot still stalls after the E0 skip.
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] E1 base canonicalize begin");
     let base = real_base(base)?;
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] E1b canonicalize done, resources.json read next");
     parts.push(
         String::from_utf8_lossy(&fs::read(base.join("sunrise-resources.json"))?).into_owned(),
     );
