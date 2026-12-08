@@ -90,7 +90,7 @@ const enc = new TextEncoder();
 const dec = new TextDecoder('utf-8', { fatal: false });
 
 const workers = [];
-const workerUrl = new URL('./worker.js?v=90f32557670e68eb', import.meta.url).href;
+const workerUrl = new URL('./worker.js?v=d5907abfb375f8f4', import.meta.url).href;
 // 线程生成控制块：worker 内的嵌套 spawn（资源加载的并行步骤）经消息请求页面
 // 创建 Worker，请求方在共享控制块上原子等待应答。布局：tid*2=请求位，tid*2+1=应答位。
 // SharedArrayBuffer 只在跨源隔离页面可用，故在 boot() 内（共享内存创建成功后）再建。
@@ -1106,6 +1106,29 @@ default_enabled = true
       // 浏览器难以为 512MB 共享堆扩容（grow 直接 RangeError），压缩半径
       // 让启动全程留在初始堆内。桌面保持默认 12。
       const argv = IS_TOUCH ? ['/sunrise-client', '--radius', '4'] : ['/sunrise-client'];
+      // SR_R18: URL 注入引擎参数（探针/深链）。引擎解析器对未知参数直接报错，
+      // 所以白名单过滤：?srargs=--world%20Probe%20--seed%201234&radius=6 不再需要
+      // 盲点画布进世界生成，也允许把「继续上次的存档」做成链接。
+      try {
+        const SR_ARG_ALLOW = new Set(['--world', '--seed', '--radius', '--render-distance',
+          '--creative', '--test-terrain', '--world-frames', '--frames', '--width', '--height',
+          '--name', '--server', '--quickPlaySingleplayer', '--nogui', '--pregen',
+          '--dev-mod', '--smoke-report', '--benchmark', '--game-dir', '--player-dir']);
+        const raw = new URLSearchParams(location.search).get('srargs') || '';
+        const toks = raw.match(/"[^"]*"|\S+/g) || [];
+        const extra = [];
+        for (let i = 0; i < toks.length; i++) {
+          const t = toks[i].replace(/^"|"$/g, '');
+          if (SR_ARG_ALLOW.has(t)) {
+            extra.push(t);
+            const nx = toks[i + 1];
+            if (nx && !nx.startsWith('--')) { extra.push(nx.replace(/^"|"$/g, '')); i++; }
+          } else if (t.startsWith('--')) {
+            logLine('[壳] srargs 白名单外参数已丢弃: ' + t);
+          }
+        }
+        if (extra.length) { logLine('[壳] srargs 注入: ' + extra.join(' ')); argv.push(...extra); }
+      } catch (e) { logLine('[壳] srargs 解析失败: ' + e); }
       const args = argv.join('\0') + '\0';
       const a = seedStr(g, args);
       g.sr_args_seed(a.p, a.n);

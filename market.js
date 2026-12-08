@@ -18,7 +18,14 @@
 (function () {
     const $ = (id) => document.getElementById(id);
     const MRD = "https://api.modrinth.com/v2";
-    const SUN_REG_URLS = ["https://sunrise-org.github.io/sunrise-mods/v2/index.json"];
+    // Sunrise 注册表：sunrise-aot-mods（本仓库 AOT 构建的内置模组 + 内容模组镜像）优先，
+    // 同源镜像零 CORS；raw / jsdelivr 直连备用；上游 sunrise-org 兜底。
+    const SUN_REG_URLS = [
+        "market/registry/index.json",
+        "https://raw.githubusercontent.com/Gsjsjzhznsz/sunrise-aot-mods/main/registry/index.json",
+        "https://cdn.jsdelivr.net/gh/Gsjsjzhznsz/sunrise-aot-mods@main/registry/index.json",
+        "https://sunrise-org.github.io/sunrise-mods/v2/index.json",
+    ];
     const MK_REG_URLS = [
         "https://horizon-rust.github.io/horizon-mods/index.json",
         "https://cdn.jsdelivr.net/gh/horizon-rust/horizon-mods@main/index.json",
@@ -263,6 +270,8 @@
                 slug: String(p.slug || p.id || ""),
                 modid: String(p.mod || p.slug || ""),
                 kind,
+                delivery: String(p.delivery || ""),
+                state: String(p.state || ""),
                 name: String(p.name || p.slug || ""),
                 author: (p.authors || []).join(", "),
                 desc: String(p.summary || ""),
@@ -391,9 +400,20 @@
     function installEntry(en, v) {
         const F = globalThis.SRFiles;
         if (!F) { toast("游戏文件系统未就绪"); return; }
+        if (en.delivery === "builtin") {
+            // AOT 内置通道：代码已编进引擎 wasm（随 wasm 构建分发），安装=写启用列表。
+            const id = en.modid || en.slug || "";
+            status("启用内置模组 " + en.name + "（AOT 已编译进引擎，无需下载）…");
+            F.enable(id).then(() => {
+                status("已启用 " + en.name + "（内置通道）—— 点「重启游戏」生效");
+                toast("内置模组已启用:重启游戏生效");
+                refreshInstalled(); render();
+            }).catch((e) => { prog(null); status("启用失败:" + e); });
+            return;
+        }
         if (en.kind !== "mod" && en.kind !== "content") {
-            status("原生 Rust 模组只能由桌面启动器编译加载,网页版装不了:" + en.name);
-            toast("原生模组网页版装不了(需要桌面启动器编译)");
+            status("源码已收录，但该模组的 wasm AOT 编译还没通过，网页版暂不能装:" + en.name);
+            toast("待引擎适配(AOT 未过)，暂不能装");
             return;
         }
         const rm = resolveModUrls(en, v);
@@ -520,7 +540,8 @@
             body.style.flex = "1";
             body.innerHTML = '<div class="sr-mk-name">' + esc(v.n) + '</div><div class="sr-mk-sub">' +
                 (v.size ? fmtBytes(v.size) + " · " : "") + (v.sum ? "带校验和" : "无校验和") + (v.published ? " · " + v.published.slice(0, 10) : "") + '</div>';
-            const b = mkBtn("安装", () => installEntry(en, v));
+            const b = mkBtn(en.delivery === "builtin" ? "启用" :
+                (en.kind === "native-mod" ? "不可装" : "安装"), () => installEntry(en, v));
             row.appendChild(body); row.appendChild(b);
             d.appendChild(row);
         });

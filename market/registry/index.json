@@ -1,0 +1,187 @@
+{
+ "schema": 2,
+ "generated": "2026-12-08T10:41:57.403304+00:00",
+ "source": "Gsjsjzhznsz/sunrise-aot-mods",
+ "categories": [
+  {
+   "id": "aot-ok",
+   "name": "AOT 已编译（装了就能用）"
+  },
+  {
+   "id": "content",
+   "name": "内容模组（数据）"
+  },
+  {
+   "id": "aot-pending",
+   "name": "源码收录 · 待 wasm 适配"
+  }
+ ],
+ "projects": [
+  {
+   "slug": "appleskin",
+   "mod": "appleskin",
+   "kind": "mod",
+   "delivery": "builtin",
+   "name": "AppleSkin",
+   "authors": [
+    "squeek502",
+    "Jorungandr",
+    "arismoko"
+   ],
+   "summary": "Shows what the food in your hand restores, your saturation and exhaustion on the HUD, and the hunger and saturation of foods in their tooltips.",
+   "description": "Shows what the food in your hand restores, your saturation and exhaustion on the HUD, and the hunger and saturation of foods in their tooltips.\n\n已 AOT 编译进引擎 wasm（内置通道）：安装即写启用列表，重启游戏后生效，无需下载。",
+   "homepage": "https://github.com/arismoko/horizon-rust-mods",
+   "categories": [
+    "aot-ok"
+   ],
+   "downloads": 0,
+   "releases": [
+    {
+     "version": "0.3.6",
+     "published": "2026-12-07T17:06:51.596963+00:00",
+     "file": {
+      "url": "",
+      "sha256": "4419cfebe00eea82ccb78c48be1f0250da347f5151351ae413ba033609a1cbce",
+      "size": 1481259
+     }
+    }
+   ]
+  },
+  {
+   "slug": "armor-hud",
+   "mod": "armorhud",
+   "kind": "mod",
+   "delivery": "builtin",
+   "name": "Armor HUD",
+   "authors": [
+    "BerdinskiyBear",
+    "uku",
+    "arismoko"
+   ],
+   "summary": "A vanilla-style widget beside the hotbar that shows your worn armour, its durability and a low-durability warning.",
+   "description": "A vanilla-style widget beside the hotbar that shows your worn armour, its durability and a low-durability warning.\n\n已 AOT 编译进引擎 wasm（内置通道）：安装即写启用列表，重启游戏后生效，无需下载。",
+   "homepage": "https://github.com/arismoko/sunrise-ports",
+   "categories": [
+    "aot-ok"
+   ],
+   "downloads": 0,
+   "releases": [
+    {
+     "version": "0.5.5",
+     "published": "2026-12-07T17:07:43.115714+00:00",
+     "file": {
+      "url": "",
+      "sha256": "585be6758bf01dab0e669ab13488318e16ecbcb27ce94a51d42ba8a7dfc61586",
+      "size": 549112
+     }
+    }
+   ]
+  },
+  {
+   "slug": "jrftl",
+   "mod": "jrftl",
+   "kind": "mod",
+   "delivery": "download",
+   "name": "Just Another Rotten Flesh to Leather",
+   "authors": [],
+   "summary": "Turn rotten flesh into leather in a furnace or smoker.",
+   "homepage": "https://github.com/arismoko/sunrise-ports",
+   "categories": [
+    "content"
+   ],
+   "downloads": 0,
+   "releases": [
+    {
+     "version": "0.1.1",
+     "published": "2026-11-27",
+     "file": {
+      "url": "https://github.com/arismoko/sunrise-ports/releases/download/jrftl/v0.1.1/jrftl-0.1.1.smod",
+      "sha256": "ad10de68d2e39099fa670d4dec93c17c8d51bdd85c05e9d43e6bea940f2aca31",
+      "size": 1799
+     }
+    }
+   ]
+  },
+  {
+   "slug": "macaws-trapdoors",
+   "mod": "mcwtrpdoors",
+   "kind": "mod",
+   "delivery": "download",
+   "name": "Macaw's Trapdoors",
+   "authors": [],
+   "summary": "224 trapdoors in every wood plus glass and metal, with trapdoor prints.",
+   "homepage": "https://github.com/arismoko/macaws_trapdoors",
+   "categories": [
+    "content"
+   ],
+   "downloads": 360,
+   "releases": [
+    {
+     "version": "1.1.6",
+     "published": "2026-11-23",
+     "file": {
+      "url": "https://github.com/arismoko/macaws_trapdoors/releases/download/v1.1.6/mcwtrpdoors-1.1.6.smod",
+      "sha256": "125f38e85588f7c6e22a3883b56dee2c09633a1d14809dcdf3feeafdc0254d42",
+      "size": 605667
+     }
+    },
+    {
+     "version": "1.1.9",
+     "published": "2026-11-23",
+     "file": {
+      "url": "https://github.com/arismoko/macaws_trapdoors/releases/download/v1.1.9/mcwtrpdoors-1.1.9.smod",
+      "sha256": "c753b0cf2688c9990aa0f2c156a8ce748c71916675d074d662a3084dde4b981a",
+      "size": 620500
+     }
+    },
+    {
+     "version": "1.2.0",
+     "published": "2026-11-23",
+     "file": {
+      "url": "https://github.com/arismoko/macaws_trapdoors/releases/download/v1.2.0/mcwtrpdoors-1.2.0.smod",
+      "sha256": "ebeb2d556d9306cc0d81f76ee231bbc1173859e83c25265335464bcb2dbdc831",
+      "size": 776008
+     }
+    }
+   ]
+  },
+  {
+   "slug": "villagefolk",
+   "mod": "villagefolk",
+   "kind": "native-mod",
+   "delivery": "",
+   "state": "pending",
+   "name": "Villagefolk",
+   "authors": [
+    "EAnathos"
+   ],
+   "summary": "Gives villagers individual names that persist with their world.",
+   "description": "Gives villagers individual names that persist with their world.\n\n源码已收录（sunrise 站点）。wasm AOT 编译未通过：源码未导出 hooks()/mod_hooks()（SDK 宏缺失或版本不匹配）。引擎适配后本条目自动转为可装。",
+   "homepage": "https://github.com/EAnathos/sunrise-villagefolk/releases/download/v1.0.4/villagefolk-1.0.4.smod",
+   "categories": [
+    "aot-pending"
+   ],
+   "downloads": 0,
+   "releases": []
+  },
+  {
+   "slug": "zoom",
+   "mod": "zoom",
+   "kind": "native-mod",
+   "delivery": "",
+   "state": "pending",
+   "name": "Zoom",
+   "authors": [
+    "Horizon"
+   ],
+   "summary": "Hold a key (Z by default) to zoom in; the mouse wheel changes the zoom while you hold it.",
+   "description": "Hold a key (Z by default) to zoom in; the mouse wheel changes the zoom while you hold it.\n\n源码已收录（horizon 站点）。wasm AOT 编译未通过：源码未导出 hooks()/mod_hooks()（SDK 宏缺失或版本不匹配）。引擎适配后本条目自动转为可装。",
+   "homepage": "https://github.com/horizon-rust/horizon-mods/tree/main/native/zoom",
+   "categories": [
+    "aot-pending"
+   ],
+   "downloads": 0,
+   "releases": []
+  }
+ ]
+}
