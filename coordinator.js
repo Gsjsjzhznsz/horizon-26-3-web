@@ -62,6 +62,7 @@ setInterval(() => {
 function telSnapshot() {
   if (!telAddr || !mem || !telSlots) return '';
   try {
+    const memMB = Math.round(mem.buffer.byteLength / 1048576);
     const u = new Uint32Array(mem.buffer, telAddr, telSlots * 3);
     const parts = [];
     for (let i = 0; i < telSlots; i++) {
@@ -69,7 +70,8 @@ function telSnapshot() {
       if (!ph && !fs && !ml) continue;
       parts.push(`w${i}=${PH_NAMES[ph] || 'ph' + ph}/fs${fs}/ml${ml}`);
     }
-    return parts.slice(0, 20).join(' ');
+    const head = `mem=${memMB}MB `;
+    return head + parts.slice(0, 24).join(' ');
   } catch { return ''; }
 }
 
