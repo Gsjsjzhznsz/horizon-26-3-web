@@ -49,6 +49,7 @@ WANTED = [
     ("__wasm_init_tls", 0x00, "__wasm_init_tls"),
     ("__wasm_init_memory", 0x00, "__wasm_init_memory"),
     ("main", 0x00, "main"),
+    ("sr_alloc_snapshot", 0x00, "sr_alloc_snapshot"),
     ("sr_args_seed", 0x00, "sr_args_seed"),
     ("sr_env_cwd", 0x00, "sr_env_cwd"),
     ("sr_env_seed", 0x00, "sr_env_seed"),
@@ -75,7 +76,7 @@ MUST_EXIST = [
     "sr_tls_alloc", "sr_stack_base", "sr_stack_size", "sr_thread_entry",
     "sr_seed_alloc", "sr_seed_free", "sr_vfs_seed_file", "sr_vfs_seed_dir",
     "sr_vfs_seed_sealed", "sr_vfs_dump", "sr_env_seed", "sr_args_seed",
-    "sr_env_cwd",
+    "sr_env_cwd", "sr_alloc_snapshot",
 ]
 
 

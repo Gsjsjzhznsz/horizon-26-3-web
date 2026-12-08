@@ -17,6 +17,7 @@ rustflags = [
   '-C', 'link-arg=--export=sr_stack_base',
   '-C', 'link-arg=--export=sr_stack_size',
   '-C', 'link-arg=--export=sr_thread_stack',
+  '-C', 'link-arg=--export=sr_alloc_snapshot',
   '-C', 'link-arg=--export=sr_seed_alloc',
   '-C', 'link-arg=--export=sr_seed_free',
   '-C', 'link-arg=--export=sr_vfs_seed_file',
