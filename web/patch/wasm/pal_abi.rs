@@ -258,7 +258,13 @@ pub fn current_tid() -> u32 {
 
 /// Spawn a thread: claim a slot, stash the boxed init, ask the host to start a
 /// Worker that will call `sr_thread_entry(tid)`.
+// SR_WASM_PATCH: raw stdout trace for spawn liveness (std has no log facade).
+fn spawn_trace(msg: &str) {
+    host_write(1, msg.as_bytes());
+}
+
 pub fn spawn_thread(stack: usize, init: Box<crate::thread::ThreadInit>) -> io::Result<u32> {
+    spawn_trace("[wasm-std] spawn_thread enter\n");
     // SR_WASM_PATCH: honor the caller's stack size. Threads asking for more
     // than a pool slot get a dedicated heap block (freed at join); the global
     // allocator is thread-safe (dlmalloc behind a global lock under atomics).
@@ -269,6 +275,9 @@ pub fn spawn_thread(stack: usize, init: Box<crate::thread::ThreadInit>) -> io::R
     } else {
         crate::ptr::null_mut()
     };
+    if stack > WORKER_STACK_SIZE {
+        spawn_trace("[wasm-std] stack heap alloc ok\n");
+    }
     if stack > WORKER_STACK_SIZE && heap.is_null() {
         // SR_WASM_PATCH: a specific reason beats the bare platform-unsupported
         // error: the crash report can tell a memory-starved device (stack
@@ -284,7 +293,9 @@ pub fn spawn_thread(stack: usize, init: Box<crate::thread::ThreadInit>) -> io::R
             SLOTS[i].stack_base.store(heap as usize, Ordering::Release);
             SLOTS[i].stack_size.store(if heap.is_null() { 0 } else { stack }, Ordering::Release);
             let tid = (i + 1) as u32;
+            spawn_trace("[wasm-std] slot claimed, host handshake next\n");
             let r = unsafe { sr_thread_spawn(tid) };
+            spawn_trace("[wasm-std] host handshake returned\n");
             if r == 0 {
                 return Ok(tid);
             }

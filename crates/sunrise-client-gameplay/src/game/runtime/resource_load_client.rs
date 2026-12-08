@@ -569,11 +569,17 @@ pub fn load_resources_for_mods_with_limit(
         let worker_client_res = client_res_slot.clone();
         let rest_progress = progress.clone();
         let progress = progress.clone();
+        #[cfg(target_arch = "wasm32")]
+        log::info!("[wasm-boot] R0 rest-loader spawn begin (8MiB stack alloc + host handshake next)");
         let handle = std::thread::Builder::new()
             .stack_size(sunrise_threads::GAME_THREAD_STACK_BYTES)
             .name("world-rest-loader".into())
             .spawn(move || {
+                #[cfg(target_arch = "wasm32")]
+                log::info!("[wasm-boot] R2 rest thread entry");
                 let _step = startup::step("rest");
+                #[cfg(target_arch = "wasm32")]
+                log::info!("[wasm-boot] R3 load_world_rest begin");
                 let rest = crate::game::client_side::world_rest::load_world_rest(
                     &resource_root,
                     &conditions,
@@ -609,6 +615,8 @@ pub fn load_resources_for_mods_with_limit(
                 write_prepared_files(vanilla_root);
                 Ok(())
             })?;
+        #[cfg(target_arch = "wasm32")]
+        log::info!("[wasm-boot] R1 rest-loader spawned ok");
         Some(WorldRestLoader {
             progress: rest_progress,
             handle,

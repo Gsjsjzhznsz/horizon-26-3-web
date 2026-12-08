@@ -84,6 +84,8 @@ pub fn load_world_rest<P: RestPresentation + Sync>(
     validate_entity_part_state: bool,
     presentation: &P,
 ) -> Result<(WorldRest, P::Output)> {
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] R4 rest common begin (DataStore load next)");
     let root = resource_root.prepared();
     let facts = resources.facts();
     let biomes = resources.biomes();
@@ -98,6 +100,8 @@ pub fn load_world_rest<P: RestPresentation + Sync>(
             &content,
         ]));
     let files = store.files.into_iter().collect::<Vec<_>>();
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] R4b DataStore loaded files={} (load_items next)", files.len());
     let overlay = &sunrise_world::loot::PackOverlay {
         conditions,
         files: &files,
