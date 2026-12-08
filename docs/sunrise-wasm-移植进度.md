@@ -213,3 +213,11 @@ python3 web/patch-std.py /home/z/my-project/tools/nightly/tool/lib/rustlib/src/r
 - **registry 数据闭环**：registry/index.json 412 项目全量收录（54 builtin「装了就能用」+ 358 aot-pending「源码收录·待 wasm 适配」，categories 三分类）——商店（main.js registry v2 指向本仓）首次有真实可装数据。
 - **API 漂移统计（224 个失败模组的错误模式）**：E0308 类型签名漂移 70、E0599 方法缺失/更名 44、E0053 hook trait 签名不符 29、E0609/E0614 字段变化/私有化 42、E0046 trait 新增方法 23、E0433 模块缺失 14、E0593/E0061 参数个数 10——**SDK compat 层可机械消化约 100 个**（E0046 加 default impl、E0614 恢复 pub、E0053 旧签名 alias trait），E0308 的 70 个需逐点对齐引擎 API 演进，是下一轮的模组扩容主战场。
 - 工具链恢复脚本 scripts/restore_toolchain.sh（rustup+nightly+rust-src+std 补丁一役完成，装项目内持久目录 tools/）；cargo registry/src 陈旧解包对 nightly 1.101 是硬伤（`failed to find X in path source` 内部错误），恢复环境后必须整目录挪走重建。
+
+### 第十八轮终局（r18g 部署 + r18h 探针）：堆 463MB→4046MB（×8.7），数据结构内存成最终 boss
+- **wasm CI（2f15dff6）构建成功**：54 个 AOT 模组进二进制 + initial-memory=4294901760 新链接参数。防回退部署（gh-pages d4a48b9 + 嵌套副本清理 456d842，组装脚本 market 目录先删后拷）；壳层 NATIVE_MOD_MANIFESTS 播种 54 AOT 模组清单（合计 57 = 54 + core 三件）。
+- **全局段取证**（read_heap_syms.py）：部署 wasm 的 9 个全局里 [2][3][4]=49MB 附近（__heap_base=数据段末），__heap_end 为 linker-synthesized（llvm D136110 已合入 nightly）=**initial-memory 值**——r18g 后即 4095MB ✓ 修复机制生效。
+- **r18h 探针（14 分钟窗，无 srargs）**：内存就绪 4095MB ✓；spawn 链全走栈池 ✓；**w8（startup_menu::spawn_loader 装载线程）t≈27s 起 OOM abort**（`memory allocation failed`）——但**主线程 w0 存活持续推进**（ml 计数到 2023 万 vs r18e 版 213 万，利用率 ×8.7；t=835s 仍在分配）——**不再全进程挂死**。
+- **画面进步**（final.png）：引擎 UI 完整渲染（顶栏/按钮/日志区）+ 壳层错误弹窗正常弹出（「worker w8 异常退出（内存耗尽或 abort）」+ 重试按钮）——对比旧版「Mojang 红屏卡死」体验质变。
+- **最终瓶颈定位**：boot.tar（238MB 原始）+ JSON/NBT 解析放大（8-15×）+ 54 模组注册表 ≈ >4GB——**数据结构内存是最终 boss**。第十九轮主攻：gameplay-facts.json（55MB）流式解析 + VFS 原始字节解析后 evict + serde 中间态消除（或评估 wasm64/memory64，V8 已支持 16GB）。资产装载线程 abort 后引擎不再挂死，弹窗重试按钮可用——用户体验已可接受地失败。
+- 探针工程：probe_r18h.py（OUT/PORT sed 派生时注意两处都要改；同机多实例 server 端口互斥；timeline.jsonl 'w' 模式截断旧数据——旧产物先清）。
