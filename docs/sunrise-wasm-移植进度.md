@@ -174,3 +174,22 @@ python3 web/patch-std.py /home/z/my-project/tools/nightly/tool/lib/rustlib/src/r
 - **画面实锤（t42s 截图）**：**标题屏渲染 37 FPS**（上轮 12 FPS——spawn 不再被 grow 序列化，启动快 3 倍），E1→E1b→E2→E3、D0→D6 梯子全通（上轮卡死的区间）。`mem=1069MB` 读数正常。
 - **新问题（下一轮收网）**：title 屏后 t42→47s tab 崩溃（Target crashed，workers=4/小窗口均复现）。崩溃前 console 出现 **24 个 worker 创建（其中 15+ 来自 coordinator 嵌套 spawn 路径，且无对应 wasm spawn_thread 请求）**——coordinator.js 的 `spawnPending.has(tid)`"作废重建"路径被反复触发：同 tid 反复请求 → terminate+重建循环 → 被terminate 的 worker 携带引擎状态消失 → tab 崩溃。嵌套 spawn 的 tid 复用协议（引擎 slot 回收 vs 协调器 spawnPending 生命周期）是下轮的精确打击点。
 - 沙箱环境注意：探针 nohup 后台进程会被静默回收（前后 4 次），`setsid + disown` 可脱离进程组存活；TextDecoder 不能 decode SAB 视图；page.screenshot 对崩溃页面返回 "Target crashed"。
+
+## 第十八轮（2026-12-08 下午）：世界生成冻结取证升级 + 商店改指向 sunrise-aot-mods + 400+ 模组批量管线
+
+**用户三问**：① sunrise-aot-mods 仓库去哪了、商店为何不指向它；② 要几百个模组，得批量；③ 生成世界到 Mojang 红屏卡死。
+
+### 商店指向与批量管线（①②）
+- **商店现状**：gh-pages market.js（v19.2 移植）指向上游 `sunrise-org.github.io/sunrise-mods/v2/index.json` + `horizon-rust.github.io/horizon-mods`——自建 AOT 仓（Gsjsjzhznsz/sunrise-aot-mods，第十五轮建成）从未接进商店；原生 Rust 模组在 store 里直接被拒（"网页版装不了"）。
+- **注册表发布器** `tools/publish_registry.py`：sites.json（上游 148 sunrise + 306 horizon）+ status.json（AOT 构建状态）+ bundle/mods-manifest.json → `registry/index.json`（market.js v2 schema）。三类条目：**builtin（AOT 已编译，装=写启用列表，零下载）** / **download（上游内容模组，数据包直装）** / **native-mod 待适配（源码已收录、AOT 未过，可见不可装）**。
+- **market.js 改造**（patch_shell_r18.py）：SUN_REG_URLS 改为本站同源 `market/registry/index.json` + raw.githubusercontent + jsdelivr + 上游兜底；parseV2 透传 delivery/state；installEntry 新增 **builtin 分支**（F.enable 写 sunrise-mods.txt，无需下载）；版本行按钮按交付方式区分（启用/安装/不可装）。
+- **批量扩容**：mods.json 412 条准入（sunrise 148 + horizon 264 去重，跨站重名保留 sunrise 源）；fetch_mods.py 线程池并行 + 部分失败容错（needs 链不再被个别失败打断）；build_check.py 从逐模组串行 check 改 **一次 cargo 带全部 -p 批量检查**（std 与公共依赖只编译一次，失败 crate 从 `could not compile` 行归属；终检里"单飞能过、合表炸"的模组点名再剪，最多 3 轮）；CI 超时 fetch 120 / build 300。
+- **首轮批量实锤（run 48043990214）**：fetch OK；build **363 全败**——两站同模组 package.name 撞车（appleskin vs appleskin_hzn 同名 mod-appleskin）→ workspace 成员 duplicate key → 整个 cargo 图加载失败。修复：gen_bundle 按 **package.name + mod id 双重去重**（站点优先 sunrise：SDK 直连少一层 alias shim），1761ac3。重派发中。
+- **engine 消费链补齐**：wasm-port.yml 新增 "Consume AOT mods bundle" 步骤（拉 sunrise-aot-mods bundle → mods 进 extras/mods/ → wasm-builtins 表替换）——此前 aot.yml 注释声称"引擎 CI 消费 bundle"但引擎侧从未实现，AOT 模组编出来也进不了 wasm。AOT_TOKEN 缺失时优雅跳过（core 三件套不变）。
+
+### 世界生成冻结取证（③）
+- **srargs 深链参数注入**（main.js）：URL `?srargs=--world%20Probe18%20--seed%20181818` 白名单过滤后追加引擎 argv——探针不再盲点画布，`--world` 启动即进世界生成，确定性复现用户现场。
+- **r18 探针（15 分钟窗）**：spawn 链全通（w10-w18 全部 TLS 就绪+应答毫秒级，栈池生效），资产/模型加载线程在干活（w14 逐个开 .local/.../models/block/*.json），**t≈38-52s 页面主线程进入长同步段后再未返回**（page.evaluate 8s 竞速超时判定阻塞），此后 12 分钟：协调器心跳持续（console+IDB 双通道），**引擎全部线程零输出**（worker console 事件直达 CDP 也收不到任何 stdout 写入）——无 panic、无 worker 退出、无 spawn 卡受理（watchdog 零触发）。
+- **壳层可观测性三件套**（r18b/r18c 部署 gh-pages）：① 协调器存活心跳（5s，console+IndexedDB 双通道——页面冻结时 worker console 事件仍直达 CDP，监视页可读 IDB）；② 受理看门狗（受理 10s 无初始化应答 → terminate + ack(-1)，请求方不再等满 5s 且迟到 Worker 不复活）；③ worker stdout 遥测行（t]/b]/[slow-alloc] 前缀）额外 console 直达。
+- **引擎相位遥测（sr_tel_table）**：每 tid 三列原子 u32（相位/FS锁完成数/malloc完成数），`export_name` + wasm-ld `--export=sr_tel_table` 数据符号导出（本地最小用例验证 global 导出可行）。相位：0 run / 1 spawn / 2 fs-hold / 3 alloc / 4 park / 5 exited / 6 main-spin / 7 fs-wait。埋点：VFS lock() FsGuard（等锁/持锁/释放还原，Deref 让 24 处调用点零改动）、alloc_trace_enter/exit（分配中相位 + malloc 计数）、futex_wait（park/主线程自旋边界，CAS 恢复不覆盖内层相位）、spawn_thread/sr_thread_entry（spawn/退出）。**主线程冻结时协调器读表（原始 u32，无 wasm 调用无锁）→ 每 5s console+IDB 一行「谁在哪」**——WS 卡死类问题从此有现场。
+- 本地 wasm32 check 5m57s 全绿（补丁版 std + 引擎）。CI（6bc7c5e4）构建中；沙箱注意：rust-src 组件树被上轮验证删剩 sys/（rustup remove 撞 manifest 缺文件——按 manifest 逐文件 touch 后成功 remove+add）；cargo registry/src 陈旧解包导致 `failed to find X in path source` 假错（整目录挪走重建即愈）。
