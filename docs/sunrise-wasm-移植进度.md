@@ -154,3 +154,15 @@ python3 web/patch-std.py /home/z/my-project/tools/nightly/tool/lib/rustlib/src/r
 - 壳层：异步实例化（主线程禁 >8MB SAB 同步实例化）、glue adoptInstance 补丁（CI）、SAB 安全 decode、canvas 随窗口缩放。
 - CI（GitHub Actions wasm-port.yml）稳定出 release 产物；节点冒烟（web/tools/smoke.cjs）全绿（rt/fs/线程/日志/窗口期中止 134 视为通过）。
 - 交付：download/sunrise-web-站点/（壳层 + 补丁 wasm + serve.py + README）；资源经 sunrise-prepare 打 tar.gz 后在壳层拖入。
+
+## 第十七轮（2026-12-08）：malloc 栈池 + 分配心跳——冻结现场可观测化
+
+- **卡死画像收口（上轮 R5-R8 + 全量探针）**：全线冻结于 03:13:38，w13/w26 停在 `normalize()` 的两次微分配之间——纯等 dlmalloc 全局自旋锁（sys/alloc/wasm.rs 的 LOCKED.swap 死循环）；持锁线程卡在 memory.grow（Rust 官方注释点名 grow 是锁内慢操作）。spawn 风暴（w11-w28 每线程 8MiB 堆栈 → heap-backed 块走 dlmalloc → 频繁 grow）是源头。壳层 sr_exit 的 self.close() 曾让 worker 携锁无声消失，已改响亮退出（上轮）。本轮探针确认线程全部活着卡锁，非 worker 死亡。
+- **修复（pal_abi.rs，提交 99515107）**：
+  - **预留栈仓库**：main 线程 std init 时（任何 Worker 之前、单线程无竞争）一次性 `alloc(20×8MiB)` 收敛全部栈 grow，切成带版本号（高 32 位版本防 ABA）的无锁 Treiber free list。`spawn_thread` 先取池块（无锁、无 grow），`join_thread` 归还（按地址范围判断池块/dlmalloc 块）；池空或 >8MiB 回退原路径。浏览器懒提交，160MiB 不占实际内存。
+  - **分配活性追踪**：每 tid 槽表记录 in-flight alloc（enter 时间戳+大小，纯原子）；>250ms 的慢分配在锁释放后即时打印（`[slow-alloc] tid=… size=… ms=… FAILED(oom)`，手写格式化防递归分配）；OOM 失败计数。
+  - **sr_alloc_snapshot 导出**：心跳线程经同模块 extern 声明调用（wasm-ld 本地解析，无 JS import），绕开 std stability 公开面（直接 pub mod 会撞 E0603 私有模块 + missing stability）。
+  - 心跳线程（entry.rs，64KiB 栈走 1MiB 静态池）：每 2s 打印 `[hb] up=… | tid=13 sz=8388608 for=2310ms | mem=…KiB slow=… fail=…`——冻结现场从此留在日志里。
+- **关键教训（vendor 补丁陷阱）**：build-std 从 **cargo registry**（非 rust-src 的 library/vendor）解析 vendor crate——本地与 CI 均如此，vendor 目录补丁永不编译（本地验证：registry 的 dlmalloc wasm.rs 无标记而 sysroot 有；dlmalloc rmeta hash 不变）。放弃 vendor 补丁，grow 观测全部移到 std 侧：`wasm32::memory_size(0)` 内存水位 + alloc 失败计数，效果等同（大分配水位跳变 + FAILED 报告）。
+- **校验闭环（verify-std-patch.sh 入 /home/z/my-project/scripts/）**：reset rust-src → 重打补丁 → 源码标记断言 → std-only `cargo check`（-Z build-std，flags 与 CI 一致）→ **rlib 内 'stack arena reserved' 标记确认**。注意两坑：cargo 缓存不感知 sysroot 源码变化（必须验产物而非信 check 通过）；脚本 `set -o pipefail` 下 `strings|grep -q` 的 SIGPIPE 陷阱（grep 提前退出杀 strings，管道假失败——用临时文件）。
+- CI run 48016030122（99515107）构建中；产物防回退部署（deploy_wasm_safe.sh：永远从远端 gh-pages 最新检出、只换 out/ wasm 与 main.js 版本戳、保留 v19.2 清单播种）后跑 probe-r17-pool.js 验证 arena reserved / spawn-from-arena / 心跳 / rest-ready。
