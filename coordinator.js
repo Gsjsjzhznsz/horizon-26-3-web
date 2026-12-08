@@ -16,6 +16,11 @@
 'use strict';
 
 let mod = null, mem = null, ctrl = null, workerUrl = '';
+// SR_R18C: 线程相位表（wasm sr_tel_table 数据导出的地址）。
+// 每 tid 三列 u32：[相位, FS锁完成数, malloc完成数]。相位：
+// 0=run 1=spawn 2=fs-hold 3=alloc 4=park 5=exited 6=main-spin 7=fs-wait
+let telAddr = 0, telSlots = 0;
+const PH_NAMES = ['run', 'spawn', 'fs-hold', 'alloc', 'park', 'exited', 'main-spin', 'fs-wait'];
 const spawnPending = new Set();  // tid：已受理、等待初始化应答
 const spawnWorkers = new Map();  // tid -> { w, port, t0 }（超时取消时终止迟到的 Worker）
 
@@ -46,10 +51,27 @@ function idbWrite(t, line) {
 }
 setInterval(() => {
   const t = Math.round((Date.now() - T0) / 1000);
-  const line = `[壳·协调] 心跳 t=${t}s pending=${spawnPending.size} 监控中=${spawnWorkers.size}`;
+  const tel = telSnapshot();
+  const line = `[壳·协调] 心跳 t=${t}s pending=${spawnPending.size} 监控中=${spawnWorkers.size}${tel ? ' | ' + tel : ''}`;
   try { console.log(line); } catch { /* 通道尽空 */ }
   idbWrite(t, line);
 }, 5000);
+
+// SR_R18C: 相位表快照。视图每次现建（memory.grow 会让旧视图脱钩）；
+// 纯读原子列，无 wasm 调用、无锁——主线程冻结时照样可读。
+function telSnapshot() {
+  if (!telAddr || !mem || !telSlots) return '';
+  try {
+    const u = new Uint32Array(mem.buffer, telAddr, telSlots * 3);
+    const parts = [];
+    for (let i = 0; i < telSlots; i++) {
+      const ph = u[i * 3], fs = u[i * 3 + 1], ml = u[i * 3 + 2];
+      if (!ph && !fs && !ml) continue;
+      parts.push(`w${i}=${PH_NAMES[ph] || 'ph' + ph}/fs${fs}/ml${ml}`);
+    }
+    return parts.slice(0, 20).join(' ');
+  } catch { return ''; }
+}
 
 // 受理看门狗：受理超 10s 无初始化应答 → 终止迟到 Worker + ack(-1)。
 setInterval(() => {
@@ -164,6 +186,8 @@ self.onmessage = (e) => {
     mem = d.memory || null;
     ctrl = d.ctrl || null;
     workerUrl = d.workerUrl || '';
+    telAddr = d.telAddr || 0;
+    telSlots = d.telSlots || 0;
     relay('[壳·协调] 嵌套 spawn 协调器就绪（页面被引擎自旋阻塞时也能受理）');
     return;
   }

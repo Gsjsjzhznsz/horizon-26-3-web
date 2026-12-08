@@ -71,6 +71,11 @@ self.onmessage = async (e) => {
       const bytes = new Uint8Array(memory.buffer, ptr, len).slice();
       let s = new TextDecoder().decode(bytes);
       if (len > 4096) s = `${s.slice(0, 200)}…（二进制/超长写入已截断：${len} 字节 fd=${fd}）`;
+      // SR_R18C: 遥测行（t] 相位表 / b] 分配心跳 / [slow-alloc]）额外 console——
+      // worker 的 console 事件在页面主线程被引擎冻结时仍直达 CDP，探针可用。
+      if (s.startsWith('t]') || s.startsWith('b]') || s.startsWith('[slow-alloc]')) {
+        try { console.log(s.trimEnd()); } catch { /* 尽力而为 */ }
+      }
       log(s);
       return len;
     },

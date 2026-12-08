@@ -875,7 +875,11 @@ async function boot() {
       spawnCoordinator.onerror = (e) => {
         logLine(`[壳] 协调器错误：${e.message}（嵌套 spawn 将退化为 5s 超时 + inline 回退）`);
       };
-      spawnCoordinator.postMessage({ type: 'init', module, memory, ctrl: spawnCtrl, workerUrl });
+      // SR_R18C: 线程相位表地址（wasm 数据导出 sr_tel_table，每 tid 三列
+      // u32：相位/FS锁完成数/malloc完成数）。协调器心跳读它——主线程冻结时
+      // 「谁在哪」照样可观测。旧 wasm 无导出时保持 0（协调器跳过）。
+      const telAddr = g.sr_tel_table ? g.sr_tel_table.value : 0;
+      spawnCoordinator.postMessage({ type: 'init', module, memory, ctrl: spawnCtrl, workerUrl, telAddr, telSlots: 33 });
       window.SRCoordinator = spawnCoordinator;
     } catch (err) {
       console.warn('[壳] spawn 协调器创建失败，退回页面仲裁（嵌套 spawn 在主线程 join 期间会饿死）', err);
