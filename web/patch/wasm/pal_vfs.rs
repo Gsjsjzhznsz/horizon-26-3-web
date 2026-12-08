@@ -43,7 +43,7 @@ struct Fd {
     append: bool,
 }
 
-struct Fs {
+pub(crate) struct Fs {
     nodes: HashMap<u64, Node>,
     by_path: HashMap<PathBuf, u64>,
     fds: Vec<Option<Fd>>,
@@ -58,10 +58,45 @@ impl Fs {
 
 static FS: OnceLock<Mutex<Fs>> = OnceLock::new();
 
-fn lock() -> crate::sync::MutexGuard<'static, Fs> {
-    FS.get_or_init(|| Mutex::new(Fs::empty()))
+// SR_R18: 相位守卫——lock() 期间线程相位 = PH_FS_WAIT(等锁)/PH_FS_HOLD(持锁)，
+// 释放后恢复。Deref/DerefMut 让既有 24 处 `let fs = lock()` 调用点零改动。
+// 每次 lock 完成即 fs 计数 +1（活着 = 计数前进；冻结 = 计数停走 + 相位点名）。
+pub(crate) struct FsGuard {
+    inner: Option<crate::sync::MutexGuard<'static, Fs>>,
+    tid: u32,
+    before: u32,
+}
+
+impl core::ops::Deref for FsGuard {
+    type Target = Fs;
+    fn deref(&self) -> &Fs {
+        self.inner.as_ref().expect("FsGuard inner gone")
+    }
+}
+
+impl core::ops::DerefMut for FsGuard {
+    fn deref_mut(&mut self) -> &mut Fs {
+        self.inner.as_mut().expect("FsGuard inner gone")
+    }
+}
+
+impl Drop for FsGuard {
+    fn drop(&mut self) {
+        let g = self.inner.take();
+        drop(g); // 先真正释放互斥，再把相位还原到进锁前
+        abi::phase_restore_to(self.tid, self.before);
+        abi::fs_op_done(self.tid);
+    }
+}
+
+fn lock() -> FsGuard {
+    let tid = abi::current_tid();
+    let before = abi::phase_enter(tid, abi::PH_FS_WAIT);
+    let g = FS.get_or_init(|| Mutex::new(Fs::empty()))
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(|e| e.into_inner());
+    abi::phase_set(tid, abi::PH_FS_HOLD);
+    FsGuard { inner: Some(g), tid, before }
 }
 
 fn now_ms() -> u64 {

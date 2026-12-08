@@ -331,6 +331,95 @@ fn is_reserved_block(block: *mut u8) -> bool {
 use crate::sync::atomic::AtomicU64;
 
 const TRACE_TIDS: usize = MAX_THREADS + 1; // tid 0 (main) .. MAX_THREADS
+
+// ---------------------------------------------------------------------------
+// SR_R18: 线程相位遥测 —— 冻结现场「谁在哪」可观测（无引擎线程版）。
+//
+// 第十八轮实锤：世界加载收尾时页面主线程进入长同步段（≥5 分钟零输出），
+// 各 worker 也全部静默，而协调器心跳仍在 —— 现场缺的就是「每个线程卡在哪」。
+// 本表每 tid 三列（相位 / FS 锁完成数 / malloc 完成数），由各方在关键边界
+// 原子更新：
+//   - 相位：0 运行·未知 1 spawn中 2 持FS锁 3 分配中 4 park等待(futex)
+//           5 已退出 6 主线程futex自旋 7 等FS锁
+//   - 计数：线程活着就前进；冻结 = 计数停走 + 相位点名。
+// 表本体用 export_name 链到 `sr_tel_table`，wasm-port.yml 加
+// `--export=sr_tel_table` 导出数据符号（i32 地址全局）；JS 壳层把地址交给
+// 协调器 Worker——它不跑 wasm、主线程冻结时照样活着，每 5s 读原始 u32 打
+// console + IDB，探针全程可见。
+pub const PH_RUN: u32 = 0;
+pub const PH_SPAWNING: u32 = 1;
+pub const PH_FS_HOLD: u32 = 2;
+pub const PH_ALLOC: u32 = 3;
+pub const PH_PARK: u32 = 4;
+pub const PH_EXITED: u32 = 5;
+pub const PH_MAIN_SPIN: u32 = 6;
+pub const PH_FS_WAIT: u32 = 7;
+
+#[unsafe(export_name = "sr_tel_table")]
+pub static THREAD_TEL: [AtomicU32; TRACE_TIDS * 3] = {
+    #[allow(clippy::declare_interior_mutable_const)]
+    const Z: AtomicU32 = AtomicU32::new(0);
+    [Z; TRACE_TIDS * 3]
+};
+
+static PHASE_PREV_ALLOC: [AtomicU32; TRACE_TIDS] = {
+    #[allow(clippy::declare_interior_mutable_const)]
+    const Z: AtomicU32 = AtomicU32::new(0);
+    [Z; TRACE_TIDS]
+};
+static PHASE_PREV_FUTEX: [AtomicU32; TRACE_TIDS] = {
+    #[allow(clippy::declare_interior_mutable_const)]
+    const Z: AtomicU32 = AtomicU32::new(0);
+    [Z; TRACE_TIDS]
+};
+
+fn tel(phase: u32, tid: u32) -> &'static AtomicU32 {
+    &THREAD_TEL[trace_slot(tid) * 3 + (phase as usize).min(2)]
+}
+
+pub fn phase_set(tid: u32, ph: u32) {
+    tel(0, tid).store(ph, Ordering::Relaxed);
+}
+
+fn phase_swap(tid: u32, ph: u32) -> u32 {
+    tel(0, tid).swap(ph, Ordering::Relaxed)
+}
+
+/// 进入相位并返回原相位（调用方自己保存、退出时 phase_restore_to 还原）。
+/// FsGuard 等自持链路的守卫用这个；alloc/futex 用各自 PREV 槽。
+pub fn phase_enter(tid: u32, ph: u32) -> u32 {
+    phase_swap(tid, ph)
+}
+
+fn phase_cas_restore(tid: u32, expected: u32, prev: u32) {
+    let _ = tel(0, tid).compare_exchange(expected, prev, Ordering::Relaxed, Ordering::Relaxed);
+}
+
+pub fn phase_restore_to(tid: u32, prev: u32) {
+    tel(0, tid).store(prev, Ordering::Relaxed);
+}
+
+/// futex 边界：ph = PH_PARK（worker）或 PH_MAIN_SPIN（主线程）。返回前相位由
+/// 调用方（补丁版 sync/futex）在退出时回传给 phase_futex_exit。
+pub fn phase_futex_enter(tid: u32, ph: u32) -> u32 {
+    let prev = phase_swap(tid, ph);
+    PHASE_PREV_FUTEX[trace_slot(tid)].store(prev, Ordering::Relaxed);
+    prev
+}
+
+pub fn phase_futex_exit(tid: u32) {
+    let prev = PHASE_PREV_FUTEX[trace_slot(tid)].load(Ordering::Relaxed);
+    phase_cas_restore(tid, PH_PARK, prev);
+    phase_cas_restore(tid, PH_MAIN_SPIN, prev);
+}
+
+pub fn fs_op_done(tid: u32) {
+    tel(1, tid).fetch_add(1, Ordering::Relaxed);
+}
+
+fn malloc_op_done(tid: u32) {
+    tel(2, tid).fetch_add(1, Ordering::Relaxed);
+}
 static ALLOC_INFLIGHT_MS: [AtomicU64; TRACE_TIDS] = {
     #[allow(clippy::declare_interior_mutable_const)]
     const Z: AtomicU64 = AtomicU64::new(0);
@@ -356,10 +445,14 @@ pub fn alloc_trace_enter(tid: u32, size: usize) {
     let s = trace_slot(tid);
     ALLOC_INFLIGHT_SIZE[s].store(size as u64, Ordering::Relaxed);
     ALLOC_INFLIGHT_MS[s].store(t0, Ordering::Release);
+    // SR_R18: 分配中相位（嵌套层保护：alloc 不递归，单槽即可）
+    PHASE_PREV_ALLOC[s].store(phase_swap(tid, PH_ALLOC), Ordering::Relaxed);
 }
 
 pub fn alloc_trace_exit(tid: u32, size: usize, ok: bool) {
     let s = trace_slot(tid);
+    malloc_op_done(tid);
+    phase_cas_restore(tid, PH_ALLOC, PHASE_PREV_ALLOC[s].load(Ordering::Relaxed));
     let t0 = ALLOC_INFLIGHT_MS[s].swap(0, Ordering::AcqRel);
     ALLOC_INFLIGHT_SIZE[s].store(0, Ordering::Relaxed);
     if !ok {
@@ -584,6 +677,7 @@ pub fn spawn_thread(stack: usize, init: Box<crate::thread::ThreadInit>) -> io::R
             SLOTS[i].stack_base.store(heap as usize, Ordering::Release);
             SLOTS[i].stack_size.store(if heap.is_null() { 0 } else { stack }, Ordering::Release);
             let tid = (i + 1) as u32;
+            phase_set(tid, PH_SPAWNING); // SR_R18: spawn 相位，worker 初始化后续期
             spawn_trace("[wasm-std] slot claimed, host handshake next\n");
             let r = unsafe { sr_thread_spawn(tid) };
             spawn_trace("[wasm-std] host handshake returned\n");
@@ -648,6 +742,7 @@ pub extern "C" fn sr_thread_entry(tid: u32) {
     let init = unsafe { Box::from_raw(p) };
     let f = init.init();
     f();
+    phase_set(tid, PH_EXITED); // SR_R18: 线程体结束
     SLOTS[tid as usize - 1].state.store(SLOT_EXITED, Ordering::Release);
 }
 

@@ -20,7 +20,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 300
     env:
       RUSTC_BOOTSTRAP: '1'
       # Content-root stamp: pin the exe part to the build commit so the wasm
@@ -31,7 +31,7 @@ jobs:
       CARGO_PROFILE_DEV_PANIC: 'abort'
       CARGO_PROFILE_DEV_DEBUG_ASSERTIONS: 'false'
       CARGO_PROFILE_DEV_OVERFLOW_CHECKS: 'false'
-      RUSTFLAGS: '--cfg getrandom_backend="wasm_js" -C target-feature=+atomics,+bulk-memory,+mutable-globals,+simd128 -C link-arg=--shared-memory -C link-arg=--import-memory -C link-arg=--max-memory=4294967296 -C link-arg=--initial-memory=536870912 -C link-arg=-zstack-size=8388608 -C link-arg=--export=__wasm_init_tls -C link-arg=--export=__tls_size -C link-arg=--export=__tls_align -C link-arg=--export=__tls_base -C link-arg=--export=__stack_pointer -C link-arg=--export=sr_thread_entry -C link-arg=--export=sr_tls_alloc -C link-arg=--export=sr_stack_base -C link-arg=--export=sr_stack_size -C link-arg=--export=sr_alloc_snapshot -C link-arg=--export=sr_seed_alloc -C link-arg=--export=sr_seed_free -C link-arg=--export=sr_vfs_seed_file -C link-arg=--export=sr_vfs_seed_dir -C link-arg=--export=sr_vfs_seed_sealed -C link-arg=--export=sr_vfs_dump -C link-arg=--export=sr_env_seed -C link-arg=--export=sr_args_seed -C link-arg=--export=sr_env_cwd'
+      RUSTFLAGS: '--cfg getrandom_backend="wasm_js" -C target-feature=+atomics,+bulk-memory,+mutable-globals,+simd128 -C link-arg=--shared-memory -C link-arg=--import-memory -C link-arg=--max-memory=4294967296 -C link-arg=--initial-memory=536870912 -C link-arg=-zstack-size=8388608 -C link-arg=--export=__wasm_init_tls -C link-arg=--export=__tls_size -C link-arg=--export=__tls_align -C link-arg=--export=__tls_base -C link-arg=--export=__stack_pointer -C link-arg=--export=sr_thread_entry -C link-arg=--export=sr_tls_alloc -C link-arg=--export=sr_stack_base -C link-arg=--export=sr_stack_size -C link-arg=--export=sr_alloc_snapshot -C link-arg=--export=sr_tel_table -C link-arg=--export=sr_seed_alloc -C link-arg=--export=sr_seed_free -C link-arg=--export=sr_vfs_seed_file -C link-arg=--export=sr_vfs_seed_dir -C link-arg=--export=sr_vfs_seed_sealed -C link-arg=--export=sr_vfs_dump -C link-arg=--export=sr_env_seed -C link-arg=--export=sr_args_seed -C link-arg=--export=sr_env_cwd'
       CARGO_PROFILE_RELEASE_LTO: 'off'
       CARGO_PROFILE_RELEASE_PANIC: 'abort'
     steps:
@@ -56,6 +56,28 @@ jobs:
         run: |
           SYSROOT="$(rustc --print sysroot)"
           python3 web/patch/patch-std.py "$SYSROOT/lib/rustlib/src/rust/library/std/src"
+
+      - name: Consume AOT mods bundle (sunrise-aot-mods)
+        env:
+          AOT_TOKEN: ${{ secrets.AOT_TOKEN }}
+        run: |
+          if [ -z "${AOT_TOKEN:-}" ]; then echo "no AOT_TOKEN secret; builtin mods stay core-only"; exit 0; fi
+          set -e
+          curl -sfL -H "Authorization: Bearer $AOT_TOKEN" \
+            "https://api.github.com/repos/Gsjsjzhznsz/sunrise-aot-mods/tarball/main" -o /tmp/aot.tgz
+          mkdir -p /tmp/aot && tar -xzf /tmp/aot.tgz -C /tmp/aot --strip-components=1
+          SRC=/tmp/aot/bundle
+          test -d "$SRC/mods" || { echo "bundle/mods missing; skip"; exit 0; }
+          N=$(ls "$SRC/mods" | wc -l)
+          echo "AOT bundle mods: $N"
+          for d in "$SRC"/mods/*/; do
+            id=$(basename "$d")
+            rm -rf "extras/mods/$id"
+            cp -R "$d" "extras/mods/$id"
+          done
+          cp "$SRC/wasm-builtins/Cargo.toml" web/wasm-builtins/Cargo.toml
+          cp "$SRC/wasm-builtins/src/lib.rs" web/wasm-builtins/src/lib.rs
+          echo "consumed $N AOT mods into web/wasm-builtins"
 
       - name: Build sunrise-client.wasm
         run: |
