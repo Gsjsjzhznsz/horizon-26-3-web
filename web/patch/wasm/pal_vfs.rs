@@ -46,13 +46,42 @@ struct Fd {
 pub(crate) struct Fs {
     nodes: HashMap<u64, Node>,
     by_path: HashMap<PathBuf, u64>,
+    // SR_R20C: 父目录 → 子代 id 索引。list_dir 旧实现遍历整个 by_path（12 万+
+    // 条目）逐条 parent() 过滤——O(全部文件) 且全程持 FS 锁；而引擎每秒轮询
+    // resourcepacks（多线程常年停在 list_dir 里）——恒定 CPU/锁搅动，手机启动
+    // 被拖慢数分钟，也是楔死线程集体冻在 list_dir 里的温床。索引后 O(子代数)。
+    by_parent: HashMap<PathBuf, Vec<u64>>,
     fds: Vec<Option<Fd>>,
     next_id: u64,
 }
 
 impl Fs {
     fn empty() -> Fs {
-        Fs { nodes: HashMap::new(), by_path: HashMap::new(), fds: Vec::new(), next_id: 1 }
+        Fs {
+            nodes: HashMap::new(),
+            by_path: HashMap::new(),
+            by_parent: HashMap::new(),
+            fds: Vec::new(),
+            next_id: 1,
+        }
+    }
+
+    /// 唯一插入口：by_path + by_parent 同步维护。
+    fn idx_insert(&mut self, path: &Path, id: u64) {
+        self.by_parent
+            .entry(parent_of(path))
+            .or_default()
+            .push(id);
+        self.by_path.insert(path.to_path_buf(), id);
+    }
+
+    /// 唯一删除口：返回被移除的 id（若存在）。
+    fn idx_remove(&mut self, path: &Path) -> Option<u64> {
+        let id = self.by_path.remove(path)?;
+        if let Some(v) = self.by_parent.get_mut(&parent_of(path)) {
+            v.retain(|&x| x != id);
+        }
+        Some(id)
     }
 }
 
@@ -266,7 +295,7 @@ fn mkdir_chain(fs: &mut Fs, path: &Path, writable: bool) -> io::Result<()> {
                 mtime_ms: now_ms(),
                 writable,
             });
-            fs.by_path.insert(acc.clone(), id);
+            fs.idx_insert(&acc, id);
         }
     }
     Ok(())
@@ -296,7 +325,7 @@ pub fn mkdir(p: &Path) -> io::Result<()> {
         mtime_ms: now_ms(),
         writable: true,
     });
-    fs.by_path.insert(path, id);
+    fs.idx_insert(&path, id);
     Ok(())
 }
 
@@ -319,7 +348,7 @@ pub fn rmdir(p: &Path) -> io::Result<()> {
         ));
     }
     fs.nodes.remove(&id);
-    fs.by_path.remove(&path);
+    let _ = fs.idx_remove(&path);
     Ok(())
 }
 
@@ -335,7 +364,7 @@ pub fn unlink(p: &Path) -> io::Result<()> {
         ));
     }
     fs.nodes.remove(&id);
-    fs.by_path.remove(&path);
+    let _ = fs.idx_remove(&path);
     Ok(())
 }
 
@@ -367,7 +396,7 @@ pub fn rename(old: &Path, new: &Path, fail_if_exists: bool) -> io::Result<()> {
         } else {
             fs.nodes.remove(&to_id);
         }
-        fs.by_path.remove(&to);
+        let _ = fs.idx_remove(&to);
     }
     let is_dir = fs.nodes[&id].is_dir;
     // rebuild descendant paths if we're moving a directory
@@ -384,8 +413,8 @@ pub fn rename(old: &Path, new: &Path, fail_if_exists: bool) -> io::Result<()> {
     } else {
         Vec::new()
     };
-    fs.by_path.remove(&from);
-    fs.by_path.insert(to.clone(), id);
+    let _ = fs.idx_remove(&from);
+    fs.idx_insert(&to, id);
     let parent = parent_of(&to);
     let name = last_name(&to);
     let node = fs.nodes.get_mut(&id).unwrap();
@@ -396,8 +425,8 @@ pub fn rename(old: &Path, new: &Path, fail_if_exists: bool) -> io::Result<()> {
         let olds = oldp.as_os_str().to_string_lossy().into_owned();
         let rest = &olds[from.as_os_str().to_string_lossy().len()..];
         let newp = format!("{}{}", to.as_os_str().to_string_lossy(), rest);
-        fs.by_path.remove(&oldp);
-        fs.by_path.insert(PathBuf::from(newp), nid);
+        let _ = fs.idx_remove(&oldp);
+        fs.idx_insert(Path::new(&newp), nid);
     }
     let _ = is_dir;
     Ok(())
@@ -539,7 +568,7 @@ pub fn open(p: &Path, spec: &OpenSpec) -> io::Result<u32> {
                 mtime_ms: now_ms(),
                 writable: true,
             });
-            fs.by_path.insert(path.clone(), id);
+            fs.idx_insert(&path, id);
             (id, false, true)
         }
     };
@@ -821,7 +850,7 @@ pub fn copy(from: &Path, to: &Path) -> io::Result<u64> {
                 mtime_ms: now_ms(),
                 writable: true,
             });
-            fs.by_path.insert(dst.clone(), id);
+            fs.idx_insert(&dst, id);
             id
         }
     };
@@ -848,8 +877,10 @@ pub fn list_dir(p: &Path) -> io::Result<Vec<(OsString, Meta)>> {
         ));
     }
     let mut out: Vec<(OsString, Meta)> = Vec::new();
-    for (k, nid) in fs.by_path.iter() {
-        if k.parent().map(|p| p == path.as_path()).unwrap_or(false) {
+    // SR_R20C: O(子代数)——旧实现遍历整个 by_path（12 万+条目）逐条 parent()
+    // 过滤且全程持 FS 锁，每秒轮询的引擎把它变成恒定搅动源。
+    if let Some(kids) = fs.by_parent.get(&path) {
+        for nid in kids {
             let n = &fs.nodes[nid];
             if is_hidden(&n.name) {
                 continue;
@@ -913,7 +944,7 @@ pub extern "C" fn sr_vfs_seed_file(pp: *const u8, plen: u32, dp: *const u8, dlen
         mtime_ms: now_ms(),
         writable: true,
     });
-    fs.by_path.insert(path, id);
+    fs.idx_insert(&path, id);
     0
 }
 
@@ -1052,7 +1083,7 @@ fn seed_tar(prefix: &OsStr, tar: &[u8]) -> io::Result<()> {
                                 mtime_ms,
                                 writable: false,
                             });
-                            fs.by_path.insert(path, id);
+                            fs.idx_insert(&path, id);
                             id
                         }
                     };
