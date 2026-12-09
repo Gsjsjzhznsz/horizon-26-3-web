@@ -262,3 +262,37 @@ python3 web/patch-std.py /home/z/my-project/tools/nightly/tool/lib/rustlib/src/r
 - gh-pages 推送注意：staging 游离 HEAD 时 `git push origin gh-pages` 推的是旧分支引用（behind 拒绝），必须 `git push origin HEAD:gh-pages`。
 - aot.yml（sunrise-aot-mods）已有 Publish registry 步骤——本轮图标管线随 CI 自动再生（icon 缓存入库，重跑零请求）。
 - 第十八轮遗留待办清账：AOT 第三次重派实为上轮已全绿（run 48090102093，54/终检 PASS）；registry 发布步骤上轮已入 aot.yml，本轮为 registry 补图标管线；`--test-terrain` 不再需要（真 OOM 修掉后原版路径可走）。
+
+## 第二十轮（r20）：D4 卡死根因修复（overlay 整树拷贝→VFS 链接标记）+ 楔死现场遥测定点
+
+### 用户两问的答案（本轮出发点）
+1. **「模组下载了没有加载」**：商店链路本身是通的（412 条 registry、54 个内容模组 builtin 通道=`写 mod.<id>:true`、id 链 bundle 目录=registry slug=编译 manifest id 全对齐、启用列表 sunrise-mods.txt 种子先于引擎启动）——真正的问题是**引擎启动本身没有完成**（见下），用户根本到不了游戏内 Mods 页/世界，自然「看不到模组加载」。次要因素：内置模组启用后需**重启游戏（刷新页面）**才生效（引擎只在启动时扫描），商店 toast 已提示。r20a 部署后启动可达标题屏，模组可见性随启动恢复。
+2. **「加载世界卡在 Mojang 红屏，但红屏不该出现，应该是加载/创建世界 UI」**：红屏是引擎的 LoadingOverlay（boot 资产装载 + 世界装载两处都会出现）；用户看到的「永久红屏」= 启动/装载收尾被分配器冻结卡死（见下）。修复后裸启动 ~10s 进事件循环、标题屏（"Sunrise — Rust-based minecraft client"）正常渲染，加载/创建世界 UI 可达。
+
+### r20 冻结取证（probe_r20_freeze：console 事件全程捕获 + 60s 截图 + 相位表）
+- **修复前（线上 r19 wasm）**：t≈36s w17 装载中途全场静默；DOM evaluate 永久挂起（主线程硬冻结）；截图成功（标题屏已渲染！）但日志停摆在 **D4 cache miss, building**。裸启动 10s 即进事件循环——引擎 boot 本体没问题，卡死在装载收尾。
+- **D4 真身**（crates/sunrise-sim/src/mod_content/load_conditions.rs `resource_root_with_conditions`，has_content=false 分支）：`Overlay::new` 把 base 资源树**逐条 link** 到 mod-content 缓存根。桌面 `link()`=`symlink`（零拷贝）；wasm32 落 `cfg(not(unix))` → `hard_link` 不受支持 → **`fs::copy` 整树回退**——171MB/7.5 万文件全量复制进 VFS。这同时解释了 r19 的「from_utf16 0xFFFFFFFF abort（.sunrise-cache/mod-content/<hash>/ 下的 D4 现建缓存副本读路径）」——abort 发生在读这些**拷贝出来的**文件时。
+- **修复（r20a，387ee991+2c48e27d）**：wasm32 `link()` 改写 ~60B 链接标记文件（`SR-LNK1\0`+绝对目标路径），`pal_vfs.rs open()` 识别并跟随（≤4 跳，POSIX 读写穿透语义）——overlay 语义与桌面 symlink 一致、成本一致；SRVD 转储不再翻倍。
+
+### r20a 部署后复跑：楔死后移 + 遥测拿到决定性证据
+- 大幅推进：装载完成（w8 fs=121298 全停 → park）、标题屏 + 游戏循环跑 400s+、live=410M 平稳——但 **t≈460s 分配器楔死复发**（全线程 alloc 相位、计数零进展、无 abort 无退出）。
+- **req= 遥测（第四列）实锤**：楔死现场全部是小分配（w0 req=16 / w15 req=4 / w10 req=32 / w11 req=67440）且 live=411M——**不是 OOM、不是巨额分配，是 dlmalloc 元数据损坏**（spinlock 持有者在 free-list 里死循环，其余线程全部自旋在 malloc 内 = PH_ALLOC）。
+- **触发者点名（相位+FS 计数）**：w15 自 t≈70 起持 FS 锁停在**单个 VFS 操作内** 390s+（fs-hold + fs 计数冻结）→ 随后分配器全线楔死。但当时不知道是哪个操作——催生 r20b 的 op 表。
+- 佐证：旧版楔死在 t≈40s（拷贝刚开始就撞上损坏态），新版活到 t≈460s——拷贝移除后触发概率大降但损坏源仍在（方差大，与 r19「140s 中招/600s 不中」一致）。
+
+### r20b（1034aa86）
+1. **sr_op_table**：每 tid 两列 [VFS 操作码, 路径 FNV 哈希]（fd 类操作 fd 编进哈希高位 0xFD00）；22 种操作全部挂 OpGuard；协调器心跳解码 `op=open#a3f2…/fd3`——下轮楔死现场直接点名卡在哪个文件操作上。
+2. **SRVD 转储瘦身**：sealed（writable=false，boot.tar.gz 资产）不再进转储。旧转储含全部 171MB 资产：序列化全程持 FS 锁、Vec 倍增拷贝 + ~175MB 连续分配——**分配器搅动的最大单一来源**；转储时日志打印 entries/bytes/skipped。用户 IndexedDB 同步瘦身（存档/引擎数据/mod-content 标记/mods.txt 全保留；资产壳层每次启动重播种）。
+3. 壳层 coordinator.js 解码 op 表；main.js 传 opAddr；wasm-port.yml RUSTFLAGS 与 .cargo/config.toml 补 `--export=sr_op_table`（config.toml 顺带补漏了 sr_tel_table——本地 check 一直没有该导出）。
+
+### 部署工程记事
+- 壳层真源已统一：repo web/shell ↔ gh-pages 双向核对（market.js 部署版含「绝对 URL 图标 + 零计数分类隐藏」已回同步 repo）；build_pages_site.sh 改从 repo 拷全部壳层（此前 coordinator.js/market.js/audio.js/sr-input.js 不在拷贝清单，靠工作副本残留——会悄悄回退旧版）。
+- 壳层版本戳机制：?v= 是全局壳层版本戳（非单文件哈希）——壳层内容变更必须换新戳（本次 ec813af1a9a020d8），否则 Fastly 600s 边缘缓存回陈旧文件。
+- gh-pages 推送再踩游离 HEAD 坑（"Everything up-to-date" 假成功）：deploy 脚本已改 `git push origin HEAD:gh-pages`。
+- 工具链重建：沙箱回收后 bin/ 全丢（只剩 rust-src），rustup-init 重装 nightly-2026-10-14 + wasm32；本地 wasm32 check 的正确姿势 = `-p sunrise-game --bin sunrise-client --no-default-features --features audio`（getrandom wasm_js feature 靠 sunrise-game 的 target-specific 依赖统一全图，-p sunrise-sim 会报 wasm_js feature 错）；build-std 只用 `std,panic_abort`（新 nightly 下 panic_immediate_abort 需真恐慌策略参数）。
+- std 补丁内不能用 `std::` 前缀（build-std 编译 std 自身时无该 crate 名）——用 `core::`。
+
+### 下轮主战
+- **分配器元数据损坏根因**（dlmalloc free-list 死循环）：候选嫌疑 = 栈池块越界写/写读路径污染 chunk 头（r19 已疑）；op 表 + req= + live= 三件套已就位，长窗探针（30min+）抓复现点。
+- 世界进入（srargs）长窗验证：r20a 后标题屏可达但世界进入尚未长测（r19 的 L0-L4 已推进到 render begin，本轮未复测）。
+- 手机（SR_PARALLELISM=1）启动时长：D4 拷贝移除后应显著缩短，待真机反馈。
