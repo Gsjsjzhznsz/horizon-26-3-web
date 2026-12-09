@@ -21,7 +21,12 @@ let mod = null, mem = null, ctrl = null, workerUrl = '';
 // 表尾两个全局字：[liveKiB, 分配失败次数]。相位：
 // 0=run 1=spawn 2=fs-hold 3=alloc 4=park 5=exited 6=main-spin 7=fs-wait
 let telAddr = 0, telSlots = 0, telStride = 4;
+// SR_R20B: VFS 操作表（每 tid 两列 [操作码, 路径哈希]，fd 类哈希高位 0xFD00）。
+let opAddr = 0;
 const PH_NAMES = ['run', 'spawn', 'fs-hold', 'alloc', 'park', 'exited', 'main-spin', 'fs-wait'];
+const OP_NAMES = ['', 'open', 'read', 'write', 'seek', 'close', 'dup', 'fd-meta', 'copy',
+  'list-dir', 'trunc', 'unlink', 'rename', 'mkdir', 'rmdir', 'exists', 'canon',
+  'lookup', 'validate', 'seed-file', 'seed-dir', 'seed-sealed', 'dump'];
 const spawnPending = new Set();  // tid：已受理、等待初始化应答
 const spawnWorkers = new Map();  // tid -> { w, port, t0 }（超时取消时终止迟到的 Worker）
 
@@ -68,6 +73,18 @@ function telSnapshot() {
     const memMB = Math.round(mem.buffer.byteLength / 1048576);
     const words = telSlots * telStride + 2;
     const u = new Uint32Array(mem.buffer, telAddr, words);
+    let ops = null;
+    if (opAddr) {
+      try { ops = new Uint32Array(mem.buffer, opAddr, telSlots * 2); } catch { ops = null; }
+    }
+    const opTxt = (code, hash) => {
+      if (!code) return '';
+      const nm = OP_NAMES[code] || 'op' + code;
+      const h = (hash & 0xFFFF0000) === 0xFD000000
+        ? 'fd' + (hash & 0xFFFF)
+        : '#' + (hash >>> 0).toString(16).padStart(8, '0');
+      return `[op=${nm}${h}]`;
+    };
     const parts = [];
     const rows = [];
     for (let i = 0; i < telSlots; i++) {
@@ -75,7 +92,8 @@ function telSnapshot() {
       const ph = u[b], fs = u[b + 1], ml = u[b + 2], req = u[b + 3];
       if (!ph && !fs && !ml && !req) continue;
       const reqTxt = req ? `/req=${req >= 1048576 ? (req / 1048576).toFixed(1) + 'M' : req}` : '';
-      parts.push(`w${i}=${PH_NAMES[ph] || 'ph' + ph}/fs${fs}/ml${ml}${reqTxt}`);
+      const oTxt = ops ? opTxt(ops[i * 2], ops[i * 2 + 1]) : '';
+      parts.push(`w${i}=${PH_NAMES[ph] || 'ph' + ph}/fs${fs}/ml${ml}${reqTxt}${oTxt}`);
       rows.push({ i, ph, fs, ml, req });
     }
     const liveKiB = u[telSlots * telStride];
@@ -236,6 +254,7 @@ self.onmessage = (e) => {
     telAddr = d.telAddr || 0;
     telSlots = d.telSlots || 0;
     telStride = d.telStride || 4;
+    opAddr = d.opAddr || 0;
     relay('[壳·协调] 嵌套 spawn 协调器就绪（页面被引擎自旋阻塞时也能受理）');
     return;
   }

@@ -99,6 +99,54 @@ fn lock() -> FsGuard {
     FsGuard { inner: Some(g), tid, before }
 }
 
+// SR_R20B: VFS 操作遥测守卫——入口写 [操作码, 路径哈希] 进 sr_op_table，
+// 作用域结束清零。所有 op 函数在顶部挂 `let _op = op_guard(OP_*, &path);`
+// 即可（早退/问号传播全由 drop 覆盖）。
+macro_rules! op_codes {
+    ($($name:ident = $val:literal),+ $(,)?) => {
+        $(pub(crate) const $name: u32 = $val;)+
+    };
+}
+op_codes! {
+    OP_OPEN = 1, OP_READ = 2, OP_WRITE = 3, OP_SEEK = 4, OP_CLOSE = 5,
+    OP_DUP = 6, OP_FD_META = 7, OP_COPY = 8, OP_LIST_DIR = 9, OP_TRUNC = 10,
+    OP_UNLINK = 11, OP_RENAME = 12, OP_MKDIR = 13, OP_RMDIR = 14, OP_EXISTS = 15,
+    OP_CANON = 16, OP_LOOKUP = 17, OP_VALIDATE = 18, OP_SEED_FILE = 19,
+    OP_SEED_DIR = 20, OP_SEED_SEALED = 21, OP_DUMP = 22,
+}
+
+struct OpGuard {
+    tid: u32,
+}
+impl Drop for OpGuard {
+    fn drop(&mut self) {
+        abi::op_trace(self.tid, 0, 0, false);
+    }
+}
+
+fn path_hash(p: &Path) -> u32 {
+    // FNV-1a 32：无分配，只为远程诊断点名路径
+    let mut h: u32 = 0x811c_9dc5;
+    for b in p.as_os_str().as_encoded_bytes() {
+        h ^= *b as u32;
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    h
+}
+
+fn op_guard(code: u32, p: &Path) -> OpGuard {
+    let tid = abi::current_tid();
+    abi::op_trace(tid, code, path_hash(p), true);
+    OpGuard { tid }
+}
+
+// fd 类操作没有路径：把 fd 编进哈希列（低 16 位 fd，高位 0x FD00 标记）
+fn op_guard_fd(code: u32, fd: u32) -> OpGuard {
+    let tid = abi::current_tid();
+    abi::op_trace(tid, code, 0xFD00_0000 | (fd & 0xFFFF), true);
+    OpGuard { tid }
+}
+
 fn now_ms() -> u64 {
     let v = abi::epoch_ms();
     if v.is_finite() && v > 0.0 { v as u64 } else { 0 }
@@ -163,6 +211,7 @@ fn is_hidden(name: &OsStr) -> bool {
 // ---------------------------------------------------------------------------
 
 pub fn lookup_meta(p: &Path) -> io::Result<Meta> {
+    let _op = op_guard(OP_LOOKUP, p);
     let path = normalize(p);
     let fs = lock();
     let id = fs.by_path.get(&path).copied().ok_or_else(|| not_found(&path))?;
@@ -224,6 +273,7 @@ fn mkdir_chain(fs: &mut Fs, path: &Path, writable: bool) -> io::Result<()> {
 }
 
 pub fn mkdir(p: &Path) -> io::Result<()> {
+    let _op = op_guard(OP_MKDIR, p);
     let path = normalize(p);
     if path == PathBuf::from("/") {
         return Err(exists_err(&path));
@@ -251,6 +301,7 @@ pub fn mkdir(p: &Path) -> io::Result<()> {
 }
 
 pub fn rmdir(p: &Path) -> io::Result<()> {
+    let _op = op_guard(OP_RMDIR, p);
     let path = normalize(p);
     let mut fs = lock();
     let id = fs.by_path.get(&path).copied().ok_or_else(|| not_found(&path))?;
@@ -273,6 +324,7 @@ pub fn rmdir(p: &Path) -> io::Result<()> {
 }
 
 pub fn unlink(p: &Path) -> io::Result<()> {
+    let _op = op_guard(OP_UNLINK, p);
     let path = normalize(p);
     let mut fs = lock();
     let id = fs.by_path.get(&path).copied().ok_or_else(|| not_found(&path))?;
@@ -288,6 +340,7 @@ pub fn unlink(p: &Path) -> io::Result<()> {
 }
 
 pub fn rename(old: &Path, new: &Path, fail_if_exists: bool) -> io::Result<()> {
+    let _op = op_guard(OP_RENAME, old);
     let from = normalize(old);
     let to = normalize(new);
     let mut fs = lock();
@@ -351,12 +404,14 @@ pub fn rename(old: &Path, new: &Path, fail_if_exists: bool) -> io::Result<()> {
 }
 
 pub fn exists(p: &Path) -> io::Result<bool> {
+    let _op = op_guard(OP_EXISTS, p);
     let path = normalize(p);
     let fs = lock();
     Ok(fs.by_path.contains_key(&path))
 }
 
 pub fn canonicalize(p: &Path) -> io::Result<PathBuf> {
+    let _op = op_guard(OP_CANON, p);
     let path = normalize(p);
     let fs = lock();
     if fs.by_path.contains_key(&path) {
@@ -367,6 +422,7 @@ pub fn canonicalize(p: &Path) -> io::Result<PathBuf> {
 }
 
 pub fn validate_dir(p: &Path) -> io::Result<()> {
+    let _op = op_guard(OP_VALIDATE, p);
     let path = normalize(p);
     let fs = lock();
     match fs.by_path.get(&path) {
@@ -409,6 +465,7 @@ fn link_target(data: &[u8]) -> Option<&str> {
 }
 
 pub fn open(p: &Path, spec: &OpenSpec) -> io::Result<u32> {
+    let _op = op_guard(OP_OPEN, p);
     let n = OPEN_N.with(|c| {
         let v = c.get() + 1;
         c.set(v);
@@ -535,6 +592,7 @@ fn take_fd(fs: &mut Fs, fd: u32) -> io::Result<&mut Fd> {
 }
 
 pub fn read(fd: u32, buf: &mut [u8]) -> io::Result<usize> {
+    let _op = op_guard_fd(OP_READ, fd);
     let mut fs = lock();
     let (id, pos) = {
         let fdp = take_fd(&mut fs, fd)?;
@@ -560,6 +618,7 @@ pub fn read(fd: u32, buf: &mut [u8]) -> io::Result<usize> {
 }
 
 pub fn write(fd: u32, buf: &[u8]) -> io::Result<usize> {
+    let _op = op_guard_fd(OP_WRITE, fd);
     let mut fs = lock();
     let (id, append) = {
         let fdp = take_fd(&mut fs, fd)?;
@@ -623,6 +682,7 @@ pub fn read_vectored(fd: u32, bufs: &mut [IoSliceMut<'_>]) -> io::Result<usize> 
 }
 
 pub fn seek(fd: u32, pos: SeekFrom) -> io::Result<u64> {
+    let _op = op_guard_fd(OP_SEEK, fd);
     let mut fs = lock();
     let (id, cur) = {
         let fdp = take_fd(&mut fs, fd)?;
@@ -649,6 +709,7 @@ pub fn seek(fd: u32, pos: SeekFrom) -> io::Result<u64> {
 }
 
 pub fn truncate_len(fd: u32, size: u64) -> io::Result<()> {
+    let _op = op_guard_fd(OP_TRUNC, fd);
     let mut fs = lock();
     let id = take_fd(&mut fs, fd)?.id;
     let node = fs.nodes.get_mut(&id).ok_or_else(|| not_found(Path::new("<deleted>")))?;
@@ -665,6 +726,7 @@ pub fn truncate_len(fd: u32, size: u64) -> io::Result<()> {
 }
 
 pub fn close(fd: u32) {
+    let _op = op_guard_fd(OP_CLOSE, fd);
     let mut fs = lock();
     if let Some(s) = fs.fds.get_mut(fd as usize) {
         *s = None;
@@ -672,6 +734,7 @@ pub fn close(fd: u32) {
 }
 
 pub fn dup(fd: u32) -> io::Result<u32> {
+    let _op = op_guard_fd(OP_DUP, fd);
     let mut fs = lock();
     let src = take_fd(&mut fs, fd)?;
     let Fd { id, pos, read, write, append } = *src;
@@ -692,6 +755,7 @@ pub fn dup(fd: u32) -> io::Result<u32> {
 }
 
 pub fn fd_meta(fd: u32) -> io::Result<Meta> {
+    let _op = op_guard_fd(OP_FD_META, fd);
     let fs = lock();
     let f = fs.fds.get(fd as usize).and_then(|s| s.as_ref()).ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "bad file descriptor")
@@ -722,6 +786,7 @@ pub fn hard_link(_src: &Path, _dst: &Path) -> io::Result<()> {
 }
 
 pub fn copy(from: &Path, to: &Path) -> io::Result<u64> {
+    let _op = op_guard(OP_COPY, from);
     let src = normalize(from);
     let dst = normalize(to);
     let mut fs = lock();
@@ -772,6 +837,7 @@ pub fn copy(from: &Path, to: &Path) -> io::Result<u64> {
 // ---------------------------------------------------------------------------
 
 pub fn list_dir(p: &Path) -> io::Result<Vec<(OsString, Meta)>> {
+    let _op = op_guard(OP_LIST_DIR, p);
     let path = normalize(p);
     let fs = lock();
     let id = fs.by_path.get(&path).copied().ok_or_else(|| not_found(&path))?;
@@ -816,6 +882,7 @@ fn os_str_from_raw(ptr: *const u8, len: usize) -> OsString {
 #[unsafe(export_name = "sr_vfs_seed_file")]
 pub extern "C" fn sr_vfs_seed_file(pp: *const u8, plen: u32, dp: *const u8, dlen: u32) -> i32 {
     let path = normalize(Path::new(&os_str_from_raw(pp, plen as usize)));
+    let _op = op_guard(OP_SEED_FILE, &path);
     let data = unsafe { crate::slice::from_raw_parts(dp, dlen as usize) }.to_vec();
     let mut fs = lock();
     if fs.by_path.contains_key(&path) {
@@ -854,6 +921,7 @@ pub extern "C" fn sr_vfs_seed_file(pp: *const u8, plen: u32, dp: *const u8, dlen
 #[unsafe(export_name = "sr_vfs_seed_dir")]
 pub extern "C" fn sr_vfs_seed_dir(pp: *const u8, plen: u32) -> i32 {
     let path = normalize(Path::new(&os_str_from_raw(pp, plen as usize)));
+    let _op = op_guard(OP_SEED_DIR, &path);
     let mut fs = lock();
     match mkdir_chain(&mut fs, &path, true) {
         Ok(()) => 0,
@@ -866,6 +934,7 @@ pub extern "C" fn sr_vfs_seed_dir(pp: *const u8, plen: u32) -> i32 {
 #[unsafe(export_name = "sr_vfs_seed_sealed")]
 pub extern "C" fn sr_vfs_seed_sealed(pp: *const u8, plen: u32, tp: *const u8, tlen: u32) -> i32 {
     let prefix = os_str_from_raw(pp, plen as usize);
+    let _op = op_guard(OP_SEED_SEALED, Path::new(&prefix));
     let tar = unsafe { crate::slice::from_raw_parts(tp, tlen as usize) };
     match seed_tar(&prefix, tar) {
         Ok(()) => 0,
@@ -999,18 +1068,31 @@ fn seed_tar(prefix: &OsStr, tar: &[u8]) -> io::Result<()> {
 /// Serialize the whole VFS (paths + contents) into a fresh buffer and return
 /// its address. The first 4 bytes are the LE total length; JS copies the
 /// payload and releases it via `sr_seed_free(ptr, total)`.
+///
+/// SR_R20B: sealed（writable=false，即 sr_vfs_seed_sealed 播种的 boot.tar.gz
+/// 资产）不进转储——壳层每次启动重新播种（boot.tar.gz 本身就是持久源），旧转储
+/// 含全部 171MB 资产：序列化全程持 FS 锁、Vec 倍增拷贝 + 末尾 ~175MB 连续分配，
+/// 是分配器搅动的最大单一来源（r20 遥测实锤楔死现场全是小分配、live 仅 411M，
+/// 元数据损坏类）；同时 SRVD 转储体积（IndexedDB）也翻倍浪费。引擎自写文件
+/// （存档/sunrise-data.bin/mod-content 标记/mods.txt）writable=true 全保留。
 #[unsafe(export_name = "sr_vfs_dump")]
 pub extern "C" fn sr_vfs_dump() -> *mut u8 {
+    let _op = op_guard(OP_DUMP, Path::new(""));
     let fs = lock();
     let mut out: Vec<u8> = Vec::new();
     out.extend_from_slice(&0u32.to_le_bytes()); // length placeholder
     out.extend_from_slice(b"SRVD");
     out.extend_from_slice(&1u32.to_le_bytes());
-    let mut entries: Vec<(&PathBuf, &u64)> = fs.by_path.iter().collect();
-    entries.sort_by(|a, b| a.0.cmp(b.0));
-    out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
-    for (path, id) in entries {
+    let mut kept = 0u32;
+    let mut skipped_sealed = 0u32;
+    for (path, id) in fs.by_path.iter() {
         let n = &fs.nodes[id];
+        // sealed 文件跳过；目录保留（结构便宜，引擎自写子文件需要父目录）
+        if !n.is_dir && !n.writable {
+            skipped_sealed += 1;
+            continue;
+        }
+        kept += 1;
         out.push(if n.is_dir { 1 } else { 0 });
         let pb = path.as_os_str().as_encoded_bytes();
         out.extend_from_slice(&(pb.len() as u32).to_le_bytes());
@@ -1026,6 +1108,9 @@ pub extern "C" fn sr_vfs_dump() -> *mut u8 {
     }
     let total = out.len() as u32;
     out[0..4].copy_from_slice(&total.to_le_bytes());
+    abi::spawn_trace(&format!(
+        "[wasm-vfs] dump: {kept} entries, {total} bytes (sealed skipped: {skipped_sealed})\n"
+    ));
     let layout = crate::alloc::Layout::from_size_align(total as usize, 16).unwrap();
     let ptr = unsafe { crate::alloc::alloc(layout) };
     if !ptr.is_null() {

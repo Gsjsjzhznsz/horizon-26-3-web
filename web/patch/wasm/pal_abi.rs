@@ -370,6 +370,27 @@ fn tel_global(which: usize) -> &'static AtomicU32 {
     &THREAD_TEL[TRACE_TIDS * 4 + which]
 }
 
+// SR_R20B: VFS 操作遥测 —— 每线程两列 [操作码, 路径 FNV 哈希]。r20 探针实锲
+// 楔死触发线程长期持 FS 锁停在单个 VFS 操作内（fs-hold 冻结），但不知道是哪个
+// 操作、哪个路径——本表让协调器心跳直接点名。由 pal_vfs.rs 的 OpGuard 写入。
+#[unsafe(export_name = "sr_op_table")]
+pub static OP_TABLE: [AtomicU32; TRACE_TIDS * 2] = {
+    #[allow(clippy::declare_interior_mutable_const)]
+    const Z: AtomicU32 = AtomicU32::new(0);
+    [Z; TRACE_TIDS * 2]
+};
+
+pub fn op_trace(tid: u32, code: u32, path_hash: u32, enter: bool) {
+    let s = trace_slot(tid) * 2;
+    if enter {
+        OP_TABLE[s].store(code, Ordering::Relaxed);
+        OP_TABLE[s + 1].store(path_hash, Ordering::Relaxed);
+    } else {
+        OP_TABLE[s].store(0, Ordering::Relaxed);
+        OP_TABLE[s + 1].store(0, Ordering::Relaxed);
+    }
+}
+
 static PHASE_PREV_ALLOC: [AtomicU32; TRACE_TIDS] = {
     #[allow(clippy::declare_interior_mutable_const)]
     const Z: AtomicU32 = AtomicU32::new(0);

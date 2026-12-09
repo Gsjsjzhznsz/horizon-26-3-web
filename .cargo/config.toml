@@ -23,6 +23,8 @@ rustflags = [
   '-C', 'link-arg=--export=sr_alloc_snapshot',
   '-C', 'link-arg=--export=sr_seed_alloc',
   '-C', 'link-arg=--export=sr_seed_free',
+  '-C', 'link-arg=--export=sr_tel_table',
+  '-C', 'link-arg=--export=sr_op_table',
   '-C', 'link-arg=--export=sr_vfs_seed_file',
   '-C', 'link-arg=--export=sr_vfs_seed_dir',
   '-C', 'link-arg=--export=sr_vfs_seed_sealed',

@@ -94,7 +94,7 @@ const enc = new TextEncoder();
 const dec = new TextDecoder('utf-8', { fatal: false });
 
 const workers = [];
-const workerUrl = new URL('./worker.js?v=d5907abfb375f8f4', import.meta.url).href;
+const workerUrl = new URL('./worker.js?v=ec813af1a9a020d8', import.meta.url).href;
 // 线程生成控制块：worker 内的嵌套 spawn（资源加载的并行步骤）经消息请求页面
 // 创建 Worker，请求方在共享控制块上原子等待应答。布局：tid*2=请求位，tid*2+1=应答位。
 // SharedArrayBuffer 只在跨源隔离页面可用，故在 boot() 内（共享内存创建成功后）再建。
@@ -884,8 +884,11 @@ async function boot() {
       // 「谁在哪」照样可观测。旧 wasm 无导出时保持 0（协调器跳过）。
       // SR_R20: 每 tid 四列（第 4 列 = 在途分配请求字节数）+ 表尾两个全局字
       // （live KiB / 分配失败计数）；telStride=4 与协调器解码一致。
+      // SR_R20B: sr_op_table（每 tid 两列 [VFS 操作码, 路径哈希]）——楔死现场
+      // 点名卡在哪个文件操作上。
       const telAddr = g.sr_tel_table ? g.sr_tel_table.value : 0;
-      spawnCoordinator.postMessage({ type: 'init', module, memory, ctrl: spawnCtrl, workerUrl, telAddr, telSlots: 33, telStride: 4 });
+      const opAddr = g.sr_op_table ? g.sr_op_table.value : 0;
+      spawnCoordinator.postMessage({ type: 'init', module, memory, ctrl: spawnCtrl, workerUrl, telAddr, telSlots: 33, telStride: 4, opAddr });
       window.SRCoordinator = spawnCoordinator;
     } catch (err) {
       console.warn('[壳] spawn 协调器创建失败，退回页面仲裁（嵌套 spawn 在主线程 join 期间会饿死）', err);
