@@ -404,7 +404,8 @@ pub(crate) const LINK_MAGIC: &[u8] = b"SR-LNK1\x00";
 
 fn link_target(data: &[u8]) -> Option<&str> {
     let rest = data.strip_prefix(LINK_MAGIC)?;
-    std::str::from_utf8(rest).ok().filter(|s| !s.is_empty())
+    // std 内部不能用 `std::` 前缀：build-std 编译 std 自身时 crate 名是 `core`。
+    core::str::from_utf8(rest).ok().filter(|s| !s.is_empty())
 }
 
 pub fn open(p: &Path, spec: &OpenSpec) -> io::Result<u32> {
