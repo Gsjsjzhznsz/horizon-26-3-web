@@ -882,8 +882,10 @@ async function boot() {
       // SR_R18C: 线程相位表地址（wasm 数据导出 sr_tel_table，每 tid 三列
       // u32：相位/FS锁完成数/malloc完成数）。协调器心跳读它——主线程冻结时
       // 「谁在哪」照样可观测。旧 wasm 无导出时保持 0（协调器跳过）。
+      // SR_R20: 每 tid 四列（第 4 列 = 在途分配请求字节数）+ 表尾两个全局字
+      // （live KiB / 分配失败计数）；telStride=4 与协调器解码一致。
       const telAddr = g.sr_tel_table ? g.sr_tel_table.value : 0;
-      spawnCoordinator.postMessage({ type: 'init', module, memory, ctrl: spawnCtrl, workerUrl, telAddr, telSlots: 33 });
+      spawnCoordinator.postMessage({ type: 'init', module, memory, ctrl: spawnCtrl, workerUrl, telAddr, telSlots: 33, telStride: 4 });
       window.SRCoordinator = spawnCoordinator;
     } catch (err) {
       console.warn('[壳] spawn 协调器创建失败，退回页面仲裁（嵌套 spawn 在主线程 join 期间会饿死）', err);

@@ -346,6 +346,9 @@ const TRACE_TIDS: usize = MAX_THREADS + 1; // tid 0 (main) .. MAX_THREADS
 // `--export=sr_tel_table` 导出数据符号（i32 地址全局）；JS 壳层把地址交给
 // 协调器 Worker——它不跑 wasm、主线程冻结时照样活着，每 5s 读原始 u32 打
 // console + IDB，探针全程可见。
+// SR_R20: 每 tid 三列扩四列（第 4 列 = 在途分配请求字节数，alloc_trace_enter
+// 写入/exit 清零——楔死现场直接点名“谁在要多大的内存”）；表尾再挂两个全局
+// 字：live KiB（字节账本水位）与分配失败计数。协调器心跳一并打印。
 pub const PH_RUN: u32 = 0;
 pub const PH_SPAWNING: u32 = 1;
 pub const PH_FS_HOLD: u32 = 2;
@@ -356,11 +359,16 @@ pub const PH_MAIN_SPIN: u32 = 6;
 pub const PH_FS_WAIT: u32 = 7;
 
 #[unsafe(export_name = "sr_tel_table")]
-pub static THREAD_TEL: [AtomicU32; TRACE_TIDS * 3] = {
+pub static THREAD_TEL: [AtomicU32; TRACE_TIDS * 4 + 2] = {
     #[allow(clippy::declare_interior_mutable_const)]
     const Z: AtomicU32 = AtomicU32::new(0);
-    [Z; TRACE_TIDS * 3]
+    [Z; TRACE_TIDS * 4 + 2]
 };
+
+// SR_R20: 表尾全局字（协调器直接读）：live KiB + 分配失败次数。
+fn tel_global(which: usize) -> &'static AtomicU32 {
+    &THREAD_TEL[TRACE_TIDS * 4 + which]
+}
 
 static PHASE_PREV_ALLOC: [AtomicU32; TRACE_TIDS] = {
     #[allow(clippy::declare_interior_mutable_const)]
@@ -374,7 +382,12 @@ static PHASE_PREV_FUTEX: [AtomicU32; TRACE_TIDS] = {
 };
 
 fn tel(phase: u32, tid: u32) -> &'static AtomicU32 {
-    &THREAD_TEL[trace_slot(tid) * 3 + (phase as usize).min(2)]
+    &THREAD_TEL[trace_slot(tid) * 4 + (phase as usize).min(2)]
+}
+
+// SR_R20: 第 4 列——在途分配请求大小（alloc_trace_enter 写入，exit 清零）。
+fn tel_inflight(tid: u32) -> &'static AtomicU32 {
+    &THREAD_TEL[trace_slot(tid) * 4 + 3]
 }
 
 pub fn phase_set(tid: u32, ph: u32) {
@@ -452,6 +465,9 @@ pub fn alloc_trace_enter(tid: u32, size: usize) {
     let s = trace_slot(tid);
     ALLOC_INFLIGHT_SIZE[s].store(size as u64, Ordering::Relaxed);
     ALLOC_INFLIGHT_MS[s].store(t0, Ordering::Release);
+    // SR_R20: 在途大小进遥测表第 4 列（u32 截断不影响诊断——超过 4GiB 的
+    // 请求本身就说明问题；4GiB 上限内的请求原样可见）。
+    tel_inflight(tid).store(size.min(u32::MAX as usize) as u32, Ordering::Relaxed);
     // SR_R18: 分配中相位（嵌套层保护：alloc 不递归，单槽即可）
     PHASE_PREV_ALLOC[s].store(phase_swap(tid, PH_ALLOC), Ordering::Relaxed);
 }
@@ -480,6 +496,11 @@ pub fn alloc_account(kind: u8, old: usize, new: usize, ok: bool) {
         }
         _ => {}
     }
+    // SR_R20: live KiB 进遥测表尾全局字（协调器心跳可见——主线程冻结时
+    // [hb] live= 行停摆，这里是无锁旁路）。
+    let live = LIVE_BYTES.load(Ordering::Relaxed);
+    let kib = if live <= 0 { 0u32 } else { ((live as u64) >> 10).min(u32::MAX as u64) as u32 };
+    tel_global(0).store(kib, Ordering::Relaxed);
 }
 
 /// 当前存活字节（所有线程合计；账本瞬时负值按 0 报）。
@@ -525,10 +546,12 @@ pub fn alloc_trace_exit(tid: u32, size: usize, ok: bool) {
     phase_cas_restore(tid, PH_ALLOC, PHASE_PREV_ALLOC[s].load(Ordering::Relaxed));
     let t0 = ALLOC_INFLIGHT_MS[s].swap(0, Ordering::AcqRel);
     ALLOC_INFLIGHT_SIZE[s].store(0, Ordering::Relaxed);
+    tel_inflight(tid).store(0, Ordering::Relaxed);
     if !ok {
         // grow failures land here: dlmalloc only reports OOM as a null return
         // (visible in the heartbeat as fail= and in the immediate report).
         TRACE_ALLOC_FAIL.fetch_add(1, Ordering::Relaxed);
+        tel_global(1).fetch_add(1, Ordering::Relaxed); // SR_R20: 全局 fail 字
     }
     if t0 == 0 {
         return;

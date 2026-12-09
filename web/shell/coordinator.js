@@ -17,9 +17,10 @@
 
 let mod = null, mem = null, ctrl = null, workerUrl = '';
 // SR_R18C: 线程相位表（wasm sr_tel_table 数据导出的地址）。
-// 每 tid 三列 u32：[相位, FS锁完成数, malloc完成数]。相位：
+// SR_R20: 每 tid 四列 u32：[相位, FS锁完成数, malloc完成数, 在途分配请求字节]，
+// 表尾两个全局字：[liveKiB, 分配失败次数]。相位：
 // 0=run 1=spawn 2=fs-hold 3=alloc 4=park 5=exited 6=main-spin 7=fs-wait
-let telAddr = 0, telSlots = 0;
+let telAddr = 0, telSlots = 0, telStride = 4;
 const PH_NAMES = ['run', 'spawn', 'fs-hold', 'alloc', 'park', 'exited', 'main-spin', 'fs-wait'];
 const spawnPending = new Set();  // tid：已受理、等待初始化应答
 const spawnWorkers = new Map();  // tid -> { w, port, t0 }（超时取消时终止迟到的 Worker）
@@ -52,27 +53,71 @@ function idbWrite(t, line) {
 setInterval(() => {
   const t = Math.round((Date.now() - T0) / 1000);
   const tel = telSnapshot();
-  const line = `[壳·协调] 心跳 t=${t}s pending=${spawnPending.size} 监控中=${spawnWorkers.size}${tel ? ' | ' + tel : ''}`;
+  const line = `[壳·协调] 心跳 t=${t}s pending=${spawnPending.size} 监控中=${spawnWorkers.size}${tel ? ' | ' + tel.text : ''}`;
   try { console.log(line); } catch { /* 通道尽空 */ }
   idbWrite(t, line);
+  watchdogTick(tel);
 }, 5000);
 
-// SR_R18C: 相位表快照。视图每次现建（memory.grow 会让旧视图脱钩）；
+// SR_R20: 相位表快照。视图每次现建（memory.grow 会让旧视图脱钩）；
 // 纯读原子列，无 wasm 调用、无锁——主线程冻结时照样可读。
+// 返回 { text, rows, liveKiB, fail }：rows 供冻结看门狗逐线程比对。
 function telSnapshot() {
-  if (!telAddr || !mem || !telSlots) return '';
+  if (!telAddr || !mem || !telSlots) return { text: '', rows: [] };
   try {
     const memMB = Math.round(mem.buffer.byteLength / 1048576);
-    const u = new Uint32Array(mem.buffer, telAddr, telSlots * 3);
+    const words = telSlots * telStride + 2;
+    const u = new Uint32Array(mem.buffer, telAddr, words);
     const parts = [];
+    const rows = [];
     for (let i = 0; i < telSlots; i++) {
-      const ph = u[i * 3], fs = u[i * 3 + 1], ml = u[i * 3 + 2];
-      if (!ph && !fs && !ml) continue;
-      parts.push(`w${i}=${PH_NAMES[ph] || 'ph' + ph}/fs${fs}/ml${ml}`);
+      const b = i * telStride;
+      const ph = u[b], fs = u[b + 1], ml = u[b + 2], req = u[b + 3];
+      if (!ph && !fs && !ml && !req) continue;
+      const reqTxt = req ? `/req=${req >= 1048576 ? (req / 1048576).toFixed(1) + 'M' : req}` : '';
+      parts.push(`w${i}=${PH_NAMES[ph] || 'ph' + ph}/fs${fs}/ml${ml}${reqTxt}`);
+      rows.push({ i, ph, fs, ml, req });
     }
-    const head = `mem=${memMB}MB `;
-    return head + parts.slice(0, 24).join(' ');
-  } catch { return ''; }
+    const liveKiB = u[telSlots * telStride];
+    const fail = u[telSlots * telStride + 1];
+    const liveTxt = liveKiB ? ` live=${(liveKiB / 1024).toFixed(0)}M` : '';
+    const failTxt = fail ? ` fail=${fail}` : '';
+    const head = `mem=${memMB}MB${liveTxt}${failTxt} `;
+    return { text: head + parts.slice(0, 24).join(' '), rows, liveKiB, fail };
+  } catch { return { text: '', rows: [] }; }
+}
+
+// SR_R20: 分配器冻结看门狗。r20 探针实锤的模态：全部线程同时楔死在 alloc
+// 相位（分配器锁被无限期持有），计数器停走、无 abort 无退出、画面永久红屏。
+// 判据：≥2 个线程相位=alloc 且 fs/ml 计数与上一拍完全相同，连续 ≥3 拍（15s）。
+// 触发后每 12 拍（1 分钟）重申一次，console + IDB 双通道——用户看到的是
+// "日志里有明确告警"而不是无声卡死。
+let prevRows = null;
+let frozenBeats = 0;
+function watchdogTick(tel) {
+  const rows = tel.rows || [];
+  let frozenCount = 0;
+  const frozenIds = [];
+  if (prevRows) {
+    const prev = new Map(prevRows.map((r) => [r.i, r]));
+    for (const r of rows) {
+      const p = prev.get(r.i);
+      if (r.ph === 3 && p && p.fs === r.fs && p.ml === r.ml && p.req === r.req) {
+        frozenCount++;
+        frozenIds.push(`w${r.i}`);
+      }
+    }
+  }
+  prevRows = rows;
+  if (frozenCount >= 2) {
+    frozenBeats++;
+    if (frozenBeats >= 3 && frozenBeats % 12 === 3) {
+      relay(`[壳·协调] ⚠ 分配器冻结嫌疑：${frozenIds.join(',')} 在 alloc 相位停摆 ≥${frozenBeats * 5}s（计数零进展）。` +
+        `现场已写入 IndexedDB，可刷新重试；请反馈日志。`);
+    }
+  } else {
+    frozenBeats = 0;
+  }
 }
 
 // 受理看门狗：受理超 10s 无初始化应答 → 终止迟到 Worker + ack(-1)。
@@ -190,6 +235,7 @@ self.onmessage = (e) => {
     workerUrl = d.workerUrl || '';
     telAddr = d.telAddr || 0;
     telSlots = d.telSlots || 0;
+    telStride = d.telStride || 4;
     relay('[壳·协调] 嵌套 spawn 协调器就绪（页面被引擎自旋阻塞时也能受理）');
     return;
   }

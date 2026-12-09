@@ -772,7 +772,30 @@ fn out_path(overlay: &Overlay<'_>, rel: &str) -> PathBuf {
 fn link(target: &Path, at: &Path) -> std::io::Result<()> {
     std::os::unix::fs::symlink(target, at)
 }
-#[cfg(not(unix))]
+// SR_R20: wasm VFS 没有 symlink/hardlink。旧路径（cfg(not(unix)) 的 link_with）
+// hard_link 失败后回退 fs::copy，把整个 base 资源树（~171MB、7.5 万文件）逐字节
+// 复制进 VFS：D4 阶段的巨量工作（加载收尾卡死触发点）+ SRVD 转储体积翻倍。
+// 改为写 ~60 字节的链接标记文件（"SR-LNK1\0" + 绝对目标路径），读取由 VFS
+// open 时跟随（sys/pal/wasm/vfs.rs），与桌面 symlink 语义一致、成本一致。
+#[cfg(target_arch = "wasm32")]
+fn link(target: &Path, at: &Path) -> std::io::Result<()> {
+    const LINK_MAGIC: &[u8] = b"SR-LNK1\x00";
+    if target.is_dir() {
+        fs::create_dir_all(at)?;
+        for entry in fs::read_dir(target)?.flatten() {
+            link(&entry.path(), &at.join(entry.file_name()))?;
+        }
+        return Ok(());
+    }
+    if fs::symlink_metadata(at).is_ok() {
+        fs::remove_file(at)?;
+    }
+    let mut bytes = Vec::with_capacity(LINK_MAGIC.len() + target.as_os_str().len() + 4);
+    bytes.extend_from_slice(LINK_MAGIC);
+    bytes.extend_from_slice(target.to_string_lossy().as_bytes());
+    fs::write(at, bytes)
+}
+#[cfg(all(not(unix), not(target_arch = "wasm32")))]
 fn link(target: &Path, at: &Path) -> std::io::Result<()> {
     link_with(target, at, true)
 }
@@ -781,7 +804,7 @@ fn link(target: &Path, at: &Path) -> std::io::Result<()> {
 /// a path too long for a reparse point, a filesystem without reparse points), the directory is real and holds a link
 /// to each of the base's entries, as it always was on Windows, and nothing below it asks for a junction again. A
 /// file is a hard link, or a copy where no hard link can be made.
-#[cfg(not(unix))]
+#[cfg(all(not(unix), not(target_arch = "wasm32")))]
 fn link_with(target: &Path, at: &Path, junction: bool) -> std::io::Result<()> {
     if target.is_dir() {
         #[cfg(windows)]
@@ -804,7 +827,7 @@ fn link_with(target: &Path, at: &Path, junction: bool) -> std::io::Result<()> {
 /// volume, a filesystem without links, the NTFS limit on links to one file). A link shares the base file's data,
 /// which is safe because the overlay is only ever replaced name by name (`Overlay::write` removes the name before it
 /// writes), never written in place. A symlink is copied through, as before: linked, it would stay a symlink.
-#[cfg(any(not(unix), test))]
+#[cfg(any(all(not(unix), not(target_arch = "wasm32")), test))]
 fn link_file(
     target: &Path,
     at: &Path,

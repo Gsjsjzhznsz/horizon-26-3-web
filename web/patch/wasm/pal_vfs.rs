@@ -396,6 +396,17 @@ crate::thread_local! {
     static OPEN_N: crate::cell::Cell<u32> = crate::cell::Cell::new(0);
 }
 
+// SR_R20: VFS 符号链接标记（"SR-LNK1\0" + 绝对目标路径）。mod-content overlay
+// 在 wasm 上写这种 ~60 字节标记文件代替整树拷贝（桌面端是 symlink，wasm 的
+// hard_link 不受支持、fs::copy 会把 171MB/7.5 万文件整个复制进 VFS——D4 卡死
+// 触发点 + SRVD 转储体积翻倍）。open 时在这里跟随跳转，读路径零改动。
+pub(crate) const LINK_MAGIC: &[u8] = b"SR-LNK1\x00";
+
+fn link_target(data: &[u8]) -> Option<&str> {
+    let rest = data.strip_prefix(LINK_MAGIC)?;
+    std::str::from_utf8(rest).ok().filter(|s| !s.is_empty())
+}
+
 pub fn open(p: &Path, spec: &OpenSpec) -> io::Result<u32> {
     let n = OPEN_N.with(|c| {
         let v = c.get() + 1;
@@ -416,13 +427,38 @@ pub fn open(p: &Path, spec: &OpenSpec) -> io::Result<u32> {
     if n <= 2 {
         crate::sys::pal::wasm::abi::spawn_trace("[wasm-vfs] lock acquired\n");
     }
-    let (id, existed, is_dir, writable) = match fs.by_path.get(&path).copied() {
+    // SR_R20: 先解析到真实 id（跟随链接标记，最多 4 跳；POSIX 语义——读写
+    // 都穿透标记文件，create_new 的已存在检查在跟随前完成）。
+    let mut resolved = match fs.by_path.get(&path).copied() {
         Some(id) => {
-            let n = &fs.nodes[&id];
             if spec.create_new {
                 return Err(exists_err(&path));
             }
-            (id, true, n.is_dir, n.writable)
+            Some(id)
+        }
+        None => None,
+    };
+    let existed = resolved.is_some();
+    let mut hops: u8 = 0;
+    while let Some(id) = resolved {
+        let node = &fs.nodes[&id];
+        let target = node.data.as_deref().and_then(link_target);
+        match target {
+            Some(t) if hops < 4 => {
+                let tpath = normalize(Path::new(t));
+                resolved = fs.by_path.get(&tpath).copied();
+                if resolved.is_none() {
+                    return Err(not_found(&tpath));
+                }
+                hops += 1;
+            }
+            _ => break,
+        }
+    }
+    let (id, is_dir, writable) = match resolved {
+        Some(id) => {
+            let n = &fs.nodes[&id];
+            (id, n.is_dir, n.writable)
         }
         None => {
             if !spec.create && !spec.create_new {
@@ -446,7 +482,7 @@ pub fn open(p: &Path, spec: &OpenSpec) -> io::Result<u32> {
                 writable: true,
             });
             fs.by_path.insert(path.clone(), id);
-            (id, false, false, true)
+            (id, false, true)
         }
     };
     let _ = existed;
