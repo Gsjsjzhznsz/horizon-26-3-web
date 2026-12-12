@@ -823,7 +823,7 @@ async function boot() {
       }
       return await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
     }
-    const gzUrl = new URL(`./out/sunrise_client_bg.wasm.gz?v=9d1e4b04ada05c5c`, import.meta.url).href;
+    const gzUrl = new URL(`./out/sunrise_client_bg.wasm.gz?v=0b5cae3fe8501d5c`, import.meta.url).href;
     let wasmResp = await fetch(gzUrl);
     if (!wasmResp.ok) {
       console.log('[壳] 无 .wasm.gz（HTTP ' + wasmResp.status + '），回退未压缩 .wasm（本地开发模式）');
@@ -896,7 +896,10 @@ async function boot() {
       // [base,size,align|tid,seq]）——协调器心跳每 5s 全环校验金丝雀，
       // free 已停摆（分配器楔死）时照样抓到被写爆的块。
       const canaryAddr = g.sr_canary_ring ? g.sr_canary_ring.value : 0;
-      spawnCoordinator.postMessage({ type: 'init', module, memory, ctrl: spawnCtrl, workerUrl, telAddr, telSlots: 33, telStride: 4, opAddr, canaryAddr });
+      // SR_R21F: sr_lock_log（分配器锁事件环）——楔死时协调器倒放 acquire/
+      // release 序列，点名重入者。
+      const lockLogAddr = g.sr_lock_log ? g.sr_lock_log.value : 0;
+      spawnCoordinator.postMessage({ type: 'init', module, memory, ctrl: spawnCtrl, workerUrl, telAddr, telSlots: 33, telStride: 4, opAddr, canaryAddr, lockLogAddr });
       window.SRCoordinator = spawnCoordinator;
     } catch (err) {
       console.warn('[壳] spawn 协调器创建失败，退回页面仲裁（嵌套 spawn 在主线程 join 期间会饿死）', err);

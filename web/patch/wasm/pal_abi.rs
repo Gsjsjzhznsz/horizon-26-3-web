@@ -459,6 +459,53 @@ pub static CANARY_RING: [CanaryEntry; CANARY_RING_LEN] = {
 static CANARY_SEQ: AtomicU32 = AtomicU32::new(1);
 static CANARY_SMASH: AtomicU32 = AtomicU32::new(0);
 
+// ---------------------------------------------------------------------------
+// SR_R21F: 分配器锁事件环 + 紧急释放。
+// ---------------------------------------------------------------------------
+// r21e 探针铁证：楔死时 lock=w14 而 w14 相位=alloc-wait（自己等自己的锁），
+// 全员 futex 等待、ml 冻结、无 abort、金丝雀零击中。锁事件环（64 条
+// [tid|event, seq]，acquire=1/release=2/wait=3）让协调器倒放最后序列，
+// 直接点名「谁在没释放的情况下再次 acquire」。紧急释放：等待者发现持有者
+// 处于合法持有者不可能的状态（phase=8 自等 / phase=5 已退出）持续 3s+，
+// 强拆锁把致命楔死降级为秒级抖动——计数进表尾第 4 字（心跳可见）。
+#[unsafe(export_name = "sr_lock_log")]
+pub static LOCK_LOG: [AtomicU32; 128] = {
+    #[allow(clippy::declare_interior_mutable_const)]
+    const Z: AtomicU32 = AtomicU32::new(0);
+    [Z; 128]
+};
+static LOCK_LOG_SEQ: AtomicU32 = AtomicU32::new(1);
+
+pub const LOCK_EV_ACQUIRE: u32 = 1;
+pub const LOCK_EV_RELEASE: u32 = 2;
+pub const LOCK_EV_WAIT: u32 = 3;
+pub const LOCK_EV_FREED: u32 = 4; // 紧急释放
+
+pub fn lock_log_event(tid: u32, event: u32) {
+    let seq = LOCK_LOG_SEQ.fetch_add(1, Ordering::Relaxed);
+    let idx = ((seq as usize).wrapping_sub(1) & 63) * 2;
+    LOCK_LOG[idx].store((tid << 8) | event, Ordering::Relaxed);
+    LOCK_LOG[idx + 1].store(seq, Ordering::Release);
+}
+
+/// 分配器锁当前持有者 tid（0xFFFF_FFFF=空闲）。
+pub fn alloc_lock_owner_tid() -> u32 {
+    tel_global(2).load(Ordering::Relaxed)
+}
+
+/// 线程当前相位（越界/未用槽返回 0xFF）。
+pub fn phase_of(tid: u32) -> u32 {
+    if tid as usize >= TRACE_TIDS {
+        return 0xFF;
+    }
+    tel(0, tid).load(Ordering::Relaxed)
+}
+
+/// 紧急释放计数（表尾第 4 字）。
+pub fn emergency_release_bump() {
+    tel_global(3).fetch_add(1, Ordering::Relaxed);
+}
+
 /// 金丝雀层的真实请求计划：(总字节数, 对齐)。align 抬到 ≥16（dlmalloc 最小
 /// 粒度对齐，user-24 头区才放得下）。
 pub fn canary_plan(size: usize, align: usize) -> (usize, usize) {

@@ -362,9 +362,11 @@ mod lock {
         let tid = crate::sys::pal::wasm::abi::current_tid();
         let mut marked = false;
         let mut prev = 0u32;
+        let mut spins = 0u32;
         loop {
             if LOCKED.swap(1, Acquire) == 0 {
                 crate::sys::pal::wasm::abi::set_alloc_lock_owner(tid);
+                crate::sys::pal::wasm::abi::lock_log_event(tid, 1); // SR_R21F
                 if marked {
                     crate::sys::pal::wasm::abi::phase_restore_to(tid, prev);
                 }
@@ -373,6 +375,23 @@ mod lock {
             if !marked {
                 prev = crate::sys::pal::wasm::abi::phase_enter(tid, 8);
                 marked = true;
+                crate::sys::pal::wasm::abi::lock_log_event(tid, 3); // SR_R21F: 进入等锁
+            }
+            // SR_R21F: 紧急释放巡视——持有者自等(8)/已退出(5) = 锁永远无人释放
+            // （重入 bug 或死亡带锁），强拆降级为秒级抖动。合法持有者不可能
+            // 处于这两种相位。
+            spins = spins.wrapping_add(1);
+            if spins & 0x3FF == 0 {
+                let owner = crate::sys::pal::wasm::abi::alloc_lock_owner_tid();
+                if owner != 0xFFFF_FFFF {
+                    let oph = crate::sys::pal::wasm::abi::phase_of(owner);
+                    if oph == 8 || oph == 5 {
+                        crate::sys::pal::wasm::abi::emergency_release_bump();
+                        crate::sys::pal::wasm::abi::lock_log_event(owner, 4);
+                        LOCKED.swap(0, Release);
+                        crate::sys::pal::wasm::abi::set_alloc_lock_owner(0xFFFF_FFFF);
+                    }
+                }
             }
             if tid != 0 {
                 // worker：futex 阻塞等释放（1ms 步进防漏 notify），不烧核。
@@ -394,6 +413,8 @@ mod lock {
      '''    impl Drop for DropLock {
         fn drop(&mut self) {
             let r = LOCKED.swap(0, Release);
+            crate::sys::pal::wasm::abi::lock_log_event(
+                crate::sys::pal::wasm::abi::current_tid(), 2); // SR_R21F
             crate::sys::pal::wasm::abi::set_alloc_lock_owner(0xFFFF_FFFF);
             debug_assert_eq!(r, 1);'''),
 ]
