@@ -354,14 +354,38 @@ mod lock {
 
     pub fn lock() -> DropLock {
         // SR_R21D: 等锁相位（8=alloc-wait）+ 持有者镜像。
+        // SR_R21E: 相位标记只在首圈做一次、持锁成功时才恢复（此前每圈
+        // swap/恢复，相位振荡无诊断价值）；等锁改为 futex 阻塞（worker 可
+        // Atomics.wait）+ 短自旋混合——纯 TAS 自旋在多线程高争用下烧核并
+        // 饥饿持有者（r21d 本地探针：锁持有者待定但全员 PH_ALLOC/8 翻转、
+        // ml 冻结）。主线程不能 wait，维持自旋。
         let tid = crate::sys::pal::wasm::abi::current_tid();
+        let mut marked = false;
+        let mut prev = 0u32;
         loop {
             if LOCKED.swap(1, Acquire) == 0 {
                 crate::sys::pal::wasm::abi::set_alloc_lock_owner(tid);
+                if marked {
+                    crate::sys::pal::wasm::abi::phase_restore_to(tid, prev);
+                }
                 return DropLock;
             }
-            let prev = crate::sys::pal::wasm::abi::phase_enter(tid, 8);
-            crate::sys::pal::wasm::abi::phase_restore_to(tid, prev);'''),
+            if !marked {
+                prev = crate::sys::pal::wasm::abi::phase_enter(tid, 8);
+                marked = true;
+            }
+            if tid != 0 {
+                // worker：futex 阻塞等释放（1ms 步进防漏 notify），不烧核。
+                unsafe {
+                    core::arch::wasm32::memory_atomic_wait32(
+                        core::ptr::addr_of!(LOCKED) as *mut i32,
+                        1,
+                        1_000_000,
+                    );
+                }
+            } else {
+                core::hint::spin_loop();
+            }'''),
     ("sys/alloc/wasm.rs",
      '''    impl Drop for DropLock {
         fn drop(&mut self) {

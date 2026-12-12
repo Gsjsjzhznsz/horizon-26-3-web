@@ -370,11 +370,12 @@ pub static THREAD_TEL: [AtomicU32; TRACE_TIDS * 4 + 4] = {
     [Z; TRACE_TIDS * 4 + 4]
 };
 
-static ALLOC_LOCK_OWNER: AtomicU32 = AtomicU32::new(0xFFFF_FFFF);
-
 /// 分配器自旋锁持有者镜像（lock()/Drop 由补丁版 sys/alloc/wasm.rs 调用）。
+/// SR_R21E: 写进 tel 表尾第 3 字（此前写成独立静态，协调器读的是 tel 表恒零
+/// 字——lock=free 全是假象）。
 pub fn set_alloc_lock_owner(tid: u32) {
-    ALLOC_LOCK_OWNER.store(tid, Ordering::Relaxed);
+    // tid 原样存储（0=主线程持锁）；释放路径显式传 0xFFFF_FFFF。
+    tel_global(2).store(tid, Ordering::Relaxed);
 }
 
 // SR_R20: 表尾全局字（协调器直接读）：live KiB + 分配失败次数。
