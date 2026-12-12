@@ -357,15 +357,28 @@ pub const PH_PARK: u32 = 4;
 pub const PH_EXITED: u32 = 5;
 pub const PH_MAIN_SPIN: u32 = 6;
 pub const PH_FS_WAIT: u32 = 7;
+// SR_R21D: 在分配器自旋锁上空转（等锁）——与 PH_ALLOC（已持锁、在 dlmalloc
+// 内部）区分。楔死现场：有线程停在 PH_ALLOC = 持锁者在其内部死循环 = 元数据
+// 损坏实锤且持有者被点名；全员 PH_ALLOC_WAIT + 锁空闲 = 调度饿死实锤。
+pub const PH_ALLOC_WAIT: u32 = 8;
 
+// SR_R21D: 表尾再扩 2 字：[分配器锁持有者 tid, 预留]。0xFFFF_FFFF = 空闲。
 #[unsafe(export_name = "sr_tel_table")]
-pub static THREAD_TEL: [AtomicU32; TRACE_TIDS * 4 + 2] = {
+pub static THREAD_TEL: [AtomicU32; TRACE_TIDS * 4 + 4] = {
     #[allow(clippy::declare_interior_mutable_const)]
     const Z: AtomicU32 = AtomicU32::new(0);
-    [Z; TRACE_TIDS * 4 + 2]
+    [Z; TRACE_TIDS * 4 + 4]
 };
 
+static ALLOC_LOCK_OWNER: AtomicU32 = AtomicU32::new(0xFFFF_FFFF);
+
+/// 分配器自旋锁持有者镜像（lock()/Drop 由补丁版 sys/alloc/wasm.rs 调用）。
+pub fn set_alloc_lock_owner(tid: u32) {
+    ALLOC_LOCK_OWNER.store(tid, Ordering::Relaxed);
+}
+
 // SR_R20: 表尾全局字（协调器直接读）：live KiB + 分配失败次数。
+// SR_R21D: +2/3 = 分配器锁持有者 tid（0xFFFF_FFFF=空闲）+ 预留。
 fn tel_global(which: usize) -> &'static AtomicU32 {
     &THREAD_TEL[TRACE_TIDS * 4 + which]
 }

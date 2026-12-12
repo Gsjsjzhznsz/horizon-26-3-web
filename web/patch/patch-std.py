@@ -324,6 +324,54 @@ pub unsafe fn realloc(ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 
      '    crate::sys::pal::wasm::abi::phase_futex_exit(tid);\n'
      '    r\n'
      '}'),
+    # SR_R21D: 分配器自旋锁遥测——持有者镜像 + 等锁相位（8=alloc-wait）。
+    # 楔死现场由协调器心跳区分：「有线程 PH_ALLOC（3）= 持锁者在 dlmalloc 内
+    # 死循环 = 元数据损坏实锤（持有者被点名）」vs「全员 8 且锁空闲 = 调度饿
+    # 死实锤」。等锁相位 swap/恢复，不覆盖 malloc 外层状态。
+    ("sys/alloc/wasm.rs",
+     '''#[cfg(target_feature = "atomics")]
+mod lock {
+    use crate::sync::atomic::Ordering::{Acquire, Release};
+    use crate::sync::atomic::{Atomic, AtomicI32};
+
+    static LOCKED: Atomic<i32> = AtomicI32::new(0);
+
+    pub struct DropLock;
+
+    pub fn lock() -> DropLock {
+        loop {
+            if LOCKED.swap(1, Acquire) == 0 {
+                return DropLock;
+            }''',
+     '''#[cfg(target_feature = "atomics")]
+mod lock {
+    use crate::sync::atomic::Ordering::{Acquire, Release};
+    use crate::sync::atomic::{Atomic, AtomicI32};
+
+    static LOCKED: Atomic<i32> = AtomicI32::new(0);
+
+    pub struct DropLock;
+
+    pub fn lock() -> DropLock {
+        // SR_R21D: 等锁相位（8=alloc-wait）+ 持有者镜像。
+        let tid = crate::sys::pal::wasm::abi::current_tid();
+        loop {
+            if LOCKED.swap(1, Acquire) == 0 {
+                crate::sys::pal::wasm::abi::set_alloc_lock_owner(tid);
+                return DropLock;
+            }
+            let prev = crate::sys::pal::wasm::abi::phase_enter(tid, 8);
+            crate::sys::pal::wasm::abi::phase_restore_to(tid, prev);'''),
+    ("sys/alloc/wasm.rs",
+     '''    impl Drop for DropLock {
+        fn drop(&mut self) {
+            let r = LOCKED.swap(0, Release);
+            debug_assert_eq!(r, 1);''',
+     '''    impl Drop for DropLock {
+        fn drop(&mut self) {
+            let r = LOCKED.swap(0, Release);
+            crate::sys::pal::wasm::abi::set_alloc_lock_owner(0xFFFF_FFFF);
+            debug_assert_eq!(r, 1);'''),
 ]
 
 
