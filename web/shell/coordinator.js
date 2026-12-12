@@ -89,21 +89,23 @@ function canaryScan() {
       const b = i * 4;
       const seq0 = ring[b + 3];
       if (!seq0) continue;
-      const base = ring[b], size = ring[b + 1], at = ring[b + 2];
-      if (at === 0xFFFFFFFF) continue; // 超界对齐：无法算 user，跳过扫描
-      const align = at >>> 8;
-      const tid = at & 0xff;
-      const user = ((base + 24 + align - 1) & ~(align - 1)) >>> 0;
-      const hOK = dv.getUint32(user - 8, true) === CANARY_WORD_LO && dv.getUint32(user - 4, true) === CANARY_WORD_HI;
-      const tOK = dv.getUint32(user + size, true) === CANARY_WORD_LO && dv.getUint32(user + size + 4, true) === CANARY_WORD_HI;
-      const seq1 = ring[b + 3];
-      if (seq1 !== seq0) continue; // 扫描期间被复用/摘账，跳过防误报
-      total++;
-      if (hOK && tOK) continue;
-      bad++;
-      if (bad <= 3) {
-        detail += ` [tid=${tid} base=0x${base.toString(16)} sz=${size}${hOK ? '' : ' HEAD-BAD'}${tOK ? '' : ' TAIL-BAD'}]`;
-      }
+      try {
+        const base = ring[b], size = ring[b + 1], at = ring[b + 2];
+        if (at === 0xFFFFFFFF) continue; // 超界对齐：无法算 user，跳过扫描
+        const align = at >>> 8;
+        const tid = at & 0xff;
+        const user = ((base + 24 + align - 1) & ~(align - 1)) >>> 0;
+        const hOK = dv.getUint32(user - 8, true) === CANARY_WORD_LO && dv.getUint32(user - 4, true) === CANARY_WORD_HI;
+        const tOK = dv.getUint32(user + size, true) === CANARY_WORD_LO && dv.getUint32(user + size + 4, true) === CANARY_WORD_HI;
+        const seq1 = ring[b + 3];
+        if (seq1 !== seq0) continue; // 扫描期间被复用/摘账，跳过防误报
+        total++;
+        if (hOK && tOK) continue;
+        bad++;
+        if (bad <= 3) {
+          detail += ` [tid=${tid} base=0x${base.toString(16)} sz=${size}${hOK ? '' : ' HEAD-BAD'}${tOK ? '' : ' TAIL-BAD'}]`;
+        }
+      } catch { /* 坏条目越界（环被写坏时可能发生）——单条跳过，不拖垮整轮扫描 */ }
     }
     return { bad, total, detail };
   } catch { return { bad: 0, total: 0, detail: '' }; }
