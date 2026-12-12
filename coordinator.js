@@ -25,6 +25,7 @@ let telAddr = 0, telSlots = 0, telStride = 4;
 let opAddr = 0;
 // SR_R21: 堆金丝雀环形账本（4096 条 × 16B [base,size,align|tid,seq]）。
 let canaryAddr = 0;
+let lockLogAddr = 0; // SR_R21F: sr_lock_log 地址
 const CANARY_RING_LEN = 4096;
 const CANARY_WORD_LO = 0x5a5a5a55, CANARY_WORD_HI = 0xc0ffee2a; // 0xC0FFEE2A_5A5A5A55
 let canaryReported = 0; // 已上报过的坏块计数（避免心跳重复刷屏）
@@ -150,9 +151,11 @@ function telSnapshot() {
     const liveTxt = liveKiB ? ` live=${(liveKiB / 1024).toFixed(0)}M` : '';
     const failTxt = fail ? ` fail=${fail}` : '';
     let lockTxt = '';
-    if (u.length > telSlots * telStride + 2) {
+    if (u.length > telSlots * telStride + 3) {
       const owner = u[telSlots * telStride + 2];
+      const emerg = u[telSlots * telStride + 3];
       lockTxt = owner === 0xFFFFFFFF ? ' lock=free' : ` lock=w${owner}`;
+      if (emerg) lockTxt += ` emerg=${emerg}`;
     }
     const head = `mem=${memMB}MB${liveTxt}${failTxt}${lockTxt} `;
     return { text: head + parts.slice(0, 24).join(' '), rows, liveKiB, fail };
@@ -186,10 +189,32 @@ function watchdogTick(tel) {
     if (frozenBeats >= 3 && frozenBeats % 12 === 3) {
       relay(`[壳·协调] ⚠ 分配器冻结嫌疑：${frozenIds.join(',')} 在 alloc 相位停摆 ≥${frozenBeats * 5}s（计数零进展）。` +
         `现场已写入 IndexedDB，可刷新重试；请反馈日志。`);
+      dumpLockLog();
     }
   } else {
     frozenBeats = 0;
   }
+}
+
+// SR_R21F: 分配器锁事件环倒放（最后 20 条 [tid|event, seq]）——楔死现场直接
+// 点名「谁在没释放的情况下再次 acquire」。
+const LOCK_EV_NAMES = { 1: 'acquire', 2: 'release', 3: 'wait', 4: 'FREED' };
+function dumpLockLog() {
+  if (!lockLogAddr || !mem) return;
+  try {
+    const ring = new Uint32Array(mem.buffer, lockLogAddr, 128);
+    const parts = [];
+    for (let i = 64; i >= 1; i--) {
+      const idx = (i - 1) * 2;
+      const seq = ring[idx + 1];
+      if (!seq) continue;
+      const te = ring[idx];
+      const tid = te >>> 8, ev = te & 0xff;
+      parts.push(`#${seq} w${tid}:${LOCK_EV_NAMES[ev] || 'ev' + ev}`);
+      if (parts.length >= 20) break;
+    }
+    relay(`[壳·协调] 锁事件倒放：${parts.join(' -> ')}`);
+  } catch { /* 尽力而为 */ }
 }
 
 // 受理看门狗：受理超 10s 无初始化应答 → 终止迟到 Worker + ack(-1)。
@@ -310,6 +335,7 @@ self.onmessage = (e) => {
     telStride = d.telStride || 4;
     opAddr = d.opAddr || 0;
     canaryAddr = d.canaryAddr || 0;
+    lockLogAddr = d.lockLogAddr || 0;
     relay('[壳·协调] 嵌套 spawn 协调器就绪（页面被引擎自旋阻塞时也能受理）');
     return;
   }
