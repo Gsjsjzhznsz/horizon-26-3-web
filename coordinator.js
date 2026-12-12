@@ -28,7 +28,7 @@ let canaryAddr = 0;
 const CANARY_RING_LEN = 4096;
 const CANARY_WORD_LO = 0x5a5a5a55, CANARY_WORD_HI = 0xc0ffee2a; // 0xC0FFEE2A_5A5A5A55
 let canaryReported = 0; // 已上报过的坏块计数（避免心跳重复刷屏）
-const PH_NAMES = ['run', 'spawn', 'fs-hold', 'alloc', 'park', 'exited', 'main-spin', 'fs-wait'];
+const PH_NAMES = ['run', 'spawn', 'fs-hold', 'alloc', 'park', 'exited', 'main-spin', 'fs-wait', 'alloc-wait'];
 const OP_NAMES = ['', 'open', 'read', 'write', 'seek', 'close', 'dup', 'fd-meta', 'copy',
   'list-dir', 'trunc', 'unlink', 'rename', 'mkdir', 'rmdir', 'exists', 'canon',
   'lookup', 'validate', 'seed-file', 'seed-dir', 'seed-sealed', 'dump'];
@@ -118,7 +118,9 @@ function telSnapshot() {
   if (!telAddr || !mem || !telSlots) return { text: '', rows: [] };
   try {
     const memMB = Math.round(mem.buffer.byteLength / 1048576);
-    const words = telSlots * telStride + 2;
+    // SR_R21D: 表尾 2→4 字（liveKiB, fail, allocLockOwner, 预留）——旧 wasm
+    // 只有 2 字时读越界会抛异常，用 byteLength 护住。
+    const words = telSlots * telStride + 4;
     const u = new Uint32Array(mem.buffer, telAddr, words);
     let ops = null;
     if (opAddr) {
@@ -147,7 +149,12 @@ function telSnapshot() {
     const fail = u[telSlots * telStride + 1];
     const liveTxt = liveKiB ? ` live=${(liveKiB / 1024).toFixed(0)}M` : '';
     const failTxt = fail ? ` fail=${fail}` : '';
-    const head = `mem=${memMB}MB${liveTxt}${failTxt} `;
+    let lockTxt = '';
+    if (u.length > telSlots * telStride + 2) {
+      const owner = u[telSlots * telStride + 2];
+      lockTxt = owner === 0xFFFFFFFF || owner === 0 ? ' lock=free' : ` lock=w${owner}`;
+    }
+    const head = `mem=${memMB}MB${liveTxt}${failTxt}${lockTxt} `;
     return { text: head + parts.slice(0, 24).join(' '), rows, liveKiB, fail };
   } catch { return { text: '', rows: [] }; }
 }

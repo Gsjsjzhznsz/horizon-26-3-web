@@ -94,7 +94,11 @@ const enc = new TextEncoder();
 const dec = new TextDecoder('utf-8', { fatal: false });
 
 const workers = [];
-const workerUrl = new URL('./worker.js?v=d1e583b653b50ca2', import.meta.url).href;
+// SR_R21C: worker/coordinator 的 URL 戳从 main.js 自身 ?v= 派生（index.html
+// 引用 main.js?v=<全局戳>）——部署换全局戳即同步刷新，杜绝硬编码旧戳被
+// Fastly 600s 缓存钉死（r20c/r21 探针曾因此跑旧 worker.js）。
+const SELF_STAMP = (import.meta.url.match(/[?&]v=([0-9a-f]{16})/) || ['', ''])[1];
+const workerUrl = new URL('./worker.js' + (SELF_STAMP ? `?v=${SELF_STAMP}` : ''), import.meta.url).href;
 // 线程生成控制块：worker 内的嵌套 spawn（资源加载的并行步骤）经消息请求页面
 // 创建 Worker，请求方在共享控制块上原子等待应答。布局：tid*2=请求位，tid*2+1=应答位。
 // SharedArrayBuffer 只在跨源隔离页面可用，故在 boot() 内（共享内存创建成功后）再建。
@@ -819,7 +823,7 @@ async function boot() {
       }
       return await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
     }
-    const gzUrl = new URL(`./out/sunrise_client_bg.wasm.gz?v=2470e738b18c922e`, import.meta.url).href;
+    const gzUrl = new URL(`./out/sunrise_client_bg.wasm.gz?v=9d1e4b04ada05c5c`, import.meta.url).href;
     let wasmResp = await fetch(gzUrl);
     if (!wasmResp.ok) {
       console.log('[壳] 无 .wasm.gz（HTTP ' + wasmResp.status + '），回退未压缩 .wasm（本地开发模式）');
@@ -871,7 +875,7 @@ async function boot() {
     // 嵌套 spawn 协调器：专职 Worker 仲裁，页面被引擎自旋阻塞时也能受理。
     // 其日志/事件走 owner 通道回传（self.postMessage → spawnCoordinator.onmessage）。
     try {
-      spawnCoordinator = new Worker(new URL('./coordinator.js', import.meta.url).href, { type: 'module', name: 'sunrise-coordinator' });
+      spawnCoordinator = new Worker(new URL('./coordinator.js' + (SELF_STAMP ? `?v=${SELF_STAMP}` : ''), import.meta.url).href, { type: 'module', name: 'sunrise-coordinator' });
       spawnCoordinator.onmessage = (e) => {
         const d = e.data;
         if (d && d.type === 'log') logLine(d.text);
@@ -888,7 +892,11 @@ async function boot() {
       // 点名卡在哪个文件操作上。
       const telAddr = g.sr_tel_table ? g.sr_tel_table.value : 0;
       const opAddr = g.sr_op_table ? g.sr_op_table.value : 0;
-      spawnCoordinator.postMessage({ type: 'init', module, memory, ctrl: spawnCtrl, workerUrl, telAddr, telSlots: 33, telStride: 4, opAddr });
+      // SR_R21: sr_canary_ring（堆金丝雀环形账本，4096 条 × 16B
+      // [base,size,align|tid,seq]）——协调器心跳每 5s 全环校验金丝雀，
+      // free 已停摆（分配器楔死）时照样抓到被写爆的块。
+      const canaryAddr = g.sr_canary_ring ? g.sr_canary_ring.value : 0;
+      spawnCoordinator.postMessage({ type: 'init', module, memory, ctrl: spawnCtrl, workerUrl, telAddr, telSlots: 33, telStride: 4, opAddr, canaryAddr });
       window.SRCoordinator = spawnCoordinator;
     } catch (err) {
       console.warn('[壳] spawn 协调器创建失败，退回页面仲裁（嵌套 spawn 在主线程 join 期间会饿死）', err);
