@@ -152,7 +152,7 @@ function telSnapshot() {
     let lockTxt = '';
     if (u.length > telSlots * telStride + 2) {
       const owner = u[telSlots * telStride + 2];
-      lockTxt = owner === 0xFFFFFFFF || owner === 0 ? ' lock=free' : ` lock=w${owner}`;
+      lockTxt = owner === 0xFFFFFFFF ? ' lock=free' : ` lock=w${owner}`;
     }
     const head = `mem=${memMB}MB${liveTxt}${failTxt}${lockTxt} `;
     return { text: head + parts.slice(0, 24).join(' '), rows, liveKiB, fail };
