@@ -139,7 +139,17 @@ pub unsafe fn alloc(layout: Layout) -> *mut u8 {
         // SAFETY: DLMALLOC access is guaranteed to be safe because the lock gives us unique and non-reentrant access.
         // Calling malloc() is safe because preconditions on this function match the trait method preconditions.
         let _lock = lock::lock();
-        unsafe { (*DLMALLOC.get()).0.malloc(layout.size(), layout.align()) }
+        unsafe {
+            // SR_R21: 堆金丝雀——真实请求 size+align+40，布防后交用户指针。
+            // canary_* 只写内存+原子记账，全程无分配、无递归。
+            let (total, a) = crate::sys::pal::wasm::abi::canary_plan(layout.size(), layout.align());
+            let base = (*DLMALLOC.get()).0.malloc(total, a);
+            if base.is_null() {
+                base
+            } else {
+                crate::sys::pal::wasm::abi::canary_stamp(base, layout.size(), layout.align(), tid)
+            }
+        }
     };
     crate::sys::pal::wasm::abi::alloc_trace_exit(tid, layout.size(), !r.is_null());
     crate::sys::pal::wasm::abi::alloc_account(1, 0, layout.size(), !r.is_null());
@@ -162,7 +172,16 @@ pub unsafe fn alloc_zeroed(layout: Layout) -> *mut u8 {
         // SAFETY: DLMALLOC access is guaranteed to be safe because the lock gives us unique and non-reentrant access.
         // Calling calloc() is safe because preconditions on this function match the trait method preconditions.
         let _lock = lock::lock();
-        unsafe { (*DLMALLOC.get()).0.calloc(layout.size(), layout.align()) }
+        unsafe {
+            // SR_R21: 金丝雀层——calloc 真实请求（用户区仍全零），布防后再交。
+            let (total, a) = crate::sys::pal::wasm::abi::canary_plan(layout.size(), layout.align());
+            let base = (*DLMALLOC.get()).0.calloc(total, a);
+            if base.is_null() {
+                base
+            } else {
+                crate::sys::pal::wasm::abi::canary_stamp(base, layout.size(), layout.align(), tid)
+            }
+        }
     };
     crate::sys::pal::wasm::abi::alloc_trace_exit(tid, layout.size(), !r.is_null());
     crate::sys::pal::wasm::abi::alloc_account(1, 0, layout.size(), !r.is_null());
@@ -185,7 +204,15 @@ pub unsafe fn dealloc(ptr: *mut u8, layout: Layout) {
         // SAFETY: DLMALLOC access is guaranteed to be safe because the lock gives us unique and non-reentrant access.
         // Calling free() is safe because preconditions on this function match the trait method preconditions.
         let _lock = lock::lock();
-        unsafe { (*DLMALLOC.get()).0.free(ptr, layout.size(), layout.align()) }
+        unsafe {
+            // SR_R21: 金丝雀校验+摘账。头坏（base 槽不可信）时跳过 free——
+            // 宁可泄漏也不让 dlmalloc 在坏头上二次崩坏，现场保住继续取证。
+            let base = crate::sys::pal::wasm::abi::canary_verify(ptr, layout.size(), layout.align(), tid);
+            if !base.is_null() {
+                let (total, a) = crate::sys::pal::wasm::abi::canary_plan(layout.size(), layout.align());
+                (*DLMALLOC.get()).0.free(base, total, a);
+            }
+        }
     }
     crate::sys::pal::wasm::abi::alloc_trace_exit(tid, layout.size(), true);
     crate::sys::pal::wasm::abi::alloc_account(2, layout.size(), 0, true);
@@ -207,7 +234,31 @@ pub unsafe fn realloc(ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 
         // SAFETY: DLMALLOC access is guaranteed to be safe because the lock gives us unique and non-reentrant access.
         // Calling realloc() is safe because preconditions on this function match the trait method preconditions.
         let _lock = lock::lock();
-        unsafe { (*DLMALLOC.get()).0.realloc(ptr, layout.size(), layout.align(), new_size) }
+        unsafe {
+            // SR_R21: 金丝雀层手动 realloc——verify 旧块 + 原样搬数据 + 布防
+            // 新块 + 释放旧块。拷贝走 ptr::copy_nonoverlapping（新块已另取）。
+            let (old_total, old_a) = crate::sys::pal::wasm::abi::canary_plan(layout.size(), layout.align());
+            let (new_total, new_a) = crate::sys::pal::wasm::abi::canary_plan(new_size, layout.align());
+            let old_base = crate::sys::pal::wasm::abi::canary_verify(ptr, layout.size(), layout.align(), tid);
+            let new_base = (*DLMALLOC.get()).0.malloc(new_total, new_a);
+            if new_base.is_null() {
+                // 新块取不到：老账不摘（verify 已摘）——重新布防旧块再报失败，
+                // 调用方拿到 null 会保留旧块继续用，旧块金丝雀必须恢复。
+                if !old_base.is_null() {
+                    crate::sys::pal::wasm::abi::canary_stamp(old_base, layout.size(), layout.align(), tid);
+                }
+                core::ptr::null_mut()
+            } else {
+                // SR_R21: 旧 payload 无论头好坏都可读——照常搬运（新块绝不留
+                // 未初始化内存）；仅当头坏（base 不可信）时跳过旧块 free。
+                let n = if new_size < layout.size() { new_size } else { layout.size() };
+                core::ptr::copy_nonoverlapping(ptr, new_base, n);
+                if !old_base.is_null() {
+                    (*DLMALLOC.get()).0.free(old_base, old_total, old_a);
+                }
+                crate::sys::pal::wasm::abi::canary_stamp(new_base, new_size, layout.align(), tid)
+            }
+        }
     };
     crate::sys::pal::wasm::abi::alloc_trace_exit(tid, new_size, !r.is_null());
     crate::sys::pal::wasm::abi::alloc_account(3, layout.size(), new_size, !r.is_null());

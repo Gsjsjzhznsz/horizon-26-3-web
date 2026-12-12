@@ -391,6 +391,243 @@ pub fn op_trace(tid: u32, code: u32, path_hash: u32, enter: bool) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// SR_R21: 堆金丝雀 —— 抓 dlmalloc 元数据损坏的真凶（写爆者点名）。
+// ---------------------------------------------------------------------------
+// 症状链（r19→r20c）：偶发 from_utf16 0xFFFFFFFF 巨额分配 abort；楔死现场
+// 全线程停在小分配（req=12~87B）而 live 健康——dlmalloc free-list 被写坏后
+// 持锁线程在链里死循环，其余线程全自旋在 malloc 入口。r20b 的 op 表只能点名
+// 「楔死时卡在哪个 VFS 操作」，而损坏发生在操作间隙——真凶一直匿名。
+//
+// 方案：sys::alloc 四入口外套金丝雀层（补丁版 sys/alloc/wasm.rs 调用本模块
+// 的 canary_plan/stamp/verify 三件套；raw malloc/free 仍在 alloc 模块内持锁
+// 完成）。真实请求 = size + align + 40（align = max(调用方 align, 16)），布局
+// [base .. base+total)：
+//     user = align_up(base+24, align)
+//     [user-24] = 环形账本序号（摘账用）
+//     [user-16] = 原始 base 指针（free/realloc 恢复用）
+//     [user-8]  = 头金丝雀（左邻溢出穿越 dlmalloc 区前必先击中它 → 本块
+//                 free 时抓到）
+//     [user+size] = 尾金丝雀（本块右溢出必先击中它才可能碰到 dlmalloc 元
+//                 数据 → 本块 free 时抓到）
+// 全部金丝雀写在「我们自己请求来的用户区」内，绝不覆盖 dlmalloc 自身头。
+// 环形账本 CANARY_RING（4096 条 × [base,size,align|tid,seq] 各 u32）：
+//   - Rust free 侧 verify 摘账（seq 清零，防 JS 扫到已释放块误报）；
+//   - 协调器心跳（JS）每 5s 全环扫描：楔死导致 free 再不发生时照样抓到已
+//     写爆的块，并按账本点名地址相邻的邻居分配（写爆方向）。
+// 头部[base] 槽被写坏时返回 null 令调用方跳过 free（宁可泄漏也不让 dlmalloc
+// 在坏头上二次崩坏，现场保住继续取证）。
+pub const CANARY_WORD: u64 = 0xC0FFEE2A_5A5A5A55;
+pub const CANARY_RING_LEN: usize = 4096;
+pub const CANARY_HEADER: usize = 24; // seq + base + 头金丝雀
+pub const CANARY_GUARD: usize = 40;  // 头 24B + 尾 8B + align 余量
+
+#[repr(C)]
+pub struct CanaryEntry {
+    pub base: AtomicU32,
+    pub size: AtomicU32,
+    pub align_tid: AtomicU32, // (align << 8) | tid；align > 0xFF00 时全 1 = 超界对齐，JS 跳过扫描
+    pub seq: AtomicU32,       // ≠0 = 在环（发布序：三列数据先行）
+}
+
+#[unsafe(export_name = "sr_canary_ring")]
+pub static CANARY_RING: [CanaryEntry; CANARY_RING_LEN] = {
+    #[allow(clippy::declare_interior_mutable_const)]
+    const E: CanaryEntry = CanaryEntry {
+        base: AtomicU32::new(0),
+        size: AtomicU32::new(0),
+        align_tid: AtomicU32::new(0),
+        seq: AtomicU32::new(0),
+    };
+    [E; CANARY_RING_LEN]
+};
+
+static CANARY_SEQ: AtomicU32 = AtomicU32::new(1);
+static CANARY_SMASH: AtomicU32 = AtomicU32::new(0);
+
+/// 金丝雀层的真实请求计划：(总字节数, 对齐)。align 抬到 ≥16（dlmalloc 最小
+/// 粒度对齐，user-24 头区才放得下）。
+pub fn canary_plan(size: usize, align: usize) -> (usize, usize) {
+    let a = if align < 16 { 16 } else { align };
+    (size + a + CANARY_GUARD, a)
+}
+
+#[inline]
+unsafe fn canary_put_u64(p: *mut u8, v: u64) {
+    let b = v.to_le_bytes();
+    for i in 0..8 {
+        *p.add(i) = b[i];
+    }
+}
+
+#[inline]
+unsafe fn canary_get_u64(p: *const u8) -> u64 {
+    let mut b = [0u8; 8];
+    for i in 0..8 {
+        b[i] = *p.add(i);
+    }
+    u64::from_le_bytes(b)
+}
+
+/// 布防：写头/尾金丝雀 + 记账入环。返回用户指针。调用方持有分配器锁、
+/// raw malloc 已成功；全程无分配、无锁。
+pub unsafe fn canary_stamp(base: *mut u8, size: usize, align: usize, tid: u32) -> *mut u8 {
+    let a = if align < 16 { 16 } else { align };
+    let user = ((base as usize) + CANARY_HEADER + a - 1) & !(a - 1);
+    let up = user as *mut u8;
+    // 先取 seq（写入头槽与环槽用同一个序号——untrack 靠它找到自己的环条目）
+    let seq = CANARY_SEQ.fetch_add(1, Ordering::Relaxed);
+    canary_put_u64(up.sub(24), seq as u64); // [user-24] 环序号（摘账用）
+    canary_put_u64(up.sub(16), base as usize as u64); // [user-16] 原始 base
+    canary_put_u64(up.sub(8), CANARY_WORD); // [user-8] 头金丝雀
+    canary_put_u64(up.add(size), CANARY_WORD); // [user+size] 尾金丝雀
+    let idx = ((seq as usize).wrapping_sub(1)) % CANARY_RING_LEN;
+    let e = &CANARY_RING[idx];
+    e.base.store(base as usize as u32, Ordering::Relaxed);
+    e.size.store(size.min(u32::MAX as usize) as u32, Ordering::Relaxed);
+    e.align_tid.store(
+        if a > 0xFF00 {
+            u32::MAX
+        } else {
+            ((a as u32) << 8) | (tid & 0xff)
+        },
+        Ordering::Relaxed,
+    );
+    e.seq.store(seq, Ordering::Release); // 发布序：数据先行
+    up
+}
+
+/// 摘账：把该分配的环槽清掉（free 前调用，JS 扫描从此跳过这块）。
+unsafe fn canary_untrack(user: *mut u8) {
+    let seq = canary_get_u64(user.sub(24)) as u32;
+    if seq == 0 || seq >= CANARY_SEQ.load(Ordering::Relaxed) {
+        return;
+    }
+    let idx = ((seq as usize).wrapping_sub(1)) % CANARY_RING_LEN;
+    let e = &CANARY_RING[idx];
+    // 环槽可能已被更新的分配复用（seq 对不上就不动它）
+    if e.seq.load(Ordering::Acquire) == seq {
+        e.seq.store(0, Ordering::Release);
+    }
+}
+
+/// 坏块点名报告。坏头 = base 槽不可信 = 调用方跳过 free；坏尾 = dlmalloc
+/// 自身头大概率完好，可继续释放。邻居线索：环内地址相邻的前后两条分配。
+pub fn canary_smash_report(
+    tid: u32,
+    user: *mut u8,
+    size: usize,
+    align: usize,
+    head_ok: bool,
+    tail_ok: bool,
+) {
+    let n = CANARY_SMASH.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    let user_a = user as usize;
+    // 地址邻居：victim 之前最近的一条与之后最近的一条——写爆方向的指示灯。
+    let mut prev = (0usize, 0usize, 0u32, 0u32); // (base,size,tid,seq)
+    let mut next = (usize::MAX, 0usize, 0u32, 0u32);
+    let mut newest = (0usize, 0usize, 0u32, 0u32); // 时间最近（seq 最大）
+    for e in CANARY_RING.iter() {
+        let seq = e.seq.load(Ordering::Acquire);
+        if seq == 0 {
+            continue;
+        }
+        let b = e.base.load(Ordering::Relaxed) as usize;
+        let s = e.size.load(Ordering::Relaxed) as usize;
+        let at = e.align_tid.load(Ordering::Relaxed);
+        let t = at & 0xff;
+        if b + s <= user_a && b >= prev.0 {
+            prev = (b, s, t, seq);
+        }
+        if b > user_a + size && b < next.0 {
+            next = (b, s, t, seq);
+        }
+        if newest.3 == 0 || seq > newest.3 {
+            newest = (b, s, t, seq);
+        }
+    }
+    let mut buf = [0u8; 256];
+    let mut w = 0usize;
+    w += put_bytes(&mut buf[w..], b"[canary-SMASH] #");
+    w += put_u64(&mut buf[w..], n as u64);
+    w += put_bytes(&mut buf[w..], b" tid=");
+    w += put_u64(&mut buf[w..], tid as u64);
+    w += put_bytes(&mut buf[w..], b" user=0x");
+    w += put_hex(&mut buf[w..], user_a as u64);
+    w += put_bytes(&mut buf[w..], b" sz=");
+    w += put_u64(&mut buf[w..], size as u64);
+    w += put_bytes(&mut buf[w..], b" align=");
+    w += put_u64(&mut buf[w..], align as u64);
+    if !head_ok {
+        w += put_bytes(&mut buf[w..], b" HEAD-BAD");
+    }
+    if !tail_ok {
+        w += put_bytes(&mut buf[w..], b" TAIL-BAD");
+    }
+    w += put_bytes(&mut buf[w..], b"\n[canary-SMASH] prev ");
+    w += canary_fmt_entry(&mut buf[w..], &prev);
+    w += put_bytes(&mut buf[w..], b" | next ");
+    w += canary_fmt_entry(&mut buf[w..], &next);
+    w += put_bytes(&mut buf[w..], b" | newest ");
+    w += canary_fmt_entry(&mut buf[w..], &newest);
+    w += put_bytes(&mut buf[w..], b"\n");
+    host_write(1, &buf[..w]);
+}
+
+fn canary_fmt_entry(buf: &mut [u8], e: &(usize, usize, u32, u32)) -> usize {
+    let mut w = 0usize;
+    w += put_bytes(buf, b"0x");
+    w += put_hex(buf, e.0 as u64);
+    w += put_bytes(&mut buf[w..], b"+");
+    w += put_u64(&mut buf[w..], e.1 as u64);
+    w += put_bytes(&mut buf[w..], b" tid=");
+    w += put_u64(&mut buf[w..], e.2 as u64);
+    w += put_bytes(&mut buf[w..], b" seq=");
+    w += put_u64(&mut buf[w..], e.3 as u64);
+    w
+}
+
+fn put_hex(buf: &mut [u8], v: u64) -> usize {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut tmp = [0u8; 16];
+    let mut n = 0;
+    let mut v = v;
+    if v == 0 {
+        tmp[0] = b'0';
+        n = 1;
+    }
+    while v != 0 {
+        tmp[n] = HEX[(v & 0xf) as usize];
+        v >>= 4;
+        n += 1;
+    }
+    for i in 0..n {
+        buf[i] = tmp[n - 1 - i];
+    }
+    n
+}
+
+/// 校验 + 摘账。返回原始 base（调用方据此 free）；头金丝雀/base 槽被写坏时
+/// 返回 null（调用方跳过 free）。要求调用方持有分配器锁。
+pub unsafe fn canary_verify(user: *mut u8, size: usize, align: usize, tid: u32) -> *mut u8 {
+    canary_untrack(user);
+    let head = canary_get_u64(user.sub(8));
+    let tail = canary_get_u64(user.add(size));
+    let base = canary_get_u64(user.sub(16));
+    let head_ok = head == CANARY_WORD;
+    let tail_ok = tail == CANARY_WORD;
+    if head_ok && tail_ok {
+        return base as usize as *mut u8;
+    }
+    canary_smash_report(tid, user, size, align, head_ok, tail_ok);
+    if head_ok {
+        // 仅尾部坏：dlmalloc 自身头完好，安全释放
+        return base as usize as *mut u8;
+    }
+    // 头坏：base 不可信，跳过 free（泄漏保现场）
+    core::ptr::null_mut()
+}
+
 static PHASE_PREV_ALLOC: [AtomicU32; TRACE_TIDS] = {
     #[allow(clippy::declare_interior_mutable_const)]
     const Z: AtomicU32 = AtomicU32::new(0);

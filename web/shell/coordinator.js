@@ -23,6 +23,11 @@ let mod = null, mem = null, ctrl = null, workerUrl = '';
 let telAddr = 0, telSlots = 0, telStride = 4;
 // SR_R20B: VFS 操作表（每 tid 两列 [操作码, 路径哈希]，fd 类哈希高位 0xFD00）。
 let opAddr = 0;
+// SR_R21: 堆金丝雀环形账本（4096 条 × 16B [base,size,align|tid,seq]）。
+let canaryAddr = 0;
+const CANARY_RING_LEN = 4096;
+const CANARY_WORD_LO = 0x5a5a5a55, CANARY_WORD_HI = 0xc0ffee2a; // 0xC0FFEE2A_5A5A5A55
+let canaryReported = 0; // 已上报过的坏块计数（避免心跳重复刷屏）
 const PH_NAMES = ['run', 'spawn', 'fs-hold', 'alloc', 'park', 'exited', 'main-spin', 'fs-wait'];
 const OP_NAMES = ['', 'open', 'read', 'write', 'seek', 'close', 'dup', 'fd-meta', 'copy',
   'list-dir', 'trunc', 'unlink', 'rename', 'mkdir', 'rmdir', 'exists', 'canon',
@@ -58,11 +63,51 @@ function idbWrite(t, line) {
 setInterval(() => {
   const t = Math.round((Date.now() - T0) / 1000);
   const tel = telSnapshot();
-  const line = `[壳·协调] 心跳 t=${t}s pending=${spawnPending.size} 监控中=${spawnWorkers.size}${tel ? ' | ' + tel.text : ''}`;
+  const can = canaryScan();
+  const canTxt = can.total ? ` canary=${can.total}${can.bad ? '/SMASH=' + can.bad : ''}` : '';
+  const line = `[壳·协调] 心跳 t=${t}s pending=${spawnPending.size} 监控中=${spawnWorkers.size}${tel ? ' | ' + tel.text : ''}${canTxt}`;
   try { console.log(line); } catch { /* 通道尽空 */ }
+  if (can.bad > canaryReported) {
+    relay(`[壳·协调] ⚠ 堆金丝雀击中 ×${can.bad - canaryReported}（累计 ${can.bad}）：${can.detail}\n—— 指向真实堆写爆者，见 [canary-SMASH] 行`);
+    canaryReported = can.bad;
+  }
   idbWrite(t, line);
   watchdogTick(tel);
 }, 5000);
+
+// SR_R21: 堆金丝雀扫描。读环内每条有效分配（seq≠0），校验头/尾金丝雀
+// （user=align_up(base+24,align)；头 @user-8、尾 @user+size，小端 u64）。
+// Rust 侧 verify 只在 free 时跑；分配器楔死（free 停摆）后的新增损坏只能
+// 靠本扫描抓——它不依赖任何引擎线程，主线程冻结时照样读共享内存。
+function canaryScan() {
+  if (!canaryAddr || !mem) return { bad: 0, total: 0, detail: '' };
+  try {
+    const dv = new DataView(mem.buffer);
+    const ring = new Uint32Array(mem.buffer, canaryAddr, CANARY_RING_LEN * 4);
+    let total = 0, bad = 0, detail = '';
+    for (let i = 0; i < CANARY_RING_LEN; i++) {
+      const b = i * 4;
+      const seq0 = ring[b + 3];
+      if (!seq0) continue;
+      const base = ring[b], size = ring[b + 1], at = ring[b + 2];
+      if (at === 0xFFFFFFFF) continue; // 超界对齐：无法算 user，跳过扫描
+      const align = at >>> 8;
+      const tid = at & 0xff;
+      const user = ((base + 24 + align - 1) & ~(align - 1)) >>> 0;
+      const hOK = dv.getUint32(user - 8, true) === CANARY_WORD_LO && dv.getUint32(user - 4, true) === CANARY_WORD_HI;
+      const tOK = dv.getUint32(user + size, true) === CANARY_WORD_LO && dv.getUint32(user + size + 4, true) === CANARY_WORD_HI;
+      const seq1 = ring[b + 3];
+      if (seq1 !== seq0) continue; // 扫描期间被复用/摘账，跳过防误报
+      total++;
+      if (hOK && tOK) continue;
+      bad++;
+      if (bad <= 3) {
+        detail += ` [tid=${tid} base=0x${base.toString(16)} sz=${size}${hOK ? '' : ' HEAD-BAD'}${tOK ? '' : ' TAIL-BAD'}]`;
+      }
+    }
+    return { bad, total, detail };
+  } catch { return { bad: 0, total: 0, detail: '' }; }
+}
 
 // SR_R20: 相位表快照。视图每次现建（memory.grow 会让旧视图脱钩）；
 // 纯读原子列，无 wasm 调用、无锁——主线程冻结时照样可读。
@@ -255,6 +300,7 @@ self.onmessage = (e) => {
     telSlots = d.telSlots || 0;
     telStride = d.telStride || 4;
     opAddr = d.opAddr || 0;
+    canaryAddr = d.canaryAddr || 0;
     relay('[壳·协调] 嵌套 spawn 协调器就绪（页面被引擎自旋阻塞时也能受理）');
     return;
   }

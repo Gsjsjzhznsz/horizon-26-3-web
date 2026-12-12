@@ -123,9 +123,19 @@ self.onmessage = async (e) => {
     // 匹配引擎 8MiB 栈需求）；旧 wasm 无该导出，用池槽公式 —— 线程 tid 的
     // 栈向下生长，起点必须是槽 (tid-1) 的顶端 = base + tid*size
     // （旧公式 base+(tid-1)*size 会让 tid 1 的栈长进栈池下方的静态数据里）。
-    const stackTop = g.sr_thread_stack
-      ? g.sr_thread_stack(tid)
-      : g.sr_stack_base() + tid * g.sr_stack_size();
+    // SR_R21 防回退闸门：sr_alloc_snapshot（同代遥测导出）在而 sr_thread_stack
+    // 不在 = CI RUSTFLAGS 漏项——r19-r20c 三轮"随机"堆损坏的真凶（8MiB 引擎
+    // 线程被回退公式钉回 1MiB 池槽，栈深超 1MiB 即互踩邻居栈）。此时必须
+    // 硬失败拒绝起线程，宁可启动失败也不静默堆损坏。
+    let stackTop;
+    if (g.sr_thread_stack) {
+      stackTop = g.sr_thread_stack(tid);
+    } else if (g.sr_alloc_snapshot || g.sr_tel_table) {
+      throw new Error(
+        `wasm 缺 sr_thread_stack 导出（CI RUSTFLAGS 漏项，栈顶公式回退会导致跨线程栈互踩）tid=${tid}`);
+    } else {
+      stackTop = g.sr_stack_base() + tid * g.sr_stack_size();
+    }
     if (!stackTop) throw new Error(`线程栈分配失败（tid=${tid}）`);
     g.__stack_pointer.value = stackTop;
     // SR_WASM_PATCH：初始化全部完成后再应答页面（ack=1），初始化失败应答 -1
