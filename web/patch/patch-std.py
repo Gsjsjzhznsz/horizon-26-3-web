@@ -249,14 +249,19 @@ pub unsafe fn realloc(ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 
                 }
                 core::ptr::null_mut()
             } else {
-                // SR_R21: 旧 payload 无论头好坏都可读——照常搬运（新块绝不留
-                // 未初始化内存）；仅当头坏（base 不可信）时跳过旧块 free。
+                // SR_R21b 修正：先布防拿 user，payload 拷到 user——此前拷到
+                // new_base 偏移错 24+ 字节（调用方读 user 处的未初始化内存），
+                // Vec 扩容即错位垃圾 → tar 播种 raw_vec capacity overflow。
+                // 旧 payload 无论头好坏都可读；仅当头坏（base 不可信）时跳过
+                // 旧块 free（泄漏保现场）。
+                let user = crate::sys::pal::wasm::abi::canary_stamp(
+                    new_base, new_size, layout.align(), tid);
                 let n = if new_size < layout.size() { new_size } else { layout.size() };
-                core::ptr::copy_nonoverlapping(ptr, new_base, n);
+                core::ptr::copy_nonoverlapping(ptr, user, n);
                 if !old_base.is_null() {
                     (*DLMALLOC.get()).0.free(old_base, old_total, old_a);
                 }
-                crate::sys::pal::wasm::abi::canary_stamp(new_base, new_size, layout.align(), tid)
+                user
             }
         }
     };
