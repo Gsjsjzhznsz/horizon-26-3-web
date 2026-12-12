@@ -296,3 +296,37 @@ python3 web/patch-std.py /home/z/my-project/tools/nightly/tool/lib/rustlib/src/r
 - **分配器元数据损坏根因**（dlmalloc free-list 死循环）：候选嫌疑 = 栈池块越界写/写读路径污染 chunk 头（r19 已疑）；op 表 + req= + live= 三件套已就位，长窗探针（30min+）抓复现点。
 - 世界进入（srargs）长窗验证：r20a 后标题屏可达但世界进入尚未长测（r19 的 L0-L4 已推进到 render begin，本轮未复测）。
 - 手机（SR_PARALLELISM=1）启动时长：D4 拷贝移除后应显著缩短，待真机反馈。
+
+## 第二十一轮（r21）：楔死真凶定案——CI RUSTFLAGS 漏 sr_thread_stack（8MiB 线程栈顶错钉回 1MiB 池槽互踩）+ 堆金丝雀检测层
+
+### 本轮出发点（用户两问）
+1. 「模组下载了没有加载」：r20c 已定位为引擎启动未完成（看不到游戏内 Mods 页）。本轮部署 r20c（12-09 CI 构建成功但从未部署——沙箱回收断链，gh-pages 停在 r20b）；随后裸启动探针在线上 r20c 复现 t=15-20s 分配器楔死（见下），模组可见性验证顺延到 r21 部署后。
+2. 「加载世界还是卡在 Mojang 红屏，但红屏不该出现，应该是加载/创建世界 UI」：红屏 = 引擎 LoadingOverlay（boot 装载/世界装载两处共用），用户看到的"永久红屏" = 装载收尾被分配器楔死卡死。本轮楔死真凶定案（见下），修复后装载应正常收尾进标题屏/世界 UI。
+
+### r20c 部署恢复 + 线上复现（关键证据）
+- 部署链修复：r20c artifact（run 48291299859）经 deploy_r20c.sh 部署上线（wasm hash e55031b7875193b9、全局戳 804b9aaa4c384a3c、Pages 201）。
+- 线上探针（probe_live_boot.py，console 逐行落盘 + 协调器心跳）复现：**t=15s 十线程 spawn 相位活跃（w8 fs=122746、w14/w15 fs≈2000），t=15→20s 之间分配器楔死**——w0/w8/w10/w12/w14/w15 六线程 PH_ALLOC req=16/33/24/87/12/12（小分配），w13 卡 PH_SPAWNING（spawn 握手未完成），w1-w9 park、w11/w16-w21 exited，live=535M 健康、slow=0 fail=0——教科书级 dlmalloc 元数据损坏签名，且楔死发生在启动 <20s（远早于 r20a 时代的 460s）。
+
+### 真凶定案（翻转三轮悬案）
+- 配置审计发现：**CI workflow 的 RUSTFLAGS env 缺 `--export=sr_thread_stack`**——12-05（d00520b1）修「JS 栈顶公式让 tid 1 的栈长进 rodata」时，修复只进了 .cargo/config.toml；RUSTFLAGS env 覆盖 config.toml（r19 教训复发），CI 构建的 wasm 从此缺该导出。
+- 后果链：worker.js `g.sr_thread_stack ? … : g.sr_stack_base() + tid * g.sr_stack_size()` 静默回退池槽公式 → **8MiB 引擎线程（arena 块持有者）的栈顶被钉回 1MiB 静态池槽** → 栈深超 1MiB 即写进邻居 tid 的池槽（tid 小时甚至长进池下方静态数据）→ 跨线程栈互踩 → 返回地址/局部指针毁坏 → dlmalloc 元数据损坏（楔死）+ from_utf16 巨额分配 abort（r19）+ worker w4「异常退出」（上上轮）。「随机性」= 取决于哪条线程何时栈深越 1MiB（140s/460s/15-20s 的方差）。
+- sr_thread_entry 不重设栈顶（JS 设的 sp 是权威值）——回退公式只对 ≤1MiB 池线程正确，对 8MiB arena 线程必然错位。
+
+### 修复三件套（f3a5c941）
+1. workflow RUSTFLAGS 补 `--export=sr_thread_stack`（+新 `--export=sr_canary_ring`），与 config.toml 导出集合经脚本比对完全一致（workflow 独有=空、config 独有=空）。
+2. worker.js 防回退闸门：`sr_alloc_snapshot`（同代遥测导出）在而 `sr_thread_stack` 不在 = CI 漏项 → 硬失败拒绝起线程（宁可启动失败，不静默堆损坏）；仅古早 wasm（两者皆无）才走池槽回退。
+3. **堆金丝雀检测层**（纵深防御，抓下一类写爆者）：
+   - pal_abi.rs `canary_plan/stamp/verify/untrack/smash_report`：sys::alloc 四入口真实请求 size+align+40，布局 [user-24 环序号][user-16 base][user-8 头金丝雀][user..user+size payload][user+size 尾金丝雀]——全部金丝雀在自请用户区内，不碰 dlmalloc 自身头；右溢必先穿尾金丝雀、左溢必先穿头金丝雀才可能伤 dlmalloc 元数据。
+   - 环形账本 sr_canary_ring（4096 条 × [base,size,align|tid,seq] u32，纯原子无分配）；free 侧 verify（头坏→跳过 free 泄漏保现场；尾坏→安全释放）+ `[canary-SMASH]` 行（tid/victim/邻居 prev-next-newest）；untrack 摘账防 JS 误报。
+   - coordinator.js 心跳每 5s JS 全环扫描（DataView 读共享内存，不依赖引擎线程——楔死拦截 free 时照样抓到已写爆的块）+ 心跳行 `canary=N/SMASH=N` + 增量告警。
+   - 金丝雀顺带覆盖 dlmalloc 回退栈块（栈下溢砸头槽即被抓）。
+   - patch-std.py 四入口改走 canary 层；realloc 手动化（verify 旧块→新块布防→copy_nonoverlapping→释放旧块；新块取不到时重布防旧块再报 null）。
+
+### 工程记事
+- 本地 wasm32 check 的完整环境：`RUSTC_BOOTSTRAP=1 CARGO_INCREMENTAL=0 cargo check -p sunrise-game --bin sunrise-client --no-default-features --features audio --target wasm32-unknown-unknown -Z build-std=std,panic_abort`（-Z build-std 必须命令行显式给——config.toml 无 unstable 段；不设 RUSTC_BOOTSTRAP 则静默用预编译上游 std 报 sunrise_heap E0433 误导排查）。
+- std 补丁重放前必须还原上游（rustup component remove/add rust-src 即可；EDITS 锚定上游原文，残留旧补丁必 ANCHOR NOT FOUND）。
+- 沙箱磁盘 9.9G 上限：target/debug/incremental 可吃 2.7G——check 全程 CARGO_INCREMENTAL=0。
+
+### 下轮主战
+- r21 部署后验证链：裸 boot（标题屏）→ 模组端到端（商店启用 → 重载 → 引擎模组装载日志）→ 世界进入长窗（srargs --world）→ 金丝雀若仍有 SMASH 即点名残余写爆者。
+- 用户侧 UX 遗留：装载收尾正常后红屏应短暂；世界进入 UI 与红屏观感（进度可见性）视验证结果决定是否单开一轮。
