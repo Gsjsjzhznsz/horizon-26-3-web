@@ -330,3 +330,13 @@ python3 web/patch-std.py /home/z/my-project/tools/nightly/tool/lib/rustlib/src/r
 ### 下轮主战
 - r21 部署后验证链：裸 boot（标题屏）→ 模组端到端（商店启用 → 重载 → 引擎模组装载日志）→ 世界进入长窗（srargs --world）→ 金丝雀若仍有 SMASH 即点名残余写爆者。
 - 用户侧 UX 遗留：装载收尾正常后红屏应短暂；世界进入 UI 与红屏观感（进度可见性）视验证结果决定是否单开一轮。
+
+### r21b-f 追加：楔死根因终局（锁持有者死亡/自等）+ 紧急释放自愈 + 金丝雀零击中
+- **r21a 部署即翻车**：realloc 金丝雀层把 payload 拷到 raw base（偏移错 24+ 字节），Vec 扩容全错位 → tar 播种 raw_vec capacity overflow → exit 134（t=5s 主线程 seed-sealed 早期即崩）。r21b 修正：先 stamp 拿 user 再拷贝。
+- **r21b/c 探针**：栈顶已修正（wasm 导出 sr_thread_stack 在）、金丝雀全程零击中——但楔死仍以同签名发生（w0 fs=189 / w8 fs=126479 / w10 ml=761867 跨版本一字不差 = 确定性冻结点）。
+- **r21d 锁遥测上线**：锁定持有者镜像 + alloc-wait 相位。r21d 仪表缺陷：镜像写独立静态、协调器读 tel 表恒零字（lock=free 全假）；等锁相位每圈振荡。r21e 修正。
+- **r21e 铁证（本地探针）**：楔死瞬间 **lock=w14 而 w14 相位=alloc-wait（持有者在自己等自己的锁）**，全员 alloc-wait、ml 冻结、无 abort、金丝雀零击中；同秒一条 worker closed。结论：**某线程死亡/重入时持有分配器锁，锁永久 1，其余线程 futex 等待永不获锁**——r19-r20c 的"随机"楔死与 worker w4 异常退出同源（死亡带锁 + 旧壳层无监督提示）。
+- **r21f 自愈**：锁事件环（64 条 acquire/release/wait/FREED）+ 紧急释放（持有者相位=8 自等/5 已退出 = 合法持有者不可能态 → 强拆锁）。本地实锤：emerg=1 触发后全员恢复推进（w0 ml 205万→227万、w10 穿越旧冻结点），引擎进入 startup_menu::spawn_loader 阶段。
+- **线上 r21f 验证**：引擎穿越旧楔死点（此前所有轮次 535M 即卡死），live 1018-1048M、lock=free、装载持续推进。
+- **新问题（下轮）**：①沙箱内渲染进程在 t≈15-32s 偶发静默崩溃（Target crashed，非宿主 OOM——崩溃后宿主可用内存反升；仅 4GB 内存沙箱出现，真机待观察）；②重入序列待锁事件环在 emerg 时刻即时倒放（壳层已改 emerg 即时 dump）；③世界进入长测仍未做。
+- 部署链事故与修复：deploy 脚本旧方向曾把陈旧 main.js 盖回 repo（抹掉 canaryAddr 接线）；index.html 曾产生 `??v=` 空戳令部署 assert 中途死亡。修复：repo 为 main.js 唯一真源（先 stamp repo 再拷部署副本）、index.html 戳修复正则兼容损坏形态、戳步骤幂等、worker/coordinator URL 戳从 main.js 自身 ?v= 派生（SELF_STAMP，杜绝硬编码旧戳）。
