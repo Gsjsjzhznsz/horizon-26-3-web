@@ -707,6 +707,68 @@ pub fn draw_boot_log(atlas: &HudAtlas, batch: &mut HudBatch, logs: &[String]) {
     ui.finish();
 }
 
+/// The world-entry screen while the startup menu's loader runs (`menu.pending`):
+/// the engine's own black screen — the wordmark, the entry's heading over the
+/// resource load's stage line and bar, the mods' bars (`level_loading::draw_mod_progress`,
+/// drawn by the caller) and the console's last lines — in place of the vanilla
+/// Mojang Studios overlay (`level_loading::draw_loading_overlay`).
+pub fn draw_world_loading(
+    batch: &mut HudBatch,
+    atlas: &HudAtlas,
+    heading: &str,
+    stage: &str,
+    progress: f32,
+    logs: &[String],
+) {
+    // Pure black under everything, as the boot screen: the title's artwork
+    // must not leak through.
+    batch.fill(atlas, 0.0, 0.0, batch.width, batch.height, color::hex(0x000000, 255));
+    // The wordmark, as the boot screen draws it.
+    let mut ui = Ui::new(atlas, batch, (0.0, 0.0));
+    let (w, h) = (ui.w, ui.h);
+    let size = (w / 16.0).clamp(display(), 96.0);
+    let small = (size * 0.25).clamp(micro(), 18.0);
+    let block = size * 1.45 + small * 0.6 + small * 1.5;
+    let top = (h - block) / 2.0;
+    ui.text_centered(Face::SemiBold, size, w / 2.0, top, BOOT_TEXT, "Sunrise");
+    ui.text_centered(
+        Face::Mono,
+        small,
+        w / 2.0,
+        top + size * 1.45 + small * 0.6,
+        BOOT_LOG,
+        "Rust based minecraft client",
+    );
+    ui.finish();
+    // The heading, the stage and the bar sit between the wordmark and the
+    // mods' bars (`draw_mod_progress`'s zone, 8 px below the 83.25 % line).
+    let bars_top = h * 0.8325 + 8.0;
+    let stage_line = micro() * 1.45;
+    let bar_top = bars_top - 8.0 - 2.0;
+    let stage_top = bar_top - 6.0 - stage_line;
+    let heading_top = stage_top - 3.0 - sizes().label * 1.45;
+    let mut ui = Ui::new(atlas, batch, (0.0, 0.0));
+    if heading_top > top + block + 4.0 {
+        ui.text_centered(
+            Face::Medium,
+            sizes().label,
+            w / 2.0,
+            heading_top,
+            BOOT_TEXT,
+            heading,
+        );
+    }
+    ui.text_centered(Face::Mono, micro(), w / 2.0, stage_top, BOOT_LOG, stage);
+    ui.finish();
+    // The stage's bar, `draw_progress`'s 200 x 2, white on the engine's black.
+    let (left, y) = (w / 2.0 - 100.0, bar_top);
+    batch.fill(atlas, left, y, 200.0, 2.0, color::hex(0xFFFFFF, 60));
+    let done = (progress.clamp(0.0, 1.0) * 200.0).round();
+    batch.fill(atlas, left, y, done, 2.0, BOOT_TEXT);
+    // The console's last lines, bottom left, as on the boot screen.
+    draw_boot_log(atlas, batch, logs);
+}
+
 /// The lines `text` wraps into at `max_w`, word-wise; a word wider than
 /// `max_w` on its own breaks at the edge.
 fn wrapping_lines(ui: &Ui, face: Face, size: f32, text: &str, max_w: f32) -> Vec<String> {

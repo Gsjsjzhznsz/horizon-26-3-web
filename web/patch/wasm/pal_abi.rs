@@ -315,6 +315,47 @@ fn is_reserved_block(block: *mut u8) -> bool {
 }
 
 // ---------------------------------------------------------------------------
+// SR_R22: 栈块地板护栏 —— sp 下溢（栈深超块）的点名器。
+// 8MiB 栈块的越界线程把返回地址/局部指针写进块的下方：金丝雀只保证 free
+// 时“有报告”，但 dlmalloc 断言常抢先 abort（r21f 线上实锤）。护栏把块头
+// 4KiB 全写 GUARD_WORD、线程从 [real+4096, real+size) 起用，join 时全词
+// 扫描——击穿即报告 [stack-GUARD]，指认下溢线程。成本：每块浪费 4KiB。
+pub const STACK_GUARD_BYTES: usize = 4096;
+const STACK_GUARD_WORDS: usize = STACK_GUARD_BYTES / 8;
+const STACK_GUARD_WORD: u64 = 0x5352_4755_4152_4431; // "SRGUARD1"
+
+unsafe fn stamp_stack_guard(real: *mut u8) {
+    let words = real as *mut u64;
+    for i in 0..STACK_GUARD_WORDS {
+        words.add(i).write_volatile(STACK_GUARD_WORD);
+    }
+}
+
+/// 返回第一个被改写的词序号（完好 = usize::MAX）。
+unsafe fn scan_stack_guard(real: *mut u8) -> usize {
+    let words = real as *const u64;
+    for i in 0..STACK_GUARD_WORDS {
+        if words.add(i).read_volatile() != STACK_GUARD_WORD {
+            return i;
+        }
+    }
+    usize::MAX
+}
+
+fn stack_guard_report(tid: u32, real: *mut u8, word: usize) {
+    let mut buf = [0u8; 128];
+    let mut w = 0usize;
+    w += put_bytes(&mut buf[w..], b"[stack-GUARD] tid=");
+    w += put_u64(&mut buf[w..], u64::from(tid));
+    w += put_bytes(&mut buf[w..], b" block=0x");
+    w += put_hex(&mut buf[w..], real as usize as u64);
+    w += put_bytes(&mut buf[w..], b" floor+0x");
+    w += put_hex(&mut buf[w..], (word * 8) as u64);
+    w += put_bytes(&mut buf[w..], b" smashed: stack depth exceeded its block (sp underflow)\n");
+    host_write(1, &buf[..w]);
+}
+
+// ---------------------------------------------------------------------------
 // SR_WASM_PATCH: allocation liveness tracing.
 // ---------------------------------------------------------------------------
 // The allocator lock is a global spin-lock; a thread stuck inside a slow
@@ -431,6 +472,11 @@ pub fn op_trace(tid: u32, code: u32, path_hash: u32, enter: bool) {
 //     写爆的块，并按账本点名地址相邻的邻居分配（写爆方向）。
 // 头部[base] 槽被写坏时返回 null 令调用方跳过 free（宁可泄漏也不让 dlmalloc
 // 在坏头上二次崩坏，现场保住继续取证）。
+// SR_R22：尾金丝雀坏时也跳过 free——线上实锤（r21f 后）：尾坏往往意味着
+// 越界写已穿过 40B 护栏打中 dlmalloc 的下一块头，安全释放会在 deallocate
+// 合并邻居时撞上 `psize <= size + max_overhead` 断言（dlmalloc.rs:1263）
+// 抢先 abort，栈块自己的头坏报告（真正的点名）永远到不了。尾坏也泄漏，
+// 泄漏量 = 每次越界一块，换进程活到 join 时栈护栏点名。
 pub const CANARY_WORD: u64 = 0xC0FFEE2A_5A5A5A55;
 pub const CANARY_RING_LEN: usize = 4096;
 pub const CANARY_HEADER: usize = 24; // seq + base + 头金丝雀
@@ -607,6 +653,38 @@ pub fn canary_smash_report(
             newest = (b, s, t, seq);
         }
     }
+    // SR_R22：越界者把什么写进了尾金丝雀？dump 尾区 [user+size .. +40)
+    // （尾金丝雀 8B + 护栏余量）与载荷头 16B——写爆者的字节往往就是路径名/
+    // 指针/长度，直接指认。都在我们自己请求来的区域内，读是安全的。
+    if !tail_ok {
+        let mut dump = [0u8; 320];
+        let mut dw = 0usize;
+        dw += put_bytes(&mut dump[dw..], b"[canary-SMASH] bytes@tail 0x");
+        dw += put_hex(&mut dump[dw..], (user_a + size) as u64);
+        dw += put_bytes(&mut dump[dw..], b" ");
+        let tail = unsafe { core::slice::from_raw_parts(user.add(size), 40) };
+        for b in tail {
+            dw += put_hex(&mut dump[dw..], u64::from(*b));
+            dw += put_bytes(&mut dump[dw..], b" ");
+        }
+        dw += put_bytes(&mut dump[dw..], b"|");
+        for b in tail {
+            let c = if (0x20..0x7f).contains(b) { *b } else { b'.' };
+            dump[dw] = c;
+            dw += 1;
+        }
+        dw += put_bytes(&mut dump[dw..], b"\n[canary-SMASH] bytes@user 0x");
+        dw += put_hex(&mut dump[dw..], user_a as u64);
+        dw += put_bytes(&mut dump[dw..], b" ");
+        let n = size.min(16);
+        let head = unsafe { core::slice::from_raw_parts(user, n) };
+        for b in head {
+            dw += put_hex(&mut dump[dw..], u64::from(*b));
+            dw += put_bytes(&mut dump[dw..], b" ");
+        }
+        dw += put_bytes(&mut dump[dw..], b"\n");
+        host_write(1, &dump[..dw]);
+    }
     let mut buf = [0u8; 256];
     let mut w = 0usize;
     w += put_bytes(&mut buf[w..], b"[canary-SMASH] #");
@@ -681,11 +759,8 @@ pub unsafe fn canary_verify(user: *mut u8, size: usize, align: usize, tid: u32) 
         return base as usize as *mut u8;
     }
     canary_smash_report(tid, user, size, align, head_ok, tail_ok);
-    if head_ok {
-        // 仅尾部坏：dlmalloc 自身头完好，安全释放
-        return base as usize as *mut u8;
-    }
-    // 头坏：base 不可信，跳过 free（泄漏保现场）
+    // SR_R22：头坏或尾坏都跳过 free（见模块头注释）。尾坏块的 dlmalloc
+    // 邻居头可能已坏，释放会在 deallocate 里断言抢先 abort；泄漏保现场。
     core::ptr::null_mut()
 }
 
@@ -1066,21 +1141,27 @@ pub fn spawn_thread(stack: usize, init: Box<crate::thread::ThreadInit>) -> io::R
     // (freed at join). The global allocator is thread-safe (dlmalloc behind a
     // global lock under atomics).
     let mut from_arena = false;
-    let heap = if stack > WORKER_STACK_SIZE {
+    let mut heap: *mut u8 = core::ptr::null_mut(); // 真实块基址（含护栏前）
+    if stack > WORKER_STACK_SIZE {
         let b = pop_reserved_block(stack);
         if !b.is_null() {
             from_arena = true;
-            spawn_trace("[wasm-std] stack block from reserved arena\n");
-            b
+            // SR_R22：地板护栏占据块头 4KiB，线程用 [block+4096, block+8MiB)。
+            unsafe { stamp_stack_guard(b) };
+            spawn_trace("[wasm-std] stack block from reserved arena (+4KiB floor guard)\n");
+            heap = b;
         } else {
-            spawn_trace("[wasm-std] arena empty -> dlmalloc stack block\n");
+            spawn_trace("[wasm-std] arena empty -> dlmalloc stack block (+4KiB floor guard)\n");
             unsafe {
-                crate::alloc::alloc(crate::alloc::Layout::from_size_align(stack, 16).unwrap())
+                heap = crate::alloc::alloc(
+                    crate::alloc::Layout::from_size_align(stack + STACK_GUARD_BYTES, 16).unwrap(),
+                );
+                if !heap.is_null() {
+                    stamp_stack_guard(heap);
+                }
             }
         }
-    } else {
-        crate::ptr::null_mut()
-    };
+    }
     if stack > WORKER_STACK_SIZE && heap.is_null() {
         // SR_WASM_PATCH: a specific reason beats the bare platform-unsupported
         // error: the crash report can tell a memory-starved device (stack
@@ -1093,8 +1174,17 @@ pub fn spawn_thread(stack: usize, init: Box<crate::thread::ThreadInit>) -> io::R
     for i in 0..MAX_THREADS {
         if SLOTS[i].state.compare_exchange(SLOT_FREE, SLOT_RUNNING, Ordering::AcqRel, Ordering::Acquire).is_ok() {
             SLOTS[i].init.store(Box::into_raw(init) as usize, Ordering::Release);
-            SLOTS[i].stack_base.store(heap as usize, Ordering::Release);
-            SLOTS[i].stack_size.store(if heap.is_null() { 0 } else { stack }, Ordering::Release);
+            // SR_R22：登记发放基址（真块 + 护栏）与可用大小。sr_thread_stack
+            // 的栈顶 = 发放基址 + 可用大小 = 真块末尾，不越块。
+            let (slot_base, slot_size) = if heap.is_null() {
+                (0, 0)
+            } else if from_arena {
+                (heap as usize + STACK_GUARD_BYTES, stack - STACK_GUARD_BYTES)
+            } else {
+                (heap as usize + STACK_GUARD_BYTES, stack)
+            };
+            SLOTS[i].stack_base.store(slot_base, Ordering::Release);
+            SLOTS[i].stack_size.store(slot_size, Ordering::Release);
             let tid = (i + 1) as u32;
             phase_set(tid, PH_SPAWNING); // SR_R18: spawn 相位，worker 初始化后续期
             spawn_trace("[wasm-std] slot claimed, host handshake next\n");
@@ -1112,7 +1202,11 @@ pub fn spawn_thread(stack: usize, init: Box<crate::thread::ThreadInit>) -> io::R
                     unsafe {
                         crate::alloc::dealloc(
                             heap,
-                            crate::alloc::Layout::from_size_align(stack, 16).unwrap(),
+                            crate::alloc::Layout::from_size_align(
+                                stack + STACK_GUARD_BYTES,
+                                16,
+                            )
+                            .unwrap(),
                         )
                     }
                 }
@@ -1134,7 +1228,10 @@ pub fn spawn_thread(stack: usize, init: Box<crate::thread::ThreadInit>) -> io::R
             unsafe { push_reserved_block(heap) };
         } else {
             unsafe {
-                crate::alloc::dealloc(heap, crate::alloc::Layout::from_size_align(stack, 16).unwrap())
+                crate::alloc::dealloc(
+                    heap,
+                    crate::alloc::Layout::from_size_align(stack + STACK_GUARD_BYTES, 16).unwrap(),
+                )
             }
         }
     }
@@ -1180,13 +1277,24 @@ pub fn join_thread(tid: u32) {
                 let base = slot.stack_base.swap(0, Ordering::AcqRel) as *mut u8;
                 let size = slot.stack_size.swap(0, Ordering::AcqRel);
                 if !base.is_null() && size != 0 {
-                    if is_reserved_block(base) {
-                        unsafe { push_reserved_block(base) };
+                    // SR_R22：发放基址 = 真块 + 地板护栏。先验护栏再回收——
+                    // 击穿即点名 [stack-GUARD]，指认 sp 下溢线程。
+                    let real = unsafe { base.sub(STACK_GUARD_BYTES) };
+                    if is_reserved_block(real) {
+                        let bad = unsafe { scan_stack_guard(real) };
+                        if bad != usize::MAX {
+                            stack_guard_report(tid, real, bad);
+                        }
+                        unsafe { push_reserved_block(real) };
                     } else {
                         unsafe {
                             crate::alloc::dealloc(
-                                base,
-                                crate::alloc::Layout::from_size_align(size, 16).unwrap(),
+                                real,
+                                crate::alloc::Layout::from_size_align(
+                                    size + STACK_GUARD_BYTES,
+                                    16,
+                                )
+                                .unwrap(),
                             )
                         }
                     }

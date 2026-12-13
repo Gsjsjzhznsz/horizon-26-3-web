@@ -138,6 +138,19 @@ impl StartupMenu {
         }
     }
 
+    /// The world-entry screen's heading for the entry (`menu.pending`):
+    /// what the user asked for when the loader started.
+    pub fn pending_heading(&self) -> &'static str {
+        match &self.pending {
+            Some(PendingWorldEntry::Local {
+                create: Some(_), ..
+            }) => "Creating world",
+            Some(PendingWorldEntry::Local { .. }) => "Loading world",
+            Some(PendingWorldEntry::Server { .. }) => "Connecting to server",
+            None => "Loading",
+        }
+    }
+
     pub fn handoff(&mut self, game: &mut crate::game::ClientGame<'_>) {
         let registry = Arc::new(game_rule_registry());
         if let Some(PendingWorldEntry::Local {
@@ -1413,14 +1426,16 @@ impl Loading {
             }
         }
         if self.menu.pending.is_some() {
-            self.bar =
-                sunrise_client::level_loading::ease_overlay(self.bar, self.progress.fraction());
-            sunrise_client::level_loading::draw_loading_overlay(
+            // The engine's own world-entry screen (wordmark, heading, stage,
+            // bar, console lines), not the vanilla Mojang Studios overlay:
+            // the user watches the load happen.
+            sunrise_client::ui_theme::draw_world_loading(
                 batch,
                 &gui.atlas,
-                self.bar,
-                sunrise_client::level_loading::OverlayFade::OPAQUE,
-                self.settings.file.bool("darkMojangStudiosBackground"),
+                self.menu.pending_heading(),
+                self.progress.line(),
+                self.progress.fraction(),
+                &logs,
             );
             let (bars, lines) = super::startup_progress::shown();
             sunrise_client::level_loading::draw_mod_progress(batch, &gui.atlas, &bars, &lines);
