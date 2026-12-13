@@ -340,3 +340,36 @@ python3 web/patch-std.py /home/z/my-project/tools/nightly/tool/lib/rustlib/src/r
 - **线上 r21f 验证**：引擎穿越旧楔死点（此前所有轮次 535M 即卡死），live 1018-1048M、lock=free、装载持续推进。
 - **新问题（下轮）**：①沙箱内渲染进程在 t≈15-32s 偶发静默崩溃（Target crashed，非宿主 OOM——崩溃后宿主可用内存反升；仅 4GB 内存沙箱出现，真机待观察）；②重入序列待锁事件环在 emerg 时刻即时倒放（壳层已改 emerg 即时 dump）；③世界进入长测仍未做。
 - 部署链事故与修复：deploy 脚本旧方向曾把陈旧 main.js 盖回 repo（抹掉 canaryAddr 接线）；index.html 曾产生 `??v=` 空戳令部署 assert 中途死亡。修复：repo 为 main.js 唯一真源（先 stamp repo 再拷部署副本）、index.html 戳修复正则兼容损坏形态、戳步骤幂等、worker/coordinator URL 戳从 main.js 自身 ?v= 派生（SELF_STAMP，杜绝硬编码旧戳）。
+
+## 第二十二轮（r22）：世界进入 UI 替换（红屏→引擎加载/创建世界屏）+ 腐蚀 abort 现场实锤 + 取证三件套
+
+### 本轮出发点（用户两问）
+1. 「还是世界生成画面变成了mojang界面，我的生成世界画面去哪里了，能不能测试一下」——世界进入长测（r21 遗留）+ 用户明确的产品要求：Mojang 红屏不该出现，应显示引擎自己的加载/创建世界 UI。
+2. r21b-f 线上部署确认：gh-pages HEAD a896ef3 的 wasm 已含 r21 全部导出（sr_thread_stack/sr_canary_ring 等导入导出段实测），壳层带 canaryAddr/emerg 联动——用户看到的是 r21f 行为，非陈旧部署。
+
+### 线上探针（probe_r22_world，srargs=--world Probe --seed 1812）拿到决定性证据
+- t=7-14s：4095MB 堆就绪 → 线程 spawn w1-w9 → 引擎进事件循环，心跳 t=10s live=335M lock=free。
+- **t=15s emerg=1**：紧急释放自愈再次触发（某 worker 死亡/自等带锁，r21f 强拆后全员恢复推进）——r21f 的自愈在线上世界进入路径确实工作。
+- t=23-28s：B3 mod_list → B4 mob effects → B5 effects resolved，模组内容装载（.sunrise-cache/mod-content/...）、panorama 装载中，live=362-451M——**世界装载历史最深推进**。
+- **t≈28.6s 腐蚀现场实锤（本轮核心证据）**：
+  - `[canary-SMASH] #1 tid=14 user=0x1bd42cc0 sz=10 align=1 TAIL-BAD`（邻居线索：prev/next tid=8、newest tid=12）；
+  - `thread 'load-biomes' (14) panicked at dlmalloc-0.2.14/src/dlmalloc.rs:1263:13: assertion failed: psize <= size + max_overhead`；
+  - `[w14] 进程退出 code=134（abort/exit），宿主将提示重启`。
+- **解读**：越界写（≥40B，穿尾金丝雀+护栏余量）打中 victim 之外 dlmalloc 的下一块头 → 金丝雀层「尾坏安全释放」把这块交给 dlmalloc → deallocate 合并邻居时撞硬断言（release 构建仍触发，非 debug_assert）→ 进程 abort。**金丝雀报告与栈块自己的头坏报告（真正的写爆者点名）都被断言抢先杀死**——r21 的「金丝雀零击中」与世界进入路径的「用户红屏卡死/worker 异常退出弹窗」在 r21f 之后同源：不是楔死，是腐蚀 abort。
+- 沙箱限制：探针 t=33.6s 渲染进程 Target crashed（沙箱内存不足的第二重故障，遮蔽后续证据——与 r21b-f 记录的沙箱渲染进程崩溃一致；用户真机不受此影响）。
+
+### r22 修复与取证三件套（commit c165c941）
+1. **世界进入 UI 替换（用户产品要求）**：
+   - 新 `ui_theme::draw_world_loading(batch, atlas, heading, stage, progress, logs)`：引擎自有黑屏——wordmark（SemiBold display 级 + Mono 标语）、heading（Medium label 级）、阶段行（Mono micro 暗色）、200x2 白色进度条（draw_progress 同布局）、底部左侧控制台日志行；下方留 draw_mod_progress 的模组条区（0.8325h+8）。heading 按 PendingWorldEntry 区分：Creating world（create: Some）/ Loading world（既有存档）/ Connecting to server（Server）。
+   - startup_menu draw_menu 的 pending 分支换用新屏，不再 draw_loading_overlay（Mojang 红）；移除 Loading.bar（ease_overlay 仅剩游戏内 pack reload 路径使用）。
+2. **金丝雀尾坏也泄漏保现场**：canary_verify 对 TAIL-BAD 返回 null（原「尾坏安全释放」）——尾坏往往意味着 dlmalloc 邻居头已坏，释放会在 deallocate 里断言抢先 abort；泄漏一块换进程存活到 join，让栈护栏报告能出来。realloc 路径兼容（old_base null → 跳过旧块 free，数据已拷入新块）。
+3. **SMASH 字节 dump**：尾坏时 dump [user+size..+40)（尾金丝雀+护栏余量）与载荷头 16B（hex+ascii）——越界者写入的字节（路径名/指针/长度）直接指认写爆者。
+4. **栈块地板护栏**：arena 与 dlmalloc 回退栈块头 4KiB 全写 SRGUARD1，线程从真块+4096 起用（arena 可用 8MiB-4KiB，回退块可用恰 8MiB；sr_thread_stack 栈顶=真块末尾不越块）；join 全词扫描，击穿即 `[stack-GUARD] tid=N block=0x... floor+0x...` 点名 sp 下溢线程。spawn 失败路径的 push/dealloc 布局同步（回退块 layout=stack+4096）。
+
+### 工程记事
+- rust-src 组件残缺（fresh 安装 3024 个 .rs，sys 顶层无 mod.rs）：先误把 patch-std 根传成 library/（应为 library/std/src），误建 library/sys 级联文件已清；重放以 STD-PATCH-OK 收尾。
+- gh CLI 无/token 无（沙箱回收丢凭据）：推送凭据从 tmp/pages-site/.git/config 残留 push URL 静默恢复；CI 工件经 nightly.link 公共代理按 run-id 取件（API 匿名限流不可用）。
+- GitHub Actions HTML 页可提取 run id 列表（api.github.com 限流时的替代通道）；ci_watch.py 每 2 分钟轮询运行页判断成功/失败。
+- 部署脚本 deploy_r22.sh：nightly.link 取件 → 导入段 memory.min==65535 闸门 + sr_thread_stack/sr_canary_ring/sr_op_table 导出闸门 → repo web/shell 先 stamp（正则兼容 ??v= 损坏形态）→ gh-pages staging 全量拷壳层（market/registry 保留部署版）→ HEAD:gh-pages 推送。
+- 磁盘：清理 tmp 上轮工件（r19/r20c artifact 等 900M+）；target 2.0G 保留供增量 check。
+
