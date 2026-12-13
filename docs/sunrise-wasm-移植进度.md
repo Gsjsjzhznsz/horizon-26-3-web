@@ -373,3 +373,18 @@ python3 web/patch-std.py /home/z/my-project/tools/nightly/tool/lib/rustlib/src/r
 - 部署脚本 deploy_r22.sh：nightly.link 取件 → 导入段 memory.min==65535 闸门 + sr_thread_stack/sr_canary_ring/sr_op_table 导出闸门 → repo web/shell 先 stamp（正则兼容 ??v= 损坏形态）→ gh-pages staging 全量拷壳层（market/registry 保留部署版）→ HEAD:gh-pages 推送。
 - 磁盘：清理 tmp 上轮工件（r19/r20c artifact 等 900M+）；target 2.0G 保留供增量 check。
 
+### r22 部署与线上验证（run 49122448406 → gh-pages 4210b0a）
+- CI 成功（c165c941，wasm hash bump 44751401784e09fa、全局戳 5506974482faa9e9）；部署闸门全过：memory.min=65535（4GB 链路）+ sr_thread_stack/sr_canary_ring/sr_op_table 导出在。
+- **工件布局变化**：sunrise-wasm 工件不再含 .gz，改为未压缩 bindgen 输出（raw-sunrise-client.wasm + sunrise_client_bg.wasm + glue + d.ts）——deploy 脚本自动 gzip 兜底。
+- **线上验证 PASS（截图实锤）**：
+  - `?srargs=--world Probe --seed 1812` 探针（1280x720）：t≈35s 截图 = **纯黑引擎屏 + Sunrise 字标 + 「Loading world」标题 + 「Loading assets」阶段行**——Mojang 红屏彻底不再出现；装载一路推进 B4→B5→B6/B7→S3→A0-A4→L0-L2→L3 parallel→L4 render begin → UI bundle ready（9934ms）→ joining core（live=0M）。渲染器 ANGLE/Vulkan SwiftShader 正常出画。
+  - 第二次探针（800x450）：boot 屏（gui 未就绪阶段：黑底 + 字标 + 控制台行）→ "loading screen shown after 9323 ms"，两段屏（boot 屏 → draw_world_loading）均按设计工作。
+- **emerg 自愈持续工作**：r22 探针中 emerg 计数到 5（45s 内 5 次紧急释放），w0 持续 run、ml 推进——工作器死亡带锁的病根仍在（等 SMASH 字节 dump 指认写爆者），但 r21f 自愈 + r22 尾坏泄漏让引擎不再被一次事件杀死。
+- **SMASH/GUARD 零击中**：本轮两次探针窗口内未见 canary-SMASH/stack-GUARD（腐蚀方差大，r21f 的 abort 在 28s，r22 装载已越过该点）——取证网已布好，下轮或用户实测抓到即点名。
+- **沙箱限制（非用户侧）**：渲染进程 t≈44-48s Target crashed 复现（1280/800 视口均崩，非宿主 OOM 可见面）——r21b-f 已记的沙箱独有问题，端到端世界进入验证只能在用户真机完成；引擎侧证据（心跳/截图）在崩溃前已取齐。
+
+### r22 遗留与下轮
+- 写爆者点名：SMASH 字节 dump + 栈护栏已上线，等下一次线上/真机触发即得真凶（load-biomes sz=10 尾坏是首个样本）。
+- 世界进入端到端（用户真机）：红屏已除，观察点=装载收尾→chunk map→进入世界；若仍 abort，控制台会有 [canary-SMASH] bytes@tail 与 [stack-GUARD] 点名行。
+- 落地页观感（次要）：字标与控制台日志行在窗口小时可能重叠（boot 屏与装载屏同布局），观感反馈再调。
+
