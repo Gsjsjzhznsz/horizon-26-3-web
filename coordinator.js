@@ -29,6 +29,7 @@ let lockLogAddr = 0; // SR_R21F: sr_lock_log 地址
 const CANARY_RING_LEN = 4096;
 const CANARY_WORD_LO = 0x5a5a5a55, CANARY_WORD_HI = 0xc0ffee2a; // 0xC0FFEE2A_5A5A5A55
 let canaryReported = 0; // 已上报过的坏块计数（避免心跳重复刷屏）
+let emergReported = 0;  // SR_R21F: 已上报的紧急释放计数
 const PH_NAMES = ['run', 'spawn', 'fs-hold', 'alloc', 'park', 'exited', 'main-spin', 'fs-wait', 'alloc-wait'];
 const OP_NAMES = ['', 'open', 'read', 'write', 'seek', 'close', 'dup', 'fd-meta', 'copy',
   'list-dir', 'trunc', 'unlink', 'rename', 'mkdir', 'rmdir', 'exists', 'canon',
@@ -71,6 +72,12 @@ setInterval(() => {
   if (can.bad > canaryReported) {
     relay(`[壳·协调] ⚠ 堆金丝雀击中 ×${can.bad - canaryReported}（累计 ${can.bad}）：${can.detail}\n—— 指向真实堆写爆者，见 [canary-SMASH] 行`);
     canaryReported = can.bad;
+  }
+  // SR_R21F: emerg（紧急释放）计数上升 → 立即倒放锁事件环，抓重入现场。
+  if (tel && tel.emerg !== undefined && tel.emerg > emergReported) {
+    relay(`[壳·协调] ⚠ 分配器锁紧急释放 ×${tel.emerg - emergReported}（累计 ${tel.emerg}）——持有者自等/死亡带锁被强拆`);
+    dumpLockLog();
+    emergReported = tel.emerg;
   }
   idbWrite(t, line);
   watchdogTick(tel);
@@ -148,6 +155,7 @@ function telSnapshot() {
     }
     const liveKiB = u[telSlots * telStride];
     const fail = u[telSlots * telStride + 1];
+    const emerg = u.length > telSlots * telStride + 3 ? u[telSlots * telStride + 3] : 0;
     const liveTxt = liveKiB ? ` live=${(liveKiB / 1024).toFixed(0)}M` : '';
     const failTxt = fail ? ` fail=${fail}` : '';
     let lockTxt = '';
@@ -158,7 +166,7 @@ function telSnapshot() {
       if (emerg) lockTxt += ` emerg=${emerg}`;
     }
     const head = `mem=${memMB}MB${liveTxt}${failTxt}${lockTxt} `;
-    return { text: head + parts.slice(0, 24).join(' '), rows, liveKiB, fail };
+    return { text: head + parts.slice(0, 24).join(' '), rows, liveKiB, fail, emerg };
   } catch { return { text: '', rows: [] }; }
 }
 

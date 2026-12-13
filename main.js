@@ -94,11 +94,11 @@ const enc = new TextEncoder();
 const dec = new TextDecoder('utf-8', { fatal: false });
 
 const workers = [];
-// SR_R21C: worker/coordinator 的 URL 戳从 main.js 自身 ?v= 派生（index.html
-// 引用 main.js?v=<全局戳>）——部署换全局戳即同步刷新，杜绝硬编码旧戳被
+// SR_R21C: worker/coordinator 的 URL 戳从 main.js 自身 ?v=5506974482faa9e9 派生（index.html
+// 引用 main.js?v=5506974482faa9e9<全局戳>）——部署换全局戳即同步刷新，杜绝硬编码旧戳被
 // Fastly 600s 缓存钉死（r20c/r21 探针曾因此跑旧 worker.js）。
 const SELF_STAMP = (import.meta.url.match(/[?&]v=([0-9a-f]{16})/) || ['', ''])[1];
-const workerUrl = new URL('./worker.js' + (SELF_STAMP ? `?v=${SELF_STAMP}` : ''), import.meta.url).href;
+const workerUrl = new URL('./worker.js' + (SELF_STAMP ? `?v=5506974482faa9e9${SELF_STAMP}` : ''), import.meta.url).href;
 // 线程生成控制块：worker 内的嵌套 spawn（资源加载的并行步骤）经消息请求页面
 // 创建 Worker，请求方在共享控制块上原子等待应答。布局：tid*2=请求位，tid*2+1=应答位。
 // SharedArrayBuffer 只在跨源隔离页面可用，故在 boot() 内（共享内存创建成功后）再建。
@@ -252,12 +252,12 @@ function seedStr(g, s) {
   return { p, n: b.length };
 }
 
-// boot 内容版本戳（= fetchBootTar URL 的 ?v=）。boot 更新（字形页/资产/清单变更）时它变化。
+// boot 内容版本戳（= fetchBootTar URL 的 ?v=5506974482faa9e9）。boot 更新（字形页/资产/清单变更）时它变化。
 const BOOT_STAMP = '52094e409ec8331b';
 
 async function fetchBootTar() {
   try {
-    const res = await fetch('./boot.tar.gz?v=' + BOOT_STAMP, { cache: 'no-cache' });
+    const res = await fetch('./boot.tar.gz?v=5506974482faa9e9' + BOOT_STAMP, { cache: 'no-cache' });
     if (!res.ok) return null;
     const gz = new Uint8Array(await res.arrayBuffer());
     setProgress(30, `资源已下载（${(gz.length / 1048576).toFixed(1)} MB），解压中…`);
@@ -816,18 +816,18 @@ async function boot() {
     setProgress(8, '加载 WASM 模块…');
     // 交付形态为 gzip 压缩（部分托管平台单文件上限 100MB）；本地开发目录可放未压缩
     // .wasm，两种文件按魔数自适应（\0asm=wasm / 1f 8b=gzip），无需区分环境。
-    // ?v= 为文件内容哈希，供 sw.js 按内容缓存。
+    // ?v=5506974482faa9e9 为文件内容哈希，供 sw.js 按内容缓存。
     async function gunzipBuf(buf) {
       if (typeof DecompressionStream === 'undefined') {
         throw new Error('当前浏览器不支持 DecompressionStream，无法解压 WASM 模块，请使用较新的 Chrome / Firefox / Safari');
       }
       return await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
     }
-    const gzUrl = new URL(`./out/sunrise_client_bg.wasm.gz?v=efa3bf058ada603e`, import.meta.url).href;
+    const gzUrl = new URL(`./out/sunrise_client_bg.wasm.gz?v=5506974482faa9e9`, import.meta.url).href;
     let wasmResp = await fetch(gzUrl);
     if (!wasmResp.ok) {
       console.log('[壳] 无 .wasm.gz（HTTP ' + wasmResp.status + '），回退未压缩 .wasm（本地开发模式）');
-      wasmResp = await fetch(new URL(`./out/sunrise_client_bg.wasm?v=c490306a67d36538`, import.meta.url).href);
+      wasmResp = await fetch(new URL(`./out/sunrise_client_bg.wasm?v=5506974482faa9e9`, import.meta.url).href);
     }
     if (!wasmResp.ok) throw new Error(`WASM 获取失败：HTTP ${wasmResp.status}`);
     let raw = new Uint8Array(await wasmResp.arrayBuffer());
@@ -875,7 +875,7 @@ async function boot() {
     // 嵌套 spawn 协调器：专职 Worker 仲裁，页面被引擎自旋阻塞时也能受理。
     // 其日志/事件走 owner 通道回传（self.postMessage → spawnCoordinator.onmessage）。
     try {
-      spawnCoordinator = new Worker(new URL('./coordinator.js' + (SELF_STAMP ? `?v=${SELF_STAMP}` : ''), import.meta.url).href, { type: 'module', name: 'sunrise-coordinator' });
+      spawnCoordinator = new Worker(new URL('./coordinator.js' + (SELF_STAMP ? `?v=5506974482faa9e9${SELF_STAMP}` : ''), import.meta.url).href, { type: 'module', name: 'sunrise-coordinator' });
       spawnCoordinator.onmessage = (e) => {
         const d = e.data;
         if (d && d.type === 'log') logLine(d.text);
