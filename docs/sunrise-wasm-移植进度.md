@@ -414,10 +414,17 @@ L3 六路 scoped 线程中某线程死亡/冻死在 malloc 内 → `std::thread:
 3. **壳层楔死看门狗升级**（coordinator.js + main.js）：①锁持有者连续 ≥90s（18 拍）→ 升级启动失败横幅；②r20 全员冻结看门狗 ≥120s 同样升级；③横幅带「单核模式重试」按钮（?workers=1，保留 srargs 等参数）；④emerg 文案覆盖新 cause。协调器 postMessage type:wedge → 主线程 showRetry——主线程被引擎自旋阻塞时消息排队、解锁后补显。
 4. **SMASH 坏头 40B 文本 dump**（pal_abi.rs canary_smash_report）：坏头时 dump [user-24..user+16)——头区正是写爆者的文本碎片本体，可直接读出写的哪段文本（本轮样本 "pert"/"\npro" 若有此 dump 即可读出完整片段）。
 
-### 部署与线上验证
-- CI run 49227985619（6dc8c876）：[待补：结果]
-- deploy_r23.sh 闸门：memory.min=65535 + sr_thread_stack/sr_canary_ring/sr_op_table 导出。[待补：gh-pages hash、全局戳]
-- 线上探针：[待补：结果]
+### r23a 部署与线上探针（run 49227985619 → gh-pages cb58f9e）
+- CI 成功（wasm hash 48521df86879b7af、全局戳 6eee34e7134a1ef0）；闸门全过：memory.min=65535 + sr_thread_stack/sr_canary_ring/sr_op_table。
+- **壳层先行部署**（CI 前即上线，gh-pages d97f258）：看门狗不依赖新 wasm（r22 tel 表导出已够）——用户在 r23a wasm 上线前就能拿到 ≤120s 失败横幅。验证探针确认新壳层与 r22 wasm 配合正常（无误报横幅，emerg 计数/锁追踪在线）。
+- r23a 全量部署后探针：[alloc-emerg] 点名行上线生效（owner/phase/held_ms/cause 全字段）；装载屏出现、w0 run、live=646M 推进。
+- **但发现 r23a 回归（本轮最大教训）**：emerg 从 r22 的 5 次/45s 暴涨到 **290 次/100s**。根因：set_alloc_lock_owner 内嵌 now_ms()（JS import）把 acquire→phase_restore 的瞬态窗口从纳秒拉宽到微秒；巡视读到「owner 相位仍=8」（刚拿锁还没恢复相位）就按 r21f 的立即强拆逻辑拆掉——held_ms=0 的「强拆」是铁证，等于把刚合法拿到锁、正进 dlmalloc 的活体线程强拆（两线程同进 dlmalloc 的腐败放大器）。
+- 巡视风暴的连锁效应：持有者高频变更反而让壳层看门狗的「同一持有者 ≥90s」判据不触发——风暴用自己的喧嚣掩盖了自己。
+
+### r23b 修复（4ac1a9c7，本地 check 3m11s 通过）
+1. **锁路径去 JS 化**：set_alloc_lock_owner 恢复纯镜像写（r21e 形态）；持有时长改**等锁方本地记账**（同一持有者两次巡视的间隔即时长下界）——锁路径零 JS 调用。
+2. **全 cause 加时长闸门**：cause=1（相位 8/5 不可能态）held>3s 才强拆（瞬态窗口 held≈0 永不触发）；cause=2（相位 3 冻结）held>45s；cause=3（幽灵）45s。r21f 文档原设计就有「持续 3s+」要求，实现里丢了——本轮补上。
+3. 真实死亡带锁/自等场景不受影响：持有者死亡后时长持续增长，3s 闸门后照样强拆（r21f 的秒级抖动语义保留）。
 
 ### 用户侧预期（r23 部署后）
 - 装载卡死 ≤120s 内出现「启动失败」横幅（重试 / 单核模式重试），不再有数小时静默悬挂。
