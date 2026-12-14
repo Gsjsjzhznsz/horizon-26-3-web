@@ -31,9 +31,26 @@ function setProgress(pct, msg, isErr = false) {
   console.log(`[壳] ${msg}`);
 }
 
-function showRetry(err) {
+function showRetry(err, singleCore = false) {
   setProgress(100, `启动失败：${err && err.message ? err.message : err}\n（展开日志查看详情，然后点“重试”）`, true);
   retryBtn.style.display = 'block';
+  // SR_R23: 楔死升级时提供单核重试（?workers=1）——减少并发装载线程数，
+  // 历史上多线程装载期的分配器损坏概率更高；保留其余 URL 参数（srargs 等）。
+  try {
+    let sc = document.getElementById('singleRetryBtn');
+    if (!sc && singleCore && retryBtn && retryBtn.parentElement) {
+      sc = document.createElement('button');
+      sc.id = 'singleRetryBtn';
+      sc.textContent = '单核模式重试';
+      sc.addEventListener('click', () => {
+        const u = new URL(location.href);
+        u.searchParams.set('workers', '1');
+        location.href = u.toString();
+      });
+      retryBtn.parentElement.appendChild(sc);
+    }
+    if (sc) sc.style.display = singleCore ? 'block' : 'none';
+  } catch { /* 尽力而为 */ }
 }
 retryBtn.addEventListener('click', () => location.reload());
 
@@ -94,11 +111,11 @@ const enc = new TextEncoder();
 const dec = new TextDecoder('utf-8', { fatal: false });
 
 const workers = [];
-// SR_R21C: worker/coordinator 的 URL 戳从 main.js 自身 ?v=5506974482faa9e9 派生（index.html
-// 引用 main.js?v=5506974482faa9e9<全局戳>）——部署换全局戳即同步刷新，杜绝硬编码旧戳被
+// SR_R21C: worker/coordinator 的 URL 戳从 main.js 自身 ?v=f56332ac1438d8d6 派生（index.html
+// 引用 main.js?v=f56332ac1438d8d6<全局戳>）——部署换全局戳即同步刷新，杜绝硬编码旧戳被
 // Fastly 600s 缓存钉死（r20c/r21 探针曾因此跑旧 worker.js）。
 const SELF_STAMP = (import.meta.url.match(/[?&]v=([0-9a-f]{16})/) || ['', ''])[1];
-const workerUrl = new URL('./worker.js' + (SELF_STAMP ? `?v=5506974482faa9e9${SELF_STAMP}` : ''), import.meta.url).href;
+const workerUrl = new URL('./worker.js' + (SELF_STAMP ? `?v=f56332ac1438d8d6${SELF_STAMP}` : ''), import.meta.url).href;
 // 线程生成控制块：worker 内的嵌套 spawn（资源加载的并行步骤）经消息请求页面
 // 创建 Worker，请求方在共享控制块上原子等待应答。布局：tid*2=请求位，tid*2+1=应答位。
 // SharedArrayBuffer 只在跨源隔离页面可用，故在 boot() 内（共享内存创建成功后）再建。
@@ -252,12 +269,12 @@ function seedStr(g, s) {
   return { p, n: b.length };
 }
 
-// boot 内容版本戳（= fetchBootTar URL 的 ?v=5506974482faa9e9）。boot 更新（字形页/资产/清单变更）时它变化。
+// boot 内容版本戳（= fetchBootTar URL 的 ?v=f56332ac1438d8d6）。boot 更新（字形页/资产/清单变更）时它变化。
 const BOOT_STAMP = '52094e409ec8331b';
 
 async function fetchBootTar() {
   try {
-    const res = await fetch('./boot.tar.gz?v=5506974482faa9e9' + BOOT_STAMP, { cache: 'no-cache' });
+    const res = await fetch('./boot.tar.gz?v=f56332ac1438d8d6' + BOOT_STAMP, { cache: 'no-cache' });
     if (!res.ok) return null;
     const gz = new Uint8Array(await res.arrayBuffer());
     setProgress(30, `资源已下载（${(gz.length / 1048576).toFixed(1)} MB），解压中…`);
@@ -816,18 +833,18 @@ async function boot() {
     setProgress(8, '加载 WASM 模块…');
     // 交付形态为 gzip 压缩（部分托管平台单文件上限 100MB）；本地开发目录可放未压缩
     // .wasm，两种文件按魔数自适应（\0asm=wasm / 1f 8b=gzip），无需区分环境。
-    // ?v=5506974482faa9e9 为文件内容哈希，供 sw.js 按内容缓存。
+    // ?v=f56332ac1438d8d6 为文件内容哈希，供 sw.js 按内容缓存。
     async function gunzipBuf(buf) {
       if (typeof DecompressionStream === 'undefined') {
         throw new Error('当前浏览器不支持 DecompressionStream，无法解压 WASM 模块，请使用较新的 Chrome / Firefox / Safari');
       }
       return await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
     }
-    const gzUrl = new URL(`./out/sunrise_client_bg.wasm.gz?v=5506974482faa9e9`, import.meta.url).href;
+    const gzUrl = new URL(`./out/sunrise_client_bg.wasm.gz?v=f56332ac1438d8d6`, import.meta.url).href;
     let wasmResp = await fetch(gzUrl);
     if (!wasmResp.ok) {
       console.log('[壳] 无 .wasm.gz（HTTP ' + wasmResp.status + '），回退未压缩 .wasm（本地开发模式）');
-      wasmResp = await fetch(new URL(`./out/sunrise_client_bg.wasm?v=5506974482faa9e9`, import.meta.url).href);
+      wasmResp = await fetch(new URL(`./out/sunrise_client_bg.wasm?v=f56332ac1438d8d6`, import.meta.url).href);
     }
     if (!wasmResp.ok) throw new Error(`WASM 获取失败：HTTP ${wasmResp.status}`);
     let raw = new Uint8Array(await wasmResp.arrayBuffer());
@@ -875,10 +892,13 @@ async function boot() {
     // 嵌套 spawn 协调器：专职 Worker 仲裁，页面被引擎自旋阻塞时也能受理。
     // 其日志/事件走 owner 通道回传（self.postMessage → spawnCoordinator.onmessage）。
     try {
-      spawnCoordinator = new Worker(new URL('./coordinator.js' + (SELF_STAMP ? `?v=5506974482faa9e9${SELF_STAMP}` : ''), import.meta.url).href, { type: 'module', name: 'sunrise-coordinator' });
+      spawnCoordinator = new Worker(new URL('./coordinator.js' + (SELF_STAMP ? `?v=f56332ac1438d8d6${SELF_STAMP}` : ''), import.meta.url).href, { type: 'module', name: 'sunrise-coordinator' });
       spawnCoordinator.onmessage = (e) => {
         const d = e.data;
         if (d && d.type === 'log') logLine(d.text);
+        // SR_R23: 楔死看门狗升级——协调器在页面被引擎阻塞/不阻塞时都能观测
+        // 相位表与锁镜像；持续冻结时升级为启动失败横幅（单核重试按钮）。
+        else if (d && d.type === 'wedge') showRetry(new Error(d.message || '分配器冻结'), true);
       };
       spawnCoordinator.onerror = (e) => {
         logLine(`[壳] 协调器错误：${e.message}（嵌套 spawn 将退化为 5s 超时 + inline 回退）`);

@@ -30,6 +30,9 @@ const CANARY_RING_LEN = 4096;
 const CANARY_WORD_LO = 0x5a5a5a55, CANARY_WORD_HI = 0xc0ffee2a; // 0xC0FFEE2A_5A5A5A55
 let canaryReported = 0; // 已上报过的坏块计数（避免心跳重复刷屏）
 let emergReported = 0;  // SR_R21F: 已上报的紧急释放计数
+let lockOwnerPrev = 0xFFFFFFFF; // SR_R23: 锁持有者连续冻结看门狗状态
+let lockOwnerSinceT = 0;
+let wedgeAnnounced = false;
 const PH_NAMES = ['run', 'spawn', 'fs-hold', 'alloc', 'park', 'exited', 'main-spin', 'fs-wait', 'alloc-wait'];
 const OP_NAMES = ['', 'open', 'read', 'write', 'seek', 'close', 'dup', 'fd-meta', 'copy',
   'list-dir', 'trunc', 'unlink', 'rename', 'mkdir', 'rmdir', 'exists', 'canon',
@@ -74,10 +77,36 @@ setInterval(() => {
     canaryReported = can.bad;
   }
   // SR_R21F: emerg（紧急释放）计数上升 → 立即倒放锁事件环，抓重入现场。
+  // SR_R23: 文案覆盖新 cause（自等/死亡/冻结在 malloc 内/幽灵持有者）。
   if (tel && tel.emerg !== undefined && tel.emerg > emergReported) {
-    relay(`[壳·协调] ⚠ 分配器锁紧急释放 ×${tel.emerg - emergReported}（累计 ${tel.emerg}）——持有者自等/死亡带锁被强拆`);
+    relay(`[壳·协调] ⚠ 分配器锁紧急释放 ×${tel.emerg - emergReported}（累计 ${tel.emerg}）——持有者自等/死亡/冻结被强拆，stderr 有 [alloc-emerg] cause 点名行`);
     dumpLockLog();
     emergReported = tel.emerg;
+  }
+  // SR_R23: 锁持有者连续冻结看门狗——同一非空持有者持续 ≥90s（18 拍）即
+  // 升级为启动失败横幅。r22 线上实锤：持有者冻死在自由表里（fps 仍活、
+  // 心跳仍在），装载屏数小时无提示；旧冻结看门狗只写 console/IDB。
+  // 持有者一变（自愈成功/重新竞争）即复位。主线程被引擎自旋阻塞时该
+  // postMessage 会排队，解锁后补显横幅；正常时立即可见。
+  if (tel && tel.owner !== undefined) {
+    const own = tel.owner;
+    if (own !== 0xFFFFFFFF) {
+      if (own === lockOwnerPrev) {
+        if (!wedgeAnnounced && t - lockOwnerSinceT >= 90) {
+          wedgeAnnounced = true;
+          relay(`[壳·协调] ⚠ 分配器锁持有者 w${own} 已连续持锁 ≥90s（疑似自由表损坏死循环）——升级为启动失败横幅`);
+          dumpLockLog();
+          try { self.postMessage({ type: 'wedge', message: `分配器锁持有者 w${own} 冻结 ≥90s（装载卡死的已知形态）。点“重试”重启；反复出现请展开日志反馈。` }); } catch { /* 尽力而为 */ }
+        }
+      } else {
+        lockOwnerPrev = own;
+        lockOwnerSinceT = t;
+        wedgeAnnounced = false;
+      }
+    } else {
+      lockOwnerPrev = 0xFFFFFFFF;
+      wedgeAnnounced = false;
+    }
   }
   idbWrite(t, line);
   watchdogTick(tel);
@@ -156,17 +185,16 @@ function telSnapshot() {
     const liveKiB = u[telSlots * telStride];
     const fail = u[telSlots * telStride + 1];
     const emerg = u.length > telSlots * telStride + 3 ? u[telSlots * telStride + 3] : 0;
+    const owner = u.length > telSlots * telStride + 2 ? u[telSlots * telStride + 2] : 0xFFFFFFFF;
     const liveTxt = liveKiB ? ` live=${(liveKiB / 1024).toFixed(0)}M` : '';
     const failTxt = fail ? ` fail=${fail}` : '';
     let lockTxt = '';
     if (u.length > telSlots * telStride + 3) {
-      const owner = u[telSlots * telStride + 2];
-      const emerg = u[telSlots * telStride + 3];
       lockTxt = owner === 0xFFFFFFFF ? ' lock=free' : ` lock=w${owner}`;
       if (emerg) lockTxt += ` emerg=${emerg}`;
     }
     const head = `mem=${memMB}MB${liveTxt}${failTxt}${lockTxt} `;
-    return { text: head + parts.slice(0, 24).join(' '), rows, liveKiB, fail, emerg };
+    return { text: head + parts.slice(0, 24).join(' '), rows, liveKiB, fail, emerg, owner };
   } catch { return { text: '', rows: [] }; }
 }
 
@@ -177,6 +205,7 @@ function telSnapshot() {
 // "日志里有明确告警"而不是无声卡死。
 let prevRows = null;
 let frozenBeats = 0;
+let wedgeAnnouncedFrozen = false; // SR_R23: 全员冻结升级横幅（只发一次，直到解冻）
 function watchdogTick(tel) {
   const rows = tel.rows || [];
   let frozenCount = 0;
@@ -199,8 +228,15 @@ function watchdogTick(tel) {
         `现场已写入 IndexedDB，可刷新重试；请反馈日志。`);
       dumpLockLog();
     }
+    // SR_R23: 冻结 ≥120s → 升级为启动失败横幅（单核重试）。旧看门狗只写
+    // console/IDB，用户面对的是永久静默装载屏。
+    if (frozenBeats >= 24 && !wedgeAnnouncedFrozen) {
+      wedgeAnnouncedFrozen = true;
+      try { self.postMessage({ type: 'wedge', message: `装载线程在分配器内冻结 ≥120s（${frozenIds.join(',')}）。点“重试”重启，或点“单核模式重试”降低并发装载。` }); } catch { /* 尽力而为 */ }
+    }
   } else {
     frozenBeats = 0;
+    wedgeAnnouncedFrozen = false;
   }
 }
 
