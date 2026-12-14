@@ -388,3 +388,43 @@ python3 web/patch-std.py /home/z/my-project/tools/nightly/tool/lib/rustlib/src/r
 - 世界进入端到端（用户真机）：红屏已除，观察点=装载收尾→chunk map→进入世界；若仍 abort，控制台会有 [canary-SMASH] bytes@tail 与 [stack-GUARD] 点名行。
 - 落地页观感（次要）：字标与控制台日志行在窗口小时可能重叠（boot 屏与装载屏同布局），观感反馈再调。
 
+
+## 第二十三轮（r23）：装载屏 1.5h 卡死定性与修复——scoped-join 挂死类消灭（wasm32 装载步骤全内联）+ emerg 巡视扩容 + 壳层楔死看门狗升级
+
+### 本轮出发点（用户实测截图）
+- 用户照片：默认入口进入世界装载屏（Sunrise 字标 + 终端日志），**同一屏停留 1h39m**：心跳行持续打印 live=1942M、mem=4095MB（=4GB 预留全量）、若干 tid 卡在单次 malloc 内 for=1h39m——主循环活着（fps 在跳）但装载永不收尾。
+- 照片日志行 OCR 比对锁定卡点：`[wasm-boot] L1 core.assets done` → `L3 parallel scope enter` 之后再无阶段行——**L3 六路并行 scope 的 join 永不返回**。
+
+### 现场重建（沙箱回收后）
+- repo-wp 重新克隆（wasm-port@15212763）；gh-pages 复核 4210b0a = r22 部署、线上戳 5506974482faa9e9 与用户一致——**用户跑的就是 r22**。
+- 工具链全丢重建：rustup-init 装 nightly-2026-10-14 中断一次（manifest 损坏 + rust-src 残缺 library/Cargo.lock 缺失），重装后 STD-PATCH-OK；check 需 `-j 2`（默认并行 rustc 在 4GB 沙箱被 OOM 杀）。
+- 推送凭据照旧从 tmp/pages-site/.git/config push URL 恢复。
+
+### r23 探针（probe_r23_boot.py，默认入口复刻用户操作）——三份决定性证据
+1. **b] 快照行语义证实**（pal_abi.rs alloc_trace_exit：exit 清行、死在 malloc 里行永久冻结）：照片 `for=1h39m` = 单次 malloc 卡 1.5h 的终态；探针 t≈20-36s 同签名（4-5 个 worker 卡在 2~96B 微分配 23-30s，w0 仍 run）——分配器锁楔死复现。
+2. **canary-SMASH 首个完整现场且进程存活**：w14（load-biomes）受害块 HEAD-BAD+TAIL-BAD，`bytes@user 0x74726570`、`bytes@tail 0xe3e4d57a`、sz=0x6F72700A——**ptr/cap 两字段均为 ASCII 文本碎片（"pert"/"\npro"，带换行的多行文本）**= String/Vec 头被文本覆写后 drop 以野指针+野大小调用 dealloc。**SMASH 后引擎继续推进 A5/joining core**——r22 尾坏泄漏保现场修复实效验证（此前同签名直接 dlmalloc 断言 abort）。
+3. 本次探针无 worker 死亡、无 emerg——腐蚀（SMASH）与楔死（join 挂死）是两张面孔，需分别治理。
+
+### 终态定性
+L3 六路 scoped 线程中某线程死亡/冻死在 malloc 内 → `std::thread::scope` join 永久挂起；panic_abort 构建没有 JoinError 路径，引擎无法把「线程丢了」变成 Err——fps 活、装载屏永远停 L3。触屏档（workers=1 全内联）天然免疫此类挂死。
+
+### 修复三件套（6dc8c876，本地 wasm32 check 通过）
+1. **引擎：wasm32 `Step::spawn` 一律 inline**（resource_load.rs `parallel && !cfg!(wasm32)`）：装载六步 + gameplay light + 客户端 models/entity_models/core/textures 全部顺序内联在装载线程上，**scoped-join 挂死类整体消灭**；楔死现场对相位表/看门狗完全可见（无跨线程 join 黑洞）。chunk/世界生成线程池不经 Step::spawn，并行度不受影响。代价：装载期步骤串行（触屏单核路径本就如此）。
+2. **emerg 巡视扩容**（patch-std.py + pal_abi.rs）：r21f 巡视只覆盖持有者自等(8)/已退出(5)；补①持有者活着（相位 3）但持锁 >45s（自由表死循环终态）强拆、②幽灵持有者（镜像 NONE 但 LOCKED==1，死亡落在 swap 与 set_owner 窗口）连续 45s 强拆。新增 `[alloc-emerg] force-release owner=… phase=… held_ms=… cause=…` stderr 点名行（cause 1=不可能相位 2=冻死在 malloc 内 3=幽灵）。45s 闸门同时关闭 check-then-release 竞态（未完全楔死时巡视不触发）。
+3. **壳层楔死看门狗升级**（coordinator.js + main.js）：①锁持有者连续 ≥90s（18 拍）→ 升级启动失败横幅；②r20 全员冻结看门狗 ≥120s 同样升级；③横幅带「单核模式重试」按钮（?workers=1，保留 srargs 等参数）；④emerg 文案覆盖新 cause。协调器 postMessage type:wedge → 主线程 showRetry——主线程被引擎自旋阻塞时消息排队、解锁后补显。
+4. **SMASH 坏头 40B 文本 dump**（pal_abi.rs canary_smash_report）：坏头时 dump [user-24..user+16)——头区正是写爆者的文本碎片本体，可直接读出写的哪段文本（本轮样本 "pert"/"\npro" 若有此 dump 即可读出完整片段）。
+
+### 部署与线上验证
+- CI run 49227985619（6dc8c876）：[待补：结果]
+- deploy_r23.sh 闸门：memory.min=65535 + sr_thread_stack/sr_canary_ring/sr_op_table 导出。[待补：gh-pages hash、全局戳]
+- 线上探针：[待补：结果]
+
+### 用户侧预期（r23 部署后）
+- 装载卡死 ≤120s 内出现「启动失败」横幅（重试 / 单核模式重试），不再有数小时静默悬挂。
+- 部分楔死形态（持有者冻死/幽灵）由 emerg 强拆自动恢复推进，[alloc-emerg] 行在日志点名。
+- SMASH 若再触发，坏头 40B dump 直接暴露写爆者的文本内容。
+
+### 遗留与下轮
+- **写爆者点名**：坏头文本 dump 已上线；下一份现场样本读出完整文本片段 → 逆查该文本来源（配置/清单/资源内容）→ 定位越界缓冲。
+- WorldRestLoader 裸 JoinHandle join（finish()）同类挂死风险（标题屏后台装载）——下轮统一内联或加超时。
+- 模组下载→加载端到端复测（装载恢复后 Mods 页可达性）、商店图片、AOT 278 模组第三次重派结果——均顺延待主链稳定后专项处理。
