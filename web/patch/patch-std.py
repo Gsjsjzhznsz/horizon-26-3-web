@@ -363,6 +363,11 @@ mod lock {
         let mut marked = false;
         let mut prev = 0u32;
         let mut spins = 0u32;
+        // SR_R23: 镜像丢失（NONE）但 LOCKED==1 连续观测时长——死亡发生在
+        // swap(1) 与 set_owner 之间的窗口时，持有者镜像永远为 NONE，r21f
+        // 巡视看不见它；连续 45s 无主才强拆（正常 acquire 窗口只有两条指令，
+        // 不可能连续命中 45s）。
+        let mut ghost_since: Option<u32> = None;
         loop {
             if LOCKED.swap(1, Acquire) == 0 {
                 crate::sys::pal::wasm::abi::set_alloc_lock_owner(tid);
@@ -380,16 +385,51 @@ mod lock {
             // SR_R21F: 紧急释放巡视——持有者自等(8)/已退出(5) = 锁永远无人释放
             // （重入 bug 或死亡带锁），强拆降级为秒级抖动。合法持有者不可能
             // 处于这两种相位。
+            // SR_R23: 巡视扩容——①持有者活着（相位 3）但冻死在 dlmalloc 内
+            // （自由表死循环，r20b 实锤的元数据损坏终态、用户装载屏 1.5h
+            // 卡死的形态）：持锁 >45s = 病态（r20b 移除大持有后不存在秒级
+            // 以上的合法单次持锁），强拆让其余线程继续推进；②幽灵持有者
+            // （NONE 镜像 + LOCKED==1）连续 45s 同样强拆。45s 闸门同时关闭
+            // check-then-release 竞态：系统未完全楔死时巡视根本不触发，
+            // 触发时不存在并发 acquire。
             spins = spins.wrapping_add(1);
             if spins & 0x3FF == 0 {
                 let owner = crate::sys::pal::wasm::abi::alloc_lock_owner_tid();
                 if owner != 0xFFFF_FFFF {
+                    ghost_since = None;
                     let oph = crate::sys::pal::wasm::abi::phase_of(owner);
+                    let held = crate::sys::pal::wasm::abi::alloc_lock_hold_ms();
                     if oph == 8 || oph == 5 {
+                        crate::sys::pal::wasm::abi::report_lock_emerg(owner, held, 1);
                         crate::sys::pal::wasm::abi::emergency_release_bump();
                         crate::sys::pal::wasm::abi::lock_log_event(owner, 4);
                         LOCKED.swap(0, Release);
                         crate::sys::pal::wasm::abi::set_alloc_lock_owner(0xFFFF_FFFF);
+                    } else if oph == 3 && held > 45_000 {
+                        crate::sys::pal::wasm::abi::report_lock_emerg(owner, held, 2);
+                        crate::sys::pal::wasm::abi::emergency_release_bump();
+                        crate::sys::pal::wasm::abi::lock_log_event(owner, 4);
+                        LOCKED.swap(0, Release);
+                        crate::sys::pal::wasm::abi::set_alloc_lock_owner(0xFFFF_FFFF);
+                    }
+                } else {
+                    match ghost_since {
+                        None => ghost_since = Some(crate::sys::pal::wasm::abi::now_ms() as u32),
+                        Some(t0) => {
+                            let now = crate::sys::pal::wasm::abi::now_ms() as u32;
+                            if now.wrapping_sub(t0) > 45_000 {
+                                crate::sys::pal::wasm::abi::report_lock_emerg(
+                                    0xFFFF_FFFF,
+                                    now.wrapping_sub(t0) as u64,
+                                    3,
+                                );
+                                crate::sys::pal::wasm::abi::emergency_release_bump();
+                                crate::sys::pal::wasm::abi::lock_log_event(owner, 4);
+                                LOCKED.swap(0, Release);
+                                crate::sys::pal::wasm::abi::set_alloc_lock_owner(0xFFFF_FFFF);
+                                ghost_since = None;
+                            }
+                        }
                     }
                 }
             }

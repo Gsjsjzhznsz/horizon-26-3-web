@@ -414,9 +414,20 @@ pub static THREAD_TEL: [AtomicU32; TRACE_TIDS * 4 + 4] = {
 /// 分配器自旋锁持有者镜像（lock()/Drop 由补丁版 sys/alloc/wasm.rs 调用）。
 /// SR_R21E: 写进 tel 表尾第 3 字（此前写成独立静态，协调器读的是 tel 表恒零
 /// 字——lock=free 全是假象）。
+// SR_R23: 持有者获取时刻（ms）——等锁巡视判定「持有者活着但冻结」的时长依据。
+// 释放/重取都刷新；r23 的巡视对持锁 >45s 的活体持有者强拆（自由表死循环）。
+static LOCK_OWNER_SINCE_MS: crate::sync::atomic::AtomicU64 =
+    crate::sync::atomic::AtomicU64::new(0);
+
 pub fn set_alloc_lock_owner(tid: u32) {
     // tid 原样存储（0=主线程持锁）；释放路径显式传 0xFFFF_FFFF。
     tel_global(2).store(tid, Ordering::Relaxed);
+    LOCK_OWNER_SINCE_MS.store(now_ms() as u64, Ordering::Relaxed);
+}
+
+/// SR_R23: 当前持有镜像的持续毫秒数（释放即归零——持有者变更刷新起点）。
+pub fn alloc_lock_hold_ms() -> u64 {
+    (now_ms() as u64).saturating_sub(LOCK_OWNER_SINCE_MS.load(Ordering::Relaxed))
 }
 
 // SR_R20: 表尾全局字（协调器直接读）：live KiB + 分配失败次数。
@@ -552,6 +563,24 @@ pub fn emergency_release_bump() {
     tel_global(3).fetch_add(1, Ordering::Relaxed);
 }
 
+/// SR_R23: 紧急释放 stderr 点名行（等锁巡视调用；无分配，手工格式化进栈
+/// 缓冲。cause: 1=不可能相位（自等/已退出）2=活着但冻结在 dlmalloc 内
+/// 3=镜像丢失的幽灵持有者）。与 [slow-alloc] 同通道，不依赖引擎日志系统。
+pub fn report_lock_emerg(owner: u32, held_ms: u64, cause: u32) {
+    let mut buf = [0u8; 128];
+    let mut w = 0usize;
+    w += put_bytes(&mut buf[w..], b"[alloc-emerg] force-release owner=t");
+    w += put_u64(&mut buf[w..], owner as u64);
+    w += put_bytes(&mut buf[w..], b" phase=");
+    w += put_u64(&mut buf[w..], phase_of(owner) as u64);
+    w += put_bytes(&mut buf[w..], b" held_ms=");
+    w += put_u64(&mut buf[w..], held_ms);
+    w += put_bytes(&mut buf[w..], b" cause=");
+    w += put_u64(&mut buf[w..], cause as u64);
+    w += put_bytes(&mut buf[w..], b"\n");
+    host_write(1, &buf[..w]);
+}
+
 /// 金丝雀层的真实请求计划：(总字节数, 对齐)。align 抬到 ≥16（dlmalloc 最小
 /// 粒度对齐，user-24 头区才放得下）。
 pub fn canary_plan(size: usize, align: usize) -> (usize, usize) {
@@ -681,6 +710,30 @@ pub fn canary_smash_report(
         for b in head {
             dw += put_hex(&mut dump[dw..], u64::from(*b));
             dw += put_bytes(&mut dump[dw..], b" ");
+        }
+        dw += put_bytes(&mut dump[dw..], b"\n");
+        host_write(1, &dump[..dw]);
+    }
+    if !head_ok {
+        // SR_R23: 坏头时头区 [user-24..user+16) 就是写爆者的字节本体（r23
+        // 线上实锤：String/Vec 头被多行文本覆写——ptr/cap 全是 ASCII 碎片
+        // "pert"/"\npro"）。dump 头+载荷 40B，文本内容可直接读出，指认
+        // 写爆者写的是哪段文本。
+        let mut dump = [0u8; 400];
+        let mut dw = 0usize;
+        dw += put_bytes(&mut dump[dw..], b"[canary-SMASH] bytes@head 0x");
+        dw += put_hex(&mut dump[dw..], (user_a - CANARY_HEADER) as u64);
+        dw += put_bytes(&mut dump[dw..], b" ");
+        let start = unsafe { core::slice::from_raw_parts(user.sub(CANARY_HEADER), CANARY_HEADER + 16) };
+        for b in start {
+            dw += put_hex(&mut dump[dw..], u64::from(*b));
+            dw += put_bytes(&mut dump[dw..], b" ");
+        }
+        dw += put_bytes(&mut dump[dw..], b"|");
+        for b in start {
+            let c = if (0x20..0x7f).contains(b) { *b } else { b'.' };
+            dump[dw] = c;
+            dw += 1;
         }
         dw += put_bytes(&mut dump[dw..], b"\n");
         host_write(1, &dump[..dw]);

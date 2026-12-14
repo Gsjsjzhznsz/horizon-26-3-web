@@ -288,6 +288,13 @@ impl<'scope, T: Send + 'scope> Step<'scope, T> {
         // SR_WASM_PATCH: with a single worker, always run inline — the web
         // main thread cannot block on a scoped-thread join (the patched std
         // spin-polls it, which hangs the browser event loop).
+        // SR_R23: wasm32 一律 inline。scoped 装载线程死亡/冻死在 malloc 内时
+        // join 永久挂起（r22 线上实锤：装载屏停在 L3 达 1.5h 而 fps 仍活），
+        // 且 panic_abort 构建没有 JoinError 路径——无法把「线程丢了」变成引
+        // 擎可处理的 Err。inline 后装载步骤顺序落在装载线程上：楔死现场对
+        // 相位表/壳层看门狗完全可见，不再有跨线程 join 黑洞；chunk/世界生成
+        // 线程池不经 Step::spawn，并行度不受影响。
+        let parallel = parallel && !cfg!(target_arch = "wasm32");
         if parallel && sunrise_threads::worker_count() > 1 {
             Self::Thread(named_scope(scope, name, f))
         } else {

@@ -31,9 +31,26 @@ function setProgress(pct, msg, isErr = false) {
   console.log(`[壳] ${msg}`);
 }
 
-function showRetry(err) {
+function showRetry(err, singleCore = false) {
   setProgress(100, `启动失败：${err && err.message ? err.message : err}\n（展开日志查看详情，然后点“重试”）`, true);
   retryBtn.style.display = 'block';
+  // SR_R23: 楔死升级时提供单核重试（?workers=1）——减少并发装载线程数，
+  // 历史上多线程装载期的分配器损坏概率更高；保留其余 URL 参数（srargs 等）。
+  try {
+    let sc = document.getElementById('singleRetryBtn');
+    if (!sc && singleCore && retryBtn && retryBtn.parentElement) {
+      sc = document.createElement('button');
+      sc.id = 'singleRetryBtn';
+      sc.textContent = '单核模式重试';
+      sc.addEventListener('click', () => {
+        const u = new URL(location.href);
+        u.searchParams.set('workers', '1');
+        location.href = u.toString();
+      });
+      retryBtn.parentElement.appendChild(sc);
+    }
+    if (sc) sc.style.display = singleCore ? 'block' : 'none';
+  } catch { /* 尽力而为 */ }
 }
 retryBtn.addEventListener('click', () => location.reload());
 
@@ -879,6 +896,9 @@ async function boot() {
       spawnCoordinator.onmessage = (e) => {
         const d = e.data;
         if (d && d.type === 'log') logLine(d.text);
+        // SR_R23: 楔死看门狗升级——协调器在页面被引擎阻塞/不阻塞时都能观测
+        // 相位表与锁镜像；持续冻结时升级为启动失败横幅（单核重试按钮）。
+        else if (d && d.type === 'wedge') showRetry(new Error(d.message || '分配器冻结'), true);
       };
       spawnCoordinator.onerror = (e) => {
         logLine(`[壳] 协调器错误：${e.message}（嵌套 spawn 将退化为 5s 超时 + inline 回退）`);
