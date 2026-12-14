@@ -414,20 +414,13 @@ pub static THREAD_TEL: [AtomicU32; TRACE_TIDS * 4 + 4] = {
 /// 分配器自旋锁持有者镜像（lock()/Drop 由补丁版 sys/alloc/wasm.rs 调用）。
 /// SR_R21E: 写进 tel 表尾第 3 字（此前写成独立静态，协调器读的是 tel 表恒零
 /// 字——lock=free 全是假象）。
-// SR_R23: 持有者获取时刻（ms）——等锁巡视判定「持有者活着但冻结」的时长依据。
-// 释放/重取都刷新；r23 的巡视对持锁 >45s 的活体持有者强拆（自由表死循环）。
-static LOCK_OWNER_SINCE_MS: crate::sync::atomic::AtomicU64 =
-    crate::sync::atomic::AtomicU64::new(0);
-
+/// SR_R23b: 不得在此调 now_ms()（JS import 会把 acquire→phase_restore 的
+/// 瞬态窗口拉宽到微秒级，巡视读到「owner 相位仍=8」就误拆刚拿锁的线程
+/// ——r23a 线上实锤 emerg 290 次/100s 的强拆风暴）。持有时长改由巡视方
+/// 本地记账（patch-std），锁路径零额外开销。
 pub fn set_alloc_lock_owner(tid: u32) {
     // tid 原样存储（0=主线程持锁）；释放路径显式传 0xFFFF_FFFF。
     tel_global(2).store(tid, Ordering::Relaxed);
-    LOCK_OWNER_SINCE_MS.store(now_ms() as u64, Ordering::Relaxed);
-}
-
-/// SR_R23: 当前持有镜像的持续毫秒数（释放即归零——持有者变更刷新起点）。
-pub fn alloc_lock_hold_ms() -> u64 {
-    (now_ms() as u64).saturating_sub(LOCK_OWNER_SINCE_MS.load(Ordering::Relaxed))
 }
 
 // SR_R20: 表尾全局字（协调器直接读）：live KiB + 分配失败次数。

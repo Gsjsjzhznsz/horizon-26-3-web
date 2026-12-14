@@ -368,6 +368,10 @@ mod lock {
         // 巡视看不见它；连续 45s 无主才强拆（正常 acquire 窗口只有两条指令，
         // 不可能连续命中 45s）。
         let mut ghost_since: Option<u32> = None;
+        // SR_R23b: 持有者时长由巡视方本地记账（同一持有者两次巡视的间隔即
+        // 持有时长下界）——锁路径零 JS 调用。r23a 把 now_ms 嵌进 set_owner，
+        // 瞬态窗口拉宽后巡视误拆刚拿锁的线程，线上 emerg 290 次/100s。
+        let mut owner_watch: Option<(u32, u32)> = None;
         loop {
             if LOCKED.swap(1, Acquire) == 0 {
                 crate::sys::pal::wasm::abi::set_alloc_lock_owner(tid);
@@ -394,29 +398,46 @@ mod lock {
             // 触发时不存在并发 acquire。
             spins = spins.wrapping_add(1);
             if spins & 0x3FF == 0 {
+                let now = crate::sys::pal::wasm::abi::now_ms() as u32;
                 let owner = crate::sys::pal::wasm::abi::alloc_lock_owner_tid();
                 if owner != 0xFFFF_FFFF {
                     ghost_since = None;
+                    owner_watch = match owner_watch {
+                        Some((o, t0)) if o == owner => Some((o, t0)),
+                        _ => Some((owner, now)),
+                    };
+                    let held = match owner_watch {
+                        Some((_, t0)) => now.saturating_sub(t0),
+                        None => 0,
+                    };
                     let oph = crate::sys::pal::wasm::abi::phase_of(owner);
-                    let held = crate::sys::pal::wasm::abi::alloc_lock_hold_ms();
-                    if oph == 8 || oph == 5 {
-                        crate::sys::pal::wasm::abi::report_lock_emerg(owner, held, 1);
+                    if (oph == 8 || oph == 5) && held > 3_000 {
+                        // SR_R21F + SR_R23b: 不可能相位（自等8/已退出5）持续
+                        // >3s 才强拆——立即强拆会命中「刚拿锁还没恢复相位」
+                        // 的瞬态窗口（r23a 实锤：held_ms=0 的误拆风暴）。
+                        crate::sys::pal::wasm::abi::report_lock_emerg(owner, held as u64, 1);
                         crate::sys::pal::wasm::abi::emergency_release_bump();
                         crate::sys::pal::wasm::abi::lock_log_event(owner, 4);
                         LOCKED.swap(0, Release);
                         crate::sys::pal::wasm::abi::set_alloc_lock_owner(0xFFFF_FFFF);
+                        owner_watch = None;
                     } else if oph == 3 && held > 45_000 {
-                        crate::sys::pal::wasm::abi::report_lock_emerg(owner, held, 2);
+                        // SR_R23: 持有者活着但冻死在 dlmalloc 内（自由表死循环
+                        // 终态、用户装载屏 1.5h 卡死的形态）：持锁 >45s = 病态
+                        // （r20b 移除大持有后不存在秒级以上的合法单次持锁），
+                        // 强拆让其余线程继续推进。
+                        crate::sys::pal::wasm::abi::report_lock_emerg(owner, held as u64, 2);
                         crate::sys::pal::wasm::abi::emergency_release_bump();
                         crate::sys::pal::wasm::abi::lock_log_event(owner, 4);
                         LOCKED.swap(0, Release);
                         crate::sys::pal::wasm::abi::set_alloc_lock_owner(0xFFFF_FFFF);
+                        owner_watch = None;
                     }
                 } else {
+                    owner_watch = None;
                     match ghost_since {
-                        None => ghost_since = Some(crate::sys::pal::wasm::abi::now_ms() as u32),
+                        None => ghost_since = Some(now),
                         Some(t0) => {
-                            let now = crate::sys::pal::wasm::abi::now_ms() as u32;
                             if now.wrapping_sub(t0) > 45_000 {
                                 crate::sys::pal::wasm::abi::report_lock_emerg(
                                     0xFFFF_FFFF,
