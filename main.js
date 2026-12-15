@@ -840,11 +840,11 @@ async function boot() {
       }
       return await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
     }
-    const gzUrl = new URL(`./out/sunrise_client_bg.wasm.gz?v=01770800a07c6726`, import.meta.url).href;
+    const gzUrl = new URL(`./out/sunrise_client_bg.wasm.gz?v=5327287202e507dd`, import.meta.url).href;
     let wasmResp = await fetch(gzUrl);
     if (!wasmResp.ok) {
       console.log('[壳] 无 .wasm.gz（HTTP ' + wasmResp.status + '），回退未压缩 .wasm（本地开发模式）');
-      wasmResp = await fetch(new URL(`./out/sunrise_client_bg.wasm?v=01770800a07c6726`, import.meta.url).href);
+      wasmResp = await fetch(new URL(`./out/sunrise_client_bg.wasm?v=5327287202e507dd`, import.meta.url).href);
     }
     if (!wasmResp.ok) throw new Error(`WASM 获取失败：HTTP ${wasmResp.status}`);
     let raw = new Uint8Array(await wasmResp.arrayBuffer());
