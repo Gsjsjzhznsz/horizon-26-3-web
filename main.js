@@ -82,8 +82,8 @@ function createSharedMemory() {
   // 与装载线程同时在 dlmalloc 内冻结 = 并发 grow 的宿主级死锁；grow 消灭后
   // 分配器锁内只剩 memcpy 级操作，该死锁类根除。设备预留失败走降级链。
   const attempts = IS_TOUCH
-    ? [[65535, 65535], [32768, 32768], [8193, 32768], [4096, 32768], [2048, 16384]]
-    : [[65535, 65535], [32768, 32768], [16384, 65535], [8193, 65535], [4096, 32768], [2048, 16384]];
+    ? [[32768, 32768], [24576, 32768], [16384, 32768], [8193, 32768], [4096, 16384], [2048, 16384]]
+    : [[32768, 32768], [24576, 32768], [16384, 32768], [8193, 32768], [4096, 16384], [2048, 16384]];
   const failures = [];
   for (let i = 0; i < attempts.length; i++) {
     const [initial, maximum] = attempts[i];
@@ -840,11 +840,11 @@ async function boot() {
       }
       return await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
     }
-    const gzUrl = new URL(`./out/sunrise_client_bg.wasm.gz?v=709f57c39552d1e2`, import.meta.url).href;
+    const gzUrl = new URL(`./out/sunrise_client_bg.wasm.gz?v=c7fed2d31e5c0441`, import.meta.url).href;
     let wasmResp = await fetch(gzUrl);
     if (!wasmResp.ok) {
       console.log('[壳] 无 .wasm.gz（HTTP ' + wasmResp.status + '），回退未压缩 .wasm（本地开发模式）');
-      wasmResp = await fetch(new URL(`./out/sunrise_client_bg.wasm?v=709f57c39552d1e2`, import.meta.url).href);
+      wasmResp = await fetch(new URL(`./out/sunrise_client_bg.wasm?v=c7fed2d31e5c0441`, import.meta.url).href);
     }
     if (!wasmResp.ok) throw new Error(`WASM 获取失败：HTTP ${wasmResp.status}`);
     let raw = new Uint8Array(await wasmResp.arrayBuffer());
