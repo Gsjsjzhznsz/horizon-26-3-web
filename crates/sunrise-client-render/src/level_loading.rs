@@ -184,27 +184,44 @@ impl LevelLoadTracker {
             *player_section_ready = true;
         }
     }
+    /// Human-readable phase label for diagnostics.
+    pub fn debug_state(&self) -> &'static str {
+        match self.state {
+            None => "none",
+            Some(ClientState::WaitingForServer { .. }) => "waiting_for_server",
+            Some(ClientState::WaitingForPlayerChunk { .. }) => "waiting_for_player_chunk",
+            Some(ClientState::Ready { .. }) => "ready",
+        }
+    }
     /// `tickClientLoad`.
     pub fn tick_client_load(&mut self, now: u64, player: PlayerCheck) {
-        if let Some(ClientState::WaitingForPlayerChunk {
-            player_section_ready,
-            timeout_after,
-            ..
-        }) = self.state
-        {
-            let ready = if now > timeout_after {
+        match self.state {
+            Some(ClientState::WaitingForServer { timeout_after }) if now > timeout_after => {
                 log::warn!(
-                    "Timed out while waiting for the client to load chunks, letting the player into the world anyway"
+                    "Timed out while waiting for LEVEL_CHUNKS_LOAD_START from server, letting the player into the world anyway"
                 );
-                true
-            } else if !player.outside_build_height && !player.spectator && player.alive {
-                player_section_ready
-            } else {
-                true
-            };
-            if ready {
                 self.state = Some(ClientState::Ready { ready_at: now });
             }
+            Some(ClientState::WaitingForPlayerChunk {
+                player_section_ready,
+                timeout_after,
+                ..
+            }) => {
+                let ready = if now > timeout_after {
+                    log::warn!(
+                        "Timed out while waiting for the client to load chunks, letting the player into the world anyway"
+                    );
+                    true
+                } else if !player.outside_build_height && !player.spectator && player.alive {
+                    player_section_ready
+                } else {
+                    true
+                };
+                if ready {
+                    self.state = Some(ClientState::Ready { ready_at: now });
+                }
+            }
+            _ => {}
         }
     }
     /// `isLevelReady`.

@@ -2,6 +2,12 @@ use super::*;
 use std::sync::{Condvar, Mutex};
 
 // Capacity is flow control, not a limit on packet size.
+// On wasm32, io_pool_wasm serves each local pipe with a single read/write loop thread;
+// a 4 MiB buffer prevents initial Login + 49 spawn chunks from blocking serve_outbox
+// before read_incoming can drain client replies (ChunkBatchReceived / AcceptTeleportation).
+#[cfg(target_arch = "wasm32")]
+const CAPACITY: usize = 4 * 1024 * 1024;
+#[cfg(not(target_arch = "wasm32"))]
 const CAPACITY: usize = 64 * 1024;
 
 /// Called when a [`Pipe`] end has bytes to read or was closed ([`Pipe::on_ready`]).

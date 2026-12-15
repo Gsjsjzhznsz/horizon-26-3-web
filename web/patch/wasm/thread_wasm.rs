@@ -23,7 +23,15 @@ impl Thread {
     }
 
     pub fn join(self) {
-        abi::join_thread(self.tid);
+        let tid = self.tid;
+        core::mem::forget(self);
+        abi::join_thread(tid);
+    }
+}
+
+impl Drop for Thread {
+    fn drop(&mut self) {
+        abi::detach_thread(self.tid);
     }
 }
 

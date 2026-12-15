@@ -271,7 +271,7 @@ fn reserve_stack_arena() {
     RESERVED_FREE_HEAD.store(head, Ordering::Release);
     RESERVED_ARENA_BASE.store(base, Ordering::Release);
     RESERVED_ARENA_END.store(base + RESERVED_ARENA_BYTES, Ordering::Release);
-    spawn_trace("[wasm-std] stack arena reserved (20 x 8MiB)\n");
+    spawn_trace("[wasm-std] stack arena reserved (24 x 8MiB)\n");
 }
 
 fn pop_reserved_block(min_size: usize) -> *mut u8 {
@@ -1145,6 +1145,9 @@ pub const TLS_BLOCK_SIZE: usize = 1 << 16; // 64 KiB per worker
 const SLOT_FREE: u32 = 0;
 const SLOT_RUNNING: u32 = 1;
 const SLOT_EXITED: u32 = 2;
+const SLOT_DETACHED: u32 = 3;
+const SLOT_REAPABLE: u32 = 4;
+const SLOT_REAPING: u32 = 5;
 
 pub struct Slot {
     pub state: AtomicU32,
@@ -1194,8 +1197,79 @@ pub(crate) fn spawn_trace(msg: &str) {
     host_write(1, msg.as_bytes());
 }
 
+fn reap_slot_stack(tid: u32, slot: &Slot) {
+    let base = slot.stack_base.swap(0, Ordering::AcqRel) as *mut u8;
+    let size = slot.stack_size.swap(0, Ordering::AcqRel);
+    if !base.is_null() && size != 0 {
+        let real = unsafe { base.sub(STACK_GUARD_BYTES) };
+        let bad = unsafe { scan_stack_guard(real) };
+        if bad != usize::MAX {
+            stack_guard_report(tid, real, bad);
+        }
+        if is_reserved_block(real) {
+            unsafe { push_reserved_block(real) };
+        } else {
+            unsafe {
+                crate::alloc::dealloc(
+                    real,
+                    crate::alloc::Layout::from_size_align(size + STACK_GUARD_BYTES, 16).unwrap(),
+                )
+            }
+        }
+    }
+}
+
+/// Reclaim any detached threads that have already exited (freeing both their slot and 8MiB stack).
+fn reap_detached_slots() {
+    for i in 0..MAX_THREADS {
+        let slot = &SLOTS[i];
+        if slot
+            .state
+            .compare_exchange(SLOT_REAPABLE, SLOT_REAPING, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            reap_slot_stack((i + 1) as u32, slot);
+            slot.state.store(SLOT_FREE, Ordering::Release);
+        }
+    }
+}
+
+/// Mark a thread detached when its JoinHandle is dropped without join().
+pub fn detach_thread(tid: u32) {
+    if tid == 0 || tid as usize > MAX_THREADS {
+        return;
+    }
+    let slot = &SLOTS[tid as usize - 1];
+    loop {
+        match slot.state.load(Ordering::Acquire) {
+            SLOT_RUNNING => {
+                if slot
+                    .state
+                    .compare_exchange(SLOT_RUNNING, SLOT_DETACHED, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    return;
+                }
+            }
+            SLOT_EXITED => {
+                if slot
+                    .state
+                    .compare_exchange(SLOT_EXITED, SLOT_REAPING, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    reap_slot_stack(tid, slot);
+                    slot.state.store(SLOT_FREE, Ordering::Release);
+                    return;
+                }
+            }
+            _ => return,
+        }
+    }
+}
+
 pub fn spawn_thread(stack: usize, init: Box<crate::thread::ThreadInit>) -> io::Result<u32> {
     spawn_trace("[wasm-std] spawn_thread enter\n");
+    reap_detached_slots();
     // SR_WASM_PATCH: honor the caller's stack size. Threads asking for more
     // than a pool slot take a block from the reserved arena first (no
     // allocator lock, no memory.grow -- see the arena notes above); only an
@@ -1321,12 +1395,25 @@ pub extern "C" fn sr_thread_entry(tid: u32) {
     let f = init.init();
     f();
     phase_set(tid, PH_EXITED); // SR_R18: 线程体结束
-    SLOTS[tid as usize - 1].state.store(SLOT_EXITED, Ordering::Release);
-    #[cfg(target_arch = "wasm32")]
-    unsafe {
-        core::arch::wasm32::memory_atomic_notify(
-            SLOTS[tid as usize - 1].state.as_ptr().cast::<i32>(),
-            1,
+    let slot = &SLOTS[tid as usize - 1];
+    if slot
+        .state
+        .compare_exchange(SLOT_RUNNING, SLOT_EXITED, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
+        #[cfg(target_arch = "wasm32")]
+        unsafe {
+            core::arch::wasm32::memory_atomic_notify(
+                slot.state.as_ptr().cast::<i32>(),
+                1,
+            );
+        }
+    } else {
+        let _ = slot.state.compare_exchange(
+            SLOT_DETACHED,
+            SLOT_REAPABLE,
+            Ordering::AcqRel,
+            Ordering::Acquire,
         );
     }
 }
@@ -1340,38 +1427,7 @@ pub fn join_thread(tid: u32) {
     loop {
         match slot.state.load(Ordering::Acquire) {
             SLOT_EXITED => {
-                // SR_WASM_PATCH: release the thread's stack block. Reserved-
-                // arena blocks return to the free list; only dlmalloc-backed
-                // ones are deallocated (see spawn_thread).
-                let base = slot.stack_base.swap(0, Ordering::AcqRel) as *mut u8;
-                let size = slot.stack_size.swap(0, Ordering::AcqRel);
-                if !base.is_null() && size != 0 {
-                    // SR_R22：发放基址 = 真块 + 地板护栏。先验护栏再回收——
-                    // 击穿即点名 [stack-GUARD]，指认 sp 下溢线程。
-                    let real = unsafe { base.sub(STACK_GUARD_BYTES) };
-                    if is_reserved_block(real) {
-                        let bad = unsafe { scan_stack_guard(real) };
-                        if bad != usize::MAX {
-                            stack_guard_report(tid, real, bad);
-                        }
-                        unsafe { push_reserved_block(real) };
-                    } else {
-                        let bad = unsafe { scan_stack_guard(real) };
-                        if bad != usize::MAX {
-                            stack_guard_report(tid, real, bad);
-                        }
-                        unsafe {
-                            crate::alloc::dealloc(
-                                real,
-                                crate::alloc::Layout::from_size_align(
-                                    size + STACK_GUARD_BYTES,
-                                    16,
-                                )
-                                .unwrap(),
-                            )
-                        }
-                    }
-                }
+                reap_slot_stack(tid, slot);
                 slot.state.store(SLOT_FREE, Ordering::Release);
                 return;
             }

@@ -511,16 +511,18 @@ fn serve_connection(
     timeout: Duration,
 ) {
     let _ = timeout; // the sweep bounds the waits; the pipe blocks in between
+    pipe.set_nonblocking(false);
     let _ = pipe.set_read_timeout(Some(SWEEP));
+    log::info!("[wasm-net] io_pool_wasm serve_connection started");
     let mut state = Served { left: None, kick: None };
     loop {
         // Outbox first: the hub queues the login reply right after adopt.
-        serve_outbox(&mut pipe, &mut writer, &outbox, &mut state);
+        let wrote = serve_outbox(&mut pipe, &mut writer, &outbox, &mut state);
         if state.ended() {
             break;
         }
         // Read what arrived; a packet may end the connection (a Close/Kick).
-        read_incoming(&mut pipe, &mut reader, &outbox, &mut session, &mut state);
+        let read_any = read_incoming(&mut pipe, &mut reader, &outbox, &mut session, &mut state);
         if state.ended() {
             break;
         }
@@ -528,8 +530,15 @@ fn serve_connection(
         if state.ended() {
             break;
         }
-        wake.wait(SWEEP);
+        // Only sleep on wake when neither direction made progress (read_incoming already waited SWEEP).
+        if !wrote && !read_any && outbox.queued() == 0 {
+            wake.wait(Duration::from_millis(10));
+        }
     }
+    log::info!(
+        "[wasm-net] io_pool_wasm serve_connection ended: {}",
+        state.left.as_deref().unwrap_or("Disconnected")
+    );
     // A kick's disconnect body goes out ahead of the shutdown, after what the
     // outbox still queued.
     if let Some(body) = state.kick.take() {
@@ -552,10 +561,11 @@ fn serve_connection(
 
 /// Frame and write the queued bodies (droppable sends first); the queue's end
 /// closes the connection after them (a disconnect is one of the queued bodies).
-fn serve_outbox(pipe: &mut Pipe, writer: &mut ConnWriter, outbox: &Arc<Outbox>, state: &mut Served) {
+fn serve_outbox(pipe: &mut Pipe, writer: &mut ConnWriter, outbox: &Arc<Outbox>, state: &mut Served) -> bool {
     let mut out = Vec::new();
+    let mut wrote = false;
     if state.ended() {
-        return;
+        return false;
     }
     // Droppable sends go first: they are small, and late is worthless;
     // vanilla's packets keep their own order.
@@ -563,31 +573,34 @@ fn serve_outbox(pipe: &mut Pipe, writer: &mut ConnWriter, outbox: &Arc<Outbox>, 
         out.clear();
         if super::conn::frame_body(writer, &Body::from(raw), &mut out).is_err() {
             state.end("frame failed");
-            return;
+            return wrote;
         }
         if write_failed(pipe, &out, state) {
-            return;
+            return wrote;
         }
+        wrote = true;
     }
     let (bodies, end) = outbox.take();
     if end == Some(End::Close) {
         state.end("Disconnected");
-        return;
+        return wrote;
     }
     let disconnecting = end == Some(End::Disconnect);
     for body in bodies {
         out.clear();
         if super::conn::frame_body(writer, &body.body, &mut out).is_err() {
             state.end("frame failed");
-            return;
+            return wrote;
         }
         if write_failed(pipe, &out, state) {
-            return;
+            return wrote;
         }
+        wrote = true;
     }
     if disconnecting {
         state.end("Disconnected");
     }
+    wrote
 }
 
 /// Write `out` to the pipe, all of it: false once written, true once the
@@ -642,44 +655,50 @@ fn read_incoming(
     outbox: &Arc<Outbox>,
     session: &mut Box<dyn Session>,
     state: &mut Served,
-) {
+) -> bool {
     let _ = outbox;
+    let mut read_any = false;
     loop {
         match reader.buffered() {
-            Ok(Some((id, payload))) => match session.packet(id, payload) {
-                Verdict::Go => {}
-                Verdict::Close(reason) => {
-                    state.end(reason);
-                    return;
+            Ok(Some((id, payload))) => {
+                read_any = true;
+                match session.packet(id, payload) {
+                    Verdict::Go => {}
+                    Verdict::Close(reason) => {
+                        state.end(reason);
+                        return read_any;
+                    }
+                    Verdict::Kick(reason, body) => {
+                        // The session is leaving for `reason`: say so first (the
+                        // shutdown's "Disconnected" must not override it), and the
+                        // disconnect body goes out just before the shutdown.
+                        state.end(reason);
+                        state.kick = Some(body);
+                        return read_any;
+                    }
                 }
-                Verdict::Kick(reason, body) => {
-                    // The session is leaving for `reason`: say so first (the
-                    // shutdown's "Disconnected" must not override it), and the
-                    // disconnect body goes out just before the shutdown.
-                    state.end(reason);
-                    state.kick = Some(body);
-                    return;
-                }
-            },
+            }
             Ok(None) => {}
             Err(e) => {
                 state.end(e.to_string());
-                return;
+                return read_any;
             }
         }
         match reader.read_from(pipe) {
             Ok(0) => {
                 state.end("Disconnected");
-                return;
+                return read_any;
             }
-            Ok(_) => {}
+            Ok(_) => {
+                read_any = true;
+            }
             Err(e) if e.kind() == ErrorKind::TimedOut || e.kind() == ErrorKind::WouldBlock => {
-                return;
+                return read_any;
             }
             Err(e) if e.kind() == ErrorKind::Interrupted => {}
             Err(e) => {
                 state.end(e.to_string());
-                return;
+                return read_any;
             }
         }
     }

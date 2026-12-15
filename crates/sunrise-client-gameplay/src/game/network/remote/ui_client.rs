@@ -60,6 +60,33 @@ impl crate::game::ClientGame<'_> {
                 // A failed presentation can also have registered widgets or narration.
                 begin_loading_screen();
             }
+            // Periodic diagnostic while LevelLoadingScreen stays up (>5s intervals)
+            {
+                use std::sync::atomic::{AtomicU64, Ordering};
+                static LAST_DIAG_MS: AtomicU64 = AtomicU64::new(0);
+                let now_ms = client_millis();
+                let prev = LAST_DIAG_MS.load(Ordering::Relaxed);
+                if now_ms.saturating_sub(prev) >= 5_000
+                    && LAST_DIAG_MS
+                        .compare_exchange(prev, now_ms, Ordering::Relaxed, Ordering::Relaxed)
+                        .is_ok()
+                {
+                    let int_stopped = self
+                        .client
+                        .integrated
+                        .as_ref()
+                        .map(|i| i.stopped());
+                    log::info!(
+                        "[wasm-load] remote_overlay: joined={} logged_in={} has_player={} state={} progress={:?} int_stopped={:?}",
+                        r.joined,
+                        r.logged_in,
+                        self.common.player.is_some(),
+                        r.level_load.debug_state(),
+                        progress,
+                        int_stopped,
+                    );
+                }
+            }
             self.draw_level_loading_background(batch, r.level_load.reason);
             let atlas = &self.client.gui.atlas;
             match self.client.integrated.as_ref().map(|i| i.load_view()) {
