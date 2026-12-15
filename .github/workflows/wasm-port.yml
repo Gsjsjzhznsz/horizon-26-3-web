@@ -61,10 +61,14 @@ jobs:
         env:
           AOT_TOKEN: ${{ secrets.AOT_TOKEN }}
         run: |
-          if [ -z "${AOT_TOKEN:-}" ]; then echo "no AOT_TOKEN secret; builtin mods stay core-only"; exit 0; fi
           set -e
-          curl -sfL -H "Authorization: Bearer $AOT_TOKEN" \
-            "https://api.github.com/repos/Gsjsjzhznsz/sunrise-aot-mods/tarball/main" -o /tmp/aot.tgz
+          if [ -n "${AOT_TOKEN:-}" ]; then
+            curl -sfL -H "Authorization: Bearer $AOT_TOKEN" \
+              "https://api.github.com/repos/Gsjsjzhznsz/sunrise-aot-mods/tarball/main" -o /tmp/aot.tgz
+          else
+            echo "no AOT_TOKEN secret; falling back to public sunrise-aot-mods archive"
+            curl -sfL "https://github.com/Gsjsjzhznsz/sunrise-aot-mods/archive/refs/heads/main.tar.gz" -o /tmp/aot.tgz
+          fi
           mkdir -p /tmp/aot && tar -xzf /tmp/aot.tgz -C /tmp/aot --strip-components=1
           SRC=/tmp/aot/bundle
           test -d "$SRC/mods" || { echo "bundle/mods missing; skip"; exit 0; }

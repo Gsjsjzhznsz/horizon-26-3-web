@@ -56,7 +56,7 @@ impl CorePresentation for ClientCorePresentation {
         // `Scope::spawn` panics on refusal); parse the model library beside
         // the assets only when a helper thread can actually start.
         std::thread::scope(|scope| {
-            let models = (parallel && sunrise_threads::worker_count() > 1).then(|| {
+            let models = (parallel && !cfg!(target_arch = "wasm32") && sunrise_threads::worker_count() > 1).then(|| {
                 scope.spawn(|| {
                     let _step = startup::step("core.models_parse");
                     sunrise_client::model_library::ParsedModels::load(resources.source())

@@ -629,7 +629,7 @@ pub unsafe fn canary_stamp(base: *mut u8, size: usize, align: usize, tid: u32) -
 /// 摘账：把该分配的环槽清掉（free 前调用，JS 扫描从此跳过这块）。
 unsafe fn canary_untrack(user: *mut u8) {
     let seq = canary_get_u64(user.sub(24)) as u32;
-    if seq == 0 || seq >= CANARY_SEQ.load(Ordering::Relaxed) {
+    if seq == 0 {
         return;
     }
     let idx = ((seq as usize).wrapping_sub(1)) % CANARY_RING_LEN;
@@ -762,7 +762,7 @@ pub fn canary_smash_report(
 fn canary_fmt_entry(buf: &mut [u8], e: &(usize, usize, u32, u32)) -> usize {
     let mut w = 0usize;
     w += put_bytes(buf, b"0x");
-    w += put_hex(buf, e.0 as u64);
+    w += put_hex(&mut buf[w..], e.0 as u64);
     w += put_bytes(&mut buf[w..], b"+");
     w += put_u64(&mut buf[w..], e.1 as u64);
     w += put_bytes(&mut buf[w..], b" tid=");

@@ -195,6 +195,15 @@ pub fn named_scope<'scope, T: Send + 'scope>(
     name: &str,
     f: impl FnOnce() -> T + Send + 'scope,
 ) -> ScopedStep<'scope, T> {
+    // SR_R24: wasm32 下所有 named_scope（含 resource_loader.rs 的 7 路 game_cpu.*）
+    // 一律内联执行，彻底消灭 scoped-join 挂死类（与 Step::spawn 同源）。
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (scope, name);
+        ScopedStep::Done(f())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
     #[cfg(any(test, feature = "test-support"))]
     let inherited = mod_api::testing::inherit_mods(move |_: &()| f());
     #[cfg(any(test, feature = "test-support"))]
@@ -234,6 +243,7 @@ pub fn named_scope<'scope, T: Send + 'scope>(
                 .expect("loader step closure lost after a refused spawn");
             ScopedStep::Done(f())
         }
+    }
     }
 }
 
