@@ -1426,16 +1426,16 @@ impl Loading {
             }
         }
         if self.menu.pending.is_some() {
-            // The engine's own world-entry screen (wordmark, heading, stage,
-            // bar, console lines), not the vanilla Mojang Studios overlay:
-            // the user watches the load happen.
-            sunrise_client::ui_theme::draw_world_loading(
+            // 使用游戏原生 Rust 世界加载界面（menu_background + level_loading::draw_progress），
+            // 与后续 LevelLoadingScreen（方块区块进度图 + 绿色进度条）无缝衔接，
+            // 既不显示 Mojang 红屏，也不用 r22 自绘的黑底日志屏。
+            let (w, h) = (batch.width, batch.height);
+            sunrise_client::ui::menu_background(batch, &gui.atlas, 0.0, 0.0, w, h, false);
+            sunrise_client::level_loading::draw_progress(
                 batch,
                 &gui.atlas,
-                self.menu.pending_heading(),
                 self.progress.line(),
                 self.progress.fraction(),
-                &logs,
             );
             let (bars, lines) = super::startup_progress::shown();
             sunrise_client::level_loading::draw_mod_progress(batch, &gui.atlas, &bars, &lines);
