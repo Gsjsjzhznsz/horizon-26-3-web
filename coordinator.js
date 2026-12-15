@@ -247,16 +247,16 @@ function dumpLockLog() {
   if (!lockLogAddr || !mem) return;
   try {
     const ring = new Uint32Array(mem.buffer, lockLogAddr, 128);
-    const parts = [];
-    for (let i = 64; i >= 1; i--) {
-      const idx = (i - 1) * 2;
+    const items = [];
+    for (let i = 0; i < 64; i++) {
+      const idx = i * 2;
       const seq = ring[idx + 1];
       if (!seq) continue;
       const te = ring[idx];
-      const tid = te >>> 8, ev = te & 0xff;
-      parts.push(`#${seq} w${tid}:${LOCK_EV_NAMES[ev] || 'ev' + ev}`);
-      if (parts.length >= 20) break;
+      items.push({ seq, tid: te >>> 8, ev: te & 0xff });
     }
+    items.sort((a, b) => b.seq - a.seq);
+    const parts = items.slice(0, 20).map((it) => `#${it.seq} w${it.tid}:${LOCK_EV_NAMES[it.ev] || 'ev' + it.ev}`);
     relay(`[壳·协调] 锁事件倒放：${parts.join(' -> ')}`);
   } catch { /* 尽力而为 */ }
 }

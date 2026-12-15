@@ -21,9 +21,9 @@
     // Sunrise 注册表：sunrise-aot-mods（本仓库 AOT 构建的内置模组 + 内容模组镜像）优先，
     // 同源镜像零 CORS；raw / jsdelivr 直连备用；上游 sunrise-org 兜底。
     const SUN_REG_URLS = [
-        "market/registry/index.json",
-        "https://raw.githubusercontent.com/Gsjsjzhznsz/sunrise-aot-mods/main/registry/index.json",
         "https://cdn.jsdelivr.net/gh/Gsjsjzhznsz/sunrise-aot-mods@main/registry/index.json",
+        "https://raw.githubusercontent.com/Gsjsjzhznsz/sunrise-aot-mods/main/registry/index.json",
+        "market/registry/index.json",
         "https://sunrise-org.github.io/sunrise-mods/v2/index.json",
     ];
     const MK_REG_URLS = [
@@ -206,7 +206,9 @@
                 });
             }
             const btn = $("sr-mk-instbtn");
-            if (btn) btn.textContent = "已装(" + (installedPacks.length + installedMods.length) + ")";
+            const smodIds = new Set(installedMods.map((nm) => nm.replace(/\.smod$/i, "").toLowerCase()));
+            const builtinOn = Object.keys(installedModIds).filter((id) => installedModIds[id] === true && !smodIds.has(id.toLowerCase())).length;
+            if (btn) btn.textContent = "已装(" + (installedPacks.length + installedMods.length + builtinOn) + ")";
         } catch (e) { console.warn("[商店] 已装列表读取失败", e); }
     }
 
@@ -703,9 +705,29 @@
             });
             return;
         }
-        if (!installedMods.length) {
-            list.innerHTML = '<div class="sr-mk-note">还没有已安装的模组:在浏览页点“安装”,或用“装本地.smod/.hmod”。装完点“重启游戏”生效。</div>';
+        const smodIds = new Set(installedMods.map((nm) => nm.replace(/\.smod$/i, "").toLowerCase()));
+        const builtinIds = Object.keys(installedModIds)
+            .filter((id) => installedModIds[id] === true && !smodIds.has(id.toLowerCase()))
+            .sort();
+        if (!installedMods.length && !builtinIds.length) {
+            list.innerHTML = '<div class="sr-mk-note">还没有已安装的模组:在浏览页点“安装/启用”,或用“装本地.smod/.hmod”。装完点“重启游戏”生效。</div>';
         }
+        builtinIds.forEach((id) => {
+            const row = document.createElement("div");
+            row.className = "sr-mk-item";
+            const body = document.createElement("div");
+            body.style.flex = "1";
+            body.innerHTML = '<div class="sr-mk-name">' + esc(id) + '<span class="sr-mk-badge">内置已启用</span></div>' +
+                '<div class="sr-mk-sub">AOT 内置模组（' + esc(F.dirs.modsList) + '）</div>';
+            const off = mkBtn("停用", () => {
+                F.disable(id).then(() => {
+                    toast("已停用内置模组 " + id + ":重启游戏生效");
+                    refreshInstalled().then(renderInstalled);
+                }).catch((e) => toast("停用失败:" + e));
+            });
+            row.appendChild(body); row.appendChild(off);
+            list.appendChild(row);
+        });
         installedMods.forEach((nm) => {
             const row = document.createElement("div");
             row.className = "sr-mk-item";
@@ -801,8 +823,11 @@
             const body = document.createElement("div");
             body.style.flex = "1";
             body.style.minWidth = "0";
-            const inst = installedMods.some((nm) => nm.toLowerCase().indexOf(String(e.modid || e.slug).toLowerCase()) === 0);
-            body.innerHTML = '<div class="sr-mk-name">' + esc(e.name) + (inst ? '<span class="sr-mk-badge">已装</span>' : "") +
+            const idKey = String(e.modid || e.slug || "");
+            const inst = installedMods.some((nm) => nm.toLowerCase().indexOf(idKey.toLowerCase()) === 0);
+            const builtinOn = e.delivery === "builtin" && (installedModIds[idKey] === true || installedModIds[String(e.slug || "")] === true);
+            const badge = inst ? '<span class="sr-mk-badge">已装</span>' : (builtinOn ? '<span class="sr-mk-badge">已启用</span>' : "");
+            body.innerHTML = '<div class="sr-mk-name">' + esc(e.name) + badge +
                 '</div><div class="sr-mk-sub">' + esc(e.author || "") + (e.author ? " · " : "") + esc(e.desc || "") + '</div>';
             row.appendChild(body);
             row.addEventListener("click", () => openModDetail(e));
