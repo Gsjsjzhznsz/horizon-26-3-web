@@ -26,25 +26,45 @@
       <div class="tag" id="memTag">-- MB</div>
       <button class="tag tag-btn" id="logBtn" type="button">日志</button>
     </div>
-    <div class="tag-group">
+    <div class="tag-group topbar-center">
+      <button class="tag tag-btn ctrl-inline" data-sr-tap="KeyT" type="button" title="聊天">聊天</button>
+      <button class="tag tag-btn ctrl-inline" data-sr-tap="F5" type="button" title="切换视角">视角</button>
       <button class="tag tag-btn" id="fsBtn" type="button">全屏</button>
       <button class="tag tag-btn" id="marketBtn" type="button">商店</button>
       <button class="tag tag-btn" id="menuBtn" type="button">菜单</button>
     </div>
   </div>
 
-  <!-- 左下：虚拟摇杆（ui.js：pointerId 跟踪 + touch-action:none，多指安全） -->
+  <!-- 左下：基岩版新触控虚拟摇杆（上推超过 85% 自动疾跑） -->
   <div id="joy" class="ctrl">
-    <div id="joy-base"><div id="joy-knob"></div></div>
+    <div id="joy-base">
+      <div class="joy-sprint-arc" aria-hidden="true">▲ 疾跑</div>
+      <div id="joy-knob"></div>
+    </div>
   </div>
 
-  <!-- 右下：动作键（data-sr-key=按住；data-sr-tap=点按；data-sr-mouse=鼠标键按住） -->
+  <!-- 右下：基岩版新触控动作键（潜行为点按切换，配合 Pojav 滑屏视角/轻点放置/长按挖掘） -->
   <div id="actions">
-    <button class="act" data-sr-tap="KeyE" type="button">背包</button>
-    <button class="act" data-sr-mouse="0" type="button">挖掘</button>
-    <button class="act" data-sr-key="ShiftLeft" type="button">潜行</button>
-    <button class="act" data-sr-mouse="2" type="button">使用</button>
-    <button class="act act-jump" data-sr-key="Space" type="button">跳跃</button>
+    <button class="act act-inv" data-sr-tap="KeyE" type="button" aria-label="背包">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14v11H5V7zm3-3h8v3H8V4zm2 7v2h4v-2h-4z"/></svg>
+      <span>背包</span>
+    </button>
+    <button class="act act-mine" data-sr-mouse="0" type="button" aria-label="挖掘">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.7 3.3l6 6-1.4 1.4-2.3-2.3-9.3 9.3-2.8-2.8 9.3-9.3-2.3-2.3 1.4-1.4zM4 20l3-1-2-2-1 3z"/></svg>
+      <span>挖掘</span>
+    </button>
+    <button class="act act-sneak" data-sr-toggle="ShiftLeft" type="button" aria-pressed="false" aria-label="潜行">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4a2.5 2.5 0 110 5 2.5 2.5 0 010-5zm-4 7h8l1 5h-2.5l-.8-3h-3.4l-.8 3H7l1-5zm2 6h4v3h-4v-3z"/></svg>
+      <span>潜行</span>
+    </button>
+    <button class="act act-use" data-sr-mouse="2" type="button" aria-label="使用">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2L3 7v10l9 5 9-5V7l-9-5zm0 2.3L18.5 8 12 11.7 5.5 8 12 4.3zM5 9.8l6 3.4v6.5l-6-3.4V9.8zm14 0v6.5l-6 3.4v-6.5l6-3.4z"/></svg>
+      <span>使用</span>
+    </button>
+    <button class="act act-jump" data-sr-key="Space" type="button" aria-label="跳跃">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l-7 8h4.5v8h5v-8H19l-7-8z"/></svg>
+      <span>跳跃</span>
+    </button>
   </div>
 </div>
 
