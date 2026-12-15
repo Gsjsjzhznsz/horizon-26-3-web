@@ -2048,7 +2048,26 @@ impl crate::game::ClientGame<'_> {
                     {
                         log::warn!("Sunrise: {e}");
                     }
+                    #[cfg(target_arch = "wasm32")]
+                    let wasm_trace_frame = {
+                        use std::sync::atomic::{AtomicU32, Ordering};
+                        static TRACE_FRAMES: AtomicU32 = AtomicU32::new(0);
+                        if crate::game::WASM_WORLD_ENTERED.load(Ordering::Acquire) {
+                            let n = TRACE_FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
+                            if n <= 3 { Some(n) } else { None }
+                        } else {
+                            None
+                        }
+                    };
+                    #[cfg(target_arch = "wasm32")]
+                    if let Some(n) = wasm_trace_frame {
+                        eprintln!("[wasm-cli] 3D frame#{n} start (steps={steps})");
+                    }
                     self.client_tick_steps(steps, Some(event_loop))?;
+                    #[cfg(target_arch = "wasm32")]
+                    if let Some(n) = wasm_trace_frame {
+                        eprintln!("[wasm-cli] 3D frame#{n} after tick_steps");
+                    }
                     self.extras_frame(elapsed);
                     self.follow_retry()?;
                     self.apply_mouse_look();
@@ -2056,8 +2075,20 @@ impl crate::game::ClientGame<'_> {
                     self.tick_world_icon();
                     let ticked = Instant::now();
                     let limit = self.framerate_limit();
+                    #[cfg(target_arch = "wasm32")]
+                    if let Some(n) = wasm_trace_frame {
+                        eprintln!("[wasm-cli] 3D frame#{n} before render_and_flip (limit={limit})");
+                    }
                     let rendered = limit != 0 && self.render_and_flip(elapsed)?;
+                    #[cfg(target_arch = "wasm32")]
+                    if let Some(n) = wasm_trace_frame {
+                        eprintln!("[wasm-cli] 3D frame#{n} after render_and_flip (rendered={rendered})");
+                    }
                     self.native_frame_end()?;
+                    #[cfg(target_arch = "wasm32")]
+                    if let Some(n) = wasm_trace_frame {
+                        eprintln!("[wasm-cli] 3D frame#{n} done");
+                    }
                     // Drain once for both the raw flight and the slow-frame/capture route.
                     let frame_spans = if sunrise_level::spans::recording_here() {
                         sunrise_level::spans::take_raw()

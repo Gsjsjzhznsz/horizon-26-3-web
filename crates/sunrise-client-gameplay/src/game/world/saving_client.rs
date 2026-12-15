@@ -255,6 +255,11 @@ impl crate::game::ClientGame<'_> {
     /// saved icon is on the screen, grab the rendered frame once a second until
     /// the save has one. The Select World list shows it as the world's preview.
     pub(in crate::game::client_side) fn tick_world_icon(&mut self) {
+        // wasm32/WebGL2: Readbacks::start runs synchronous map_async + PollType::wait_indefinitely()
+        // on the browser main thread, which can deadlock or freeze Safari/iPadOS WebGL2 right after
+        // entering the 3D world. Skip automatic world icon screenshots on wasm32.
+        #[cfg(target_arch = "wasm32")]
+        return;
         // Its grab would take a sequence's frame.
         if self.client.screenshot_sequence.0.is_some() {
             return;

@@ -1508,3 +1508,6 @@ impl mod_api::AttachmentHost for ClientGame<'_> {
 
 #[cfg(all(feature = "client", any(test, feature = "test-support")))]
 pub use client_side::native_entity_refs;
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) static WASM_WORLD_ENTERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

@@ -1424,6 +1424,9 @@ pub fn join_thread(tid: u32) {
         return;
     }
     let slot = &SLOTS[tid as usize - 1];
+    let is_main = current_tid() == 0;
+    let join_start_ms: f64 = if is_main { now_ms() } else { 0.0 };
+    let mut main_spins: u32 = 0;
     loop {
         match slot.state.load(Ordering::Acquire) {
             SLOT_EXITED => {
@@ -1435,7 +1438,15 @@ pub fn join_thread(tid: u32) {
                 // SR_WASM_PATCH: browsers forbid Atomics.wait on the main
                 // thread (tid 0) -- spin-poll instead. Workers keep the real
                 // atomic wait (20ms poll).
-                if current_tid() == 0 {
+                if is_main {
+                    main_spins = main_spins.wrapping_add(1);
+                    if (main_spins & 0xFFFF) == 0 && (now_ms() - join_start_ms) >= 10_000.0 {
+                        panic!(
+                            "[w0-JOIN] main thread deadlocked joining w{} >10s (phase={})",
+                            tid,
+                            phase_of(tid)
+                        );
+                    }
                     #[cfg(target_arch = "wasm32")]
                     core::hint::spin_loop();
                     continue;

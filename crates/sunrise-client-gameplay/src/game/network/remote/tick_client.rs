@@ -177,12 +177,19 @@ impl crate::game::ClientGame<'_> {
             r.loaded_sent = true;
             self.send(S::PlayerLoaded(Empty));
         }
+        #[cfg(target_arch = "wasm32")]
+        eprintln!("[wasm-cli] PlayerLoaded sent");
         // LevelLoadingScreen.onClose.
         self.say_system_now(&sunrise_game_data::text::Text::translate(
             "narrator.ready_to_play",
             &[],
         ));
         self.capture_loaded_world();
+        #[cfg(target_arch = "wasm32")]
+        {
+            crate::game::WASM_WORLD_ENTERED.store(true, std::sync::atomic::Ordering::Release);
+            eprintln!("[wasm-cli] capture_loaded_world done");
+        }
     }
     /// `LocalPlayer.tick`'s `Player.tick` work: input, riding, motion and
     /// sleep, and the input `sendChanges` sends for it (`None`: nothing ticked).

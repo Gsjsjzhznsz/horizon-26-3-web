@@ -270,7 +270,7 @@ function seedStr(g, s) {
 }
 
 // boot 内容版本戳（= fetchBootTar URL 的 ?v=6eee34e7134a1ef0）。boot 更新（字形页/资产/清单变更）时它变化。
-const BOOT_STAMP = '52094e409ec8331b';
+const BOOT_STAMP = '687f98b780156340';
 
 async function fetchBootTar() {
   try {
