@@ -203,6 +203,10 @@ impl Loading {
             eprintln!("[wasm-gpu] spawning async Opened::for_window (WebGPU preferred, WebGL2 fallback)");
             wasm_bindgen_futures::spawn_local(async move {
                 let res = sunrise_client::gfx::Opened::for_window(&win_for_open, offscreen, api, 1).await;
+                match &res {
+                    Ok(_) => eprintln!("[wasm-gpu] Opened::for_window succeeded"),
+                    Err(e) => eprintln!("[wasm-gpu] Opened::for_window FAILED: {e}"),
+                }
                 WASM_PENDING_OPENED.with(|slot| *slot.borrow_mut() = Some(res));
                 win_for_open.request_redraw();
             });
@@ -334,7 +338,9 @@ impl Loading {
             let ready = WASM_PENDING_OPENED.with(|slot| slot.borrow_mut().take());
             match ready {
                 None => {
-                    event_loop.set_control_flow(ControlFlow::Wait);
+                    event_loop.set_control_flow(ControlFlow::WaitUntil(
+                        Instant::now() + std::time::Duration::from_millis(50),
+                    ));
                     return;
                 }
                 Some(Ok(opened)) => {
@@ -354,9 +360,11 @@ impl Loading {
                                     r.device.limits().max_texture_dimension_2d,
                                     Ordering::Relaxed,
                                 );
+                                eprintln!("[wasm-gpu] loading renderer ready, entering draw loop");
                                 self.renderer = Some(r);
                             }
                             Err(e) => {
+                                eprintln!("[wasm-gpu] loading_renderer_with_device FAILED: {e}");
                                 self.error = Some(e);
                                 event_loop.exit();
                                 return;
@@ -365,6 +373,7 @@ impl Loading {
                     }
                 }
                 Some(Err(e)) => {
+                    eprintln!("[wasm-gpu] fatal open error: {e}");
                     self.error = Some(e);
                     event_loop.exit();
                     return;

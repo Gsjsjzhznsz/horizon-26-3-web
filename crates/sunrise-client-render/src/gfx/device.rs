@@ -408,9 +408,15 @@ async fn open_device_with(
         if attempt > 0 {
             log::warn!("Sunrise renderer: trying {name} ({})", failures.join("; "));
         }
+        #[cfg(target_arch = "wasm32")]
+        eprintln!("[wasm-gpu] trying backend {name} (allow_cpu={allow_cpu})...");
         match open_with_retry(backends, window, offscreen, layers, allow_cpu).await {
             Ok(opened) => return Ok(opened),
-            Err(e) => failures.push(e),
+            Err(e) => {
+                #[cfg(target_arch = "wasm32")]
+                eprintln!("[wasm-gpu] backend {name} failed: {e}");
+                failures.push(e);
+            }
         }
     }
     Err(format!("{NO_GPU_DRIVER} ({})", failures.join("; ")).into())
@@ -599,25 +605,54 @@ async fn surface_and_adapter(
     window: &Arc<Window>,
     offscreen: bool,
 ) -> std::result::Result<(Option<wgpu::Surface<'static>>, wgpu::Adapter), NoDevice> {
-    let surface = if offscreen {
-        None
-    } else {
-        Some(
-            instance
-                .create_surface(window.clone())
-                .map_err(|e| NoDevice::Failed(e.to_string()))?,
-        )
-    };
-    let adapter = instance
-        .request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: surface.as_ref(),
-            force_fallback_adapter: false,
-            ..Default::default()
-        })
-        .await
-        .map_err(|e| NoDevice::NoAdapter(e.to_string()))?;
-    Ok((surface, adapter))
+    #[cfg(target_arch = "wasm32")]
+    {
+        // On the web, calling create_surface(canvas) locks the HTMLCanvasElement's
+        // context type ("webgpu" vs "webgl2") permanently. Probe request_adapter
+        // first without a surface so an unavailable WebGPU backend never poisons
+        // the canvas before falling back to WebGL2.
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: None,
+                force_fallback_adapter: false,
+                ..Default::default()
+            })
+            .await
+            .map_err(|e| NoDevice::NoAdapter(e.to_string()))?;
+        let surface = if offscreen {
+            None
+        } else {
+            Some(
+                instance
+                    .create_surface(window.clone())
+                    .map_err(|e| NoDevice::Failed(e.to_string()))?,
+            )
+        };
+        return Ok((surface, adapter));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let surface = if offscreen {
+            None
+        } else {
+            Some(
+                instance
+                    .create_surface(window.clone())
+                    .map_err(|e| NoDevice::Failed(e.to_string()))?,
+            )
+        };
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: surface.as_ref(),
+                force_fallback_adapter: false,
+                ..Default::default()
+            })
+            .await
+            .map_err(|e| NoDevice::NoAdapter(e.to_string()))?;
+        Ok((surface, adapter))
+    }
 }
 /// The DirectX 12 instance, surface and adapter with DXC for the integrated
 /// GPU `fxc` (`gfx/dx12_compiler.rs`), `open` making the instance; `None`, with

@@ -123,7 +123,22 @@ pub(super) async fn open_adapter(
     }
     describe_adapter(adapter);
     let info = adapter.get_info();
-    let limits = adapter.limits();
+    let limits = {
+        #[cfg(target_arch = "wasm32")]
+        {
+            if info.backend == wgpu::Backend::BrowserWebGpu {
+                wgpu::Limits::default()
+                    .using_resolution(adapter.limits())
+                    .using_alignment(adapter.limits())
+            } else {
+                adapter.limits()
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            adapter.limits()
+        }
+    };
     if let Err(e) = check_layers(adapter, layers) {
         return Err(AdapterFailure::Failed(format!("{name}: {e}")));
     }
