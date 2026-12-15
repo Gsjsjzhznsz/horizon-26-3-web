@@ -200,13 +200,15 @@ button { font: inherit; color: inherit; }
   position: absolute; z-index: 5;
   top: calc(8px + env(safe-area-inset-top)); left: 8px; right: 8px;
   display: none;               /* main.js initHud() 会置为 flex（内联） */
-  justify-content: space-between; gap: 8px; pointer-events: none;
+  justify-content: flex-start; align-items: center; gap: 10px; pointer-events: none;
 }
-.tag-group { display: flex; gap: 6px; flex-wrap: wrap; pointer-events: auto; }
+.tag-group { display: flex; gap: 5px; flex-wrap: wrap; pointer-events: auto; }
+.topbar-center { margin-left: auto; margin-right: auto; }
 .tag {
-  background: var(--hud-bg); border: 2px solid var(--edge);
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.12);
-  padding: 4px 10px; font-size: 12px; color: var(--txt);
+  background: rgba(14, 18, 26, .62); border: 1.5px solid rgba(255,255,255,.22);
+  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+  border-radius: 6px;
+  padding: 4px 9px; font-size: 12px; color: var(--txt);
   pointer-events: auto; white-space: nowrap;
 }
 .tag-btn { cursor: pointer; }
@@ -215,50 +217,73 @@ button { font: inherit; color: inherit; }
 /* 触屏视角层：覆盖画布；仅粗指针设备启用（见文末可见性规则） */
 #look-layer { position: absolute; inset: 0; z-index: 1; touch-action: none; cursor: crosshair; }
 
-/* 左下虚拟摇杆 */
+/* 左下：基岩版新触控虚拟摇杆（半透明现代圆环 + 上推疾跑光弧） */
 #joy {
   position: absolute; z-index: 2;
-  left: calc(14px + env(safe-area-inset-left));
-  bottom: calc(14px + env(safe-area-inset-bottom));
-  width: 150px; height: 150px; touch-action: none;
+  left: calc(20px + env(safe-area-inset-left));
+  bottom: calc(22px + env(safe-area-inset-bottom));
+  width: 156px; height: 156px; touch-action: none;
 }
 #joy-base {
   position: absolute; inset: 0; border-radius: 50%;
-  border: 2px solid rgba(0,0,0,.85);
-  background-color: rgba(22, 26, 36, .55);
-  background-image: var(--stone-noise);
-  box-shadow: inset 0 2px 0 rgba(255,255,255,.10), 3px 3px 0 rgba(0,0,0,.35);
+  border: 2px solid rgba(255,255,255,.32);
+  background: radial-gradient(circle, rgba(255,255,255,.06) 0%, rgba(16,20,28,.38) 75%);
+  backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px);
+  box-shadow: inset 0 0 18px rgba(0,0,0,.25), 0 4px 14px rgba(0,0,0,.28);
+  transition: border-color .12s, box-shadow .12s;
 }
+#joy-base.sprinting {
+  border-color: rgba(244, 201, 93, .92);
+  box-shadow: inset 0 14px 20px -10px rgba(244,201,93,.45), 0 0 16px rgba(244,201,93,.35);
+}
+.joy-sprint-arc {
+  position: absolute; top: 5px; left: 50%; transform: translateX(-50%);
+  font-size: 10px; font-weight: 700; letter-spacing: .5px;
+  color: rgba(255,255,255,.45); pointer-events: none;
+}
+#joy-base.sprinting .joy-sprint-arc { color: #f4c95d; }
 #joy-knob {
   position: absolute; left: 50%; top: 50%;
-  width: 58px; height: 58px; margin: -29px 0 0 -29px; border-radius: 50%;
-  border: 2px solid var(--edge);
-  background-color: #6f6f6f;
-  background-image: var(--stone-noise), linear-gradient(180deg, #9a9a9a, #6f6f6f 55%, #565656);
-  box-shadow: inset 0 3px 0 rgba(255,255,255,.25), inset 0 -3px 0 rgba(0,0,0,.3), 3px 3px 0 rgba(0,0,0,.5);
+  width: 60px; height: 60px; margin: -30px 0 0 -30px; border-radius: 50%;
+  border: 2px solid rgba(255,255,255,.65);
+  background: radial-gradient(circle at 35% 30%, rgba(255,255,255,.55), rgba(180,190,210,.28));
+  box-shadow: 0 3px 10px rgba(0,0,0,.4);
   will-change: transform; pointer-events: none;
 }
 
-/* 右下动作键 */
+/* 右下：基岩版新触控动作键（毛玻璃圆键 + 图标 + 潜行切换高亮） */
 #actions {
   position: absolute; z-index: 2;
-  right: calc(14px + env(safe-area-inset-right));
-  bottom: calc(14px + env(safe-area-inset-bottom));
-  display: grid; grid-template-columns: 64px 64px; gap: 10px;
+  right: calc(20px + env(safe-area-inset-right));
+  bottom: calc(22px + env(safe-area-inset-bottom));
+  display: grid; grid-template-columns: 64px 72px; gap: 10px;
+  align-items: center; justify-items: center;
   touch-action: none;
 }
 .act {
-  width: 64px; height: 64px; border-radius: 50%; cursor: pointer;
-  border: 2px solid var(--edge);
-  color: var(--txt); font-size: 13px; font-weight: 700; text-shadow: 1px 1px 0 rgba(0,0,0,.9);
-  background-color: rgba(22, 26, 36, .62);
-  background-image: var(--stone-noise), linear-gradient(180deg, rgba(255,255,255,.10), rgba(0,0,0,.25));
-  box-shadow: inset 0 2px 0 rgba(255,255,255,.14), inset 0 -3px 0 rgba(0,0,0,.3), 3px 3px 0 rgba(0,0,0,.5);
+  width: 62px; height: 62px; border-radius: 50%; cursor: pointer;
+  border: 2px solid rgba(255,255,255,.34);
+  color: rgba(255,255,255,.92); font-size: 11px; font-weight: 700;
+  text-shadow: 0 1px 2px rgba(0,0,0,.85);
+  background: rgba(18, 22, 32, .44);
+  backdrop-filter: blur(5px); -webkit-backdrop-filter: blur(5px);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.18), 0 4px 12px rgba(0,0,0,.32);
   touch-action: none; outline: none;
-  display: flex; align-items: center; justify-content: center;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  transition: transform .08s, background-color .1s, border-color .1s;
 }
-.act:active { background-color: var(--gold); color: #000; text-shadow: none; transform: translateY(1px); }
-.act-jump { grid-column: 2; grid-row: 3; justify-self: end; align-self: end; width: 78px; height: 78px; font-size: 15px; }
+.act svg { width: 22px; height: 22px; fill: currentColor; pointer-events: none; }
+.act span { line-height: 1; pointer-events: none; }
+.act:active, .act.active {
+  background: rgba(244, 201, 93, .85); border-color: #fff; color: #111;
+  text-shadow: none; transform: scale(0.94);
+}
+.act.toggled {
+  background: rgba(94, 200, 120, .78); border-color: #d8ffdf; color: #081c0d;
+  text-shadow: none; box-shadow: 0 0 14px rgba(94, 200, 120, .55);
+}
+.act-jump { grid-column: 2; grid-row: 3; width: 76px; height: 76px; font-size: 12px; }
+.act-jump svg { width: 26px; height: 26px; }
 
 /* ── 全局日志控制台（深色等宽；main.js 与壳层都会写入）──────────────────── */
 #log {

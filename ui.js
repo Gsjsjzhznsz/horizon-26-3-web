@@ -353,16 +353,20 @@ let joyCx = 0, joyCy = 0, joyR = 44;
 
 function joyResetKnob() { if (joyKnob) joyKnob.style.transform = 'translate(0, 0)'; }
 
-/** 把摇杆向量转成 WASD 键盘态（死区随灵敏度反向缩放）+ window 'sr-move' */
+/** 把摇杆向量转成 WASD + 疾跑(ControlLeft) 键盘态（基岩版新触控上推疾跑）+ window 'sr-move' */
 function joyApply(vec) {
-  const dz = clamp(0.35 / settings.sens, 0.12, 0.6);
+  const dz = clamp(0.30 / settings.sens, 0.12, 0.55);
   const want = new Set();
   if (vec.y > dz) want.add('KeyW');
   if (vec.y < -dz) want.add('KeyS');
   if (vec.x < -dz) want.add('KeyA');
   if (vec.x > dz) want.add('KeyD');
   for (const code of JOY_KEYS) (want.has(code) ? keyDown : keyUp)(code);
-  window.dispatchEvent(new CustomEvent('sr-move', { detail: { x: vec.x, y: vec.y } }));
+  // 基岩版新触控：摇杆前推超过 85% 自动触发疾跑
+  const sprint = vec.y > 0.85 && Math.abs(vec.x) < 0.65;
+  (sprint ? keyDown : keyUp)('ControlLeft');
+  if (joyBase) joyBase.classList.toggle('sprinting', sprint);
+  window.dispatchEvent(new CustomEvent('sr-move', { detail: { x: vec.x, y: vec.y, sprint } }));
 }
 
 function bindJoystick() {
@@ -381,6 +385,8 @@ function bindJoystick() {
     if (e.pointerId !== state.joyId) return;
     state.joyId = null;
     joyResetKnob();
+  if (joyBase) joyBase.classList.remove('sprinting');
+  document.querySelectorAll('[data-sr-toggle].toggled').forEach((el) => { el.classList.remove('toggled'); el.setAttribute('aria-pressed', 'false'); });
     joyApply({ x: 0, y: 0 });
   };
 
@@ -402,7 +408,7 @@ function bindJoystick() {
   joy.addEventListener('contextmenu', (e) => e.preventDefault());
 }
 
-/* ── 按住型按键：data-sr-key（Space 跳跃 / ShiftLeft 潜行）── */
+/* ── 按住型按键：data-sr-key（Space 跳跃）── */
 function bindHoldKeyButtons() {
   document.querySelectorAll('[data-sr-key]').forEach((el) => {
     const code = el.dataset.srKey;
@@ -410,18 +416,33 @@ function bindHoldKeyButtons() {
       if (el.__srPid !== undefined) return;      // 多指安全：只认第一个
       el.__srPid = e.pointerId;
       try { el.setPointerCapture(e.pointerId); } catch { /* 忽略 */ }
+      el.classList.add('active');
       keyDown(code);
       e.preventDefault();
     };
     const up = (e) => {
       if (el.__srPid !== undefined && e.pointerId !== el.__srPid) return;
       el.__srPid = undefined;
+      el.classList.remove('active');
       keyUp(code);
     };
     el.addEventListener('pointerdown', down);
     el.addEventListener('pointerup', up);
     el.addEventListener('pointercancel', up);
     el.addEventListener('lostpointercapture', up);
+    el.addEventListener('contextmenu', (e) => e.preventDefault());
+  });
+
+  // 基岩版新触控：切换型按键（data-sr-toggle，如 ShiftLeft 潜行点按切换）
+  document.querySelectorAll('[data-sr-toggle]').forEach((el) => {
+    const code = el.dataset.srToggle;
+    el.addEventListener('pointerdown', (e) => {
+      const next = !el.classList.contains('toggled');
+      el.classList.toggle('toggled', next);
+      el.setAttribute('aria-pressed', String(next));
+      (next ? keyDown : keyUp)(code);
+      e.preventDefault();
+    });
     el.addEventListener('contextmenu', (e) => e.preventDefault());
   });
 }
@@ -482,6 +503,12 @@ function bindMouseButtons() {
  *  抬起 = pointerup（游戏内=挖掘停止；菜单=点击完成）
  *  游戏/菜单的判定读虚拟锁（SRInput.isLocked）：引擎 capture(true) →
  *  requestPointerLock（虚拟锁置位）；开菜单 capture(false) → exitPointerLock。 */
+/* ── PojavLauncher + 基岩版新触控视角手势 ──
+ *  游戏内（locked() == true）：
+ *    - 单指滑动（位移 > 10px）：纯旋转视角（绝不误触挖掘/放置）
+ *    - 短按轻点（< 240ms 且位移 <= 10px）：右键使用/放置方块（Pojav 习惯）
+ *    - 长按不滑动（>= 240ms 且位移 <= 10px）：左键持续挖掘/攻击，松手释放
+ *  菜单内（locked() == false）：直接点击 + 单指列表滚动。 */
 function bindLookLayer() {
   const look = $('look-layer');
   if (!look) return;
@@ -490,39 +517,80 @@ function bindLookLayer() {
     : (t, x, y, o) => canvas.dispatchEvent(new MouseEvent(t, { bubbles: true, clientX: x, clientY: y }));
   const wheel = IN ? IN.sendWheel.bind(IN) : () => {};
   const locked = () => (IN ? IN.isLocked() : !!document.pointerLockElement);
-  let id = null, lx = 0, ly = 0, accY = 0;
+
+  const DRAG_PX = 10;
+  const LONG_PRESS_MS = 240;
+  let id = null, sx = 0, sy = 0, lx = 0, ly = 0, accY = 0;
+  let downLocked = false, moved = false, mining = false, pressTimer = 0;
+
+  const clearPressTimer = () => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = 0; } };
 
   look.addEventListener('pointerdown', (e) => {
     if (id !== null) return;                     // 只跟踪第一根视角手指
-    id = e.pointerId; lx = e.clientX; ly = e.clientY; accY = 0;
+    id = e.pointerId;
+    sx = lx = e.clientX; sy = ly = e.clientY; accY = 0;
+    downLocked = locked();
+    moved = false;
+    mining = false;
+    clearPressTimer();
     try { look.setPointerCapture(e.pointerId); } catch { /* 忽略 */ }
-    // 按下即按住左键：菜单=选中控件，游戏内=开始挖掘/攻击（抬起=停止）。
-    send('pointerdown', e.clientX, e.clientY, { button: 0, buttons: 1 });
+
+    if (downLocked) {
+      // 游戏内：延迟 240ms 未滑动则进入 Pojav 长按挖掘模式
+      pressTimer = setTimeout(() => {
+        pressTimer = 0;
+        if (id !== null && !moved && locked()) {
+          mining = true;
+          emitMouse(0, true);
+        }
+      }, LONG_PRESS_MS);
+    } else {
+      // 菜单内：立即按下左键选中控件
+      send('pointerdown', e.clientX, e.clientY, { button: 0, buttons: 1 });
+    }
     e.preventDefault();
   });
+
   look.addEventListener('pointermove', (e) => {
     if (e.pointerId !== id || !canvas) return;
     const dx = e.clientX - lx, dy = e.clientY - ly;
     lx = e.clientX; ly = e.clientY;
-    if (locked()) {
+    if (!moved && Math.hypot(e.clientX - sx, e.clientY - sy) > DRAG_PX) {
+      moved = true;
+      clearPressTimer();
+    }
+    if (downLocked && locked()) {
       if (!dx && !dy) return;
-      // 视角：movementX/Y 是 winit DeviceEvent::MouseMotion 的唯一来源。
+      // 视角旋转：长按挖掘期间允许边挖边微调，普通滑屏纯转视角（buttons=0）
       send('pointermove', e.clientX, e.clientY, {
-        button: -1, buttons: 1,
-        movementX: dx * settings.sens, movementY: dy * settings.sens,
+        button: -1, buttons: mining ? 1 : 0,
+        movementX: dx * settings.sens * 1.15, movementY: dy * settings.sens * 1.15,
       });
-    } else {
-      // 菜单：光标跟随（引擎菜单靠 CursorMoved 定位控件）+ 单指滚动列表。
+    } else if (!downLocked) {
+      // 菜单：光标跟随 + 单指滚动列表
       send('pointermove', e.clientX, e.clientY, { button: -1, buttons: 0 });
       accY += dy;
       const rows = Math.trunc(accY / 34);        // 34px ≈ 一行（deltaMode=1）
       if (rows) { accY -= rows * 34; wheel(e.clientX, e.clientY, rows); }
     }
   });
+
   const end = (e) => {
     if (e.pointerId !== id) return;
     id = null;
-    send('pointerup', e.clientX, e.clientY, { button: 0, buttons: 0 });
+    clearPressTimer();
+    if (downLocked) {
+      if (mining) {
+        mining = false;
+        emitMouse(0, false);
+      } else if (!moved && locked() && e.type === 'pointerup') {
+        // Pojav 短按轻点：右键使用/放置方块
+        emitMouse(2, true);
+        setTimeout(() => emitMouse(2, false), 45);
+      }
+    } else {
+      send('pointerup', e.clientX, e.clientY, { button: 0, buttons: 0 });
+    }
   };
   look.addEventListener('pointerup', end);
   look.addEventListener('pointercancel', end);
