@@ -435,3 +435,23 @@ L3 六路 scoped 线程中某线程死亡/冻死在 malloc 内 → `std::thread:
 - **写爆者点名**：坏头文本 dump 已上线；下一份现场样本读出完整文本片段 → 逆查该文本来源（配置/清单/资源内容）→ 定位越界缓冲。
 - WorldRestLoader 裸 JoinHandle join（finish()）同类挂死风险（标题屏后台装载）——下轮统一内联或加超时。
 - 模组下载→加载端到端复测（装载恢复后 Mods 页可达性）、商店图片、AOT 278 模组第三次重派结果——均顺延待主链稳定后专项处理。
+
+
+## 第二十四–二十五轮（r24 / r25）：商店 412 模组全量上线 + 线程栈 Arena 自环腐蚀根因修复 + 内存分配器三态 Futex 重构
+
+### r24 优化与部署（commit 3c192220，CI 49523020757 成功；r23b+r24壳层已部署 gh-pages 4adf114）
+1. **消灭剩余 scoped-join 挂死类**：`named_scope`（`resource_load.rs`）与 `alongside_assets`（`resource_load_client.rs`）在 `wasm32` 下全内联，覆盖 `resource_loader.rs` 7 路 `game_cpu.*` 并发线程。
+2. **商店与模组生态打通**：`market.js` 调整 `SUN_REG_URLS` 优先拉取 `sunrise-aot-mods`（412 模组 + 图标，CORS/CORP 已实测通过），本地 `market/registry/index.json` 同步 412 条目录与图标兜底；补齐内置模组在浏览页和“已装”标签页的启用/停用管理；`wasm-port.yml` 支持无 `AOT_TOKEN` 时公开回退拉取 AOT 模组包。
+3. **壳层与取证修复**：清理 `main.js` 的双重版本戳污染；`coordinator.js` 锁事件倒放改为按 `seq` 降序排序；`pal_abi.rs` 修复 `canary_fmt_entry` 覆盖 `"0x"` 前缀与 `canary_untrack` `u32` 回绕误判。
+
+### r25 内存管理机制根因修复与性能重构（本轮核心突破）
+1. **【致命根因修复】线程栈 Arena Treiber 自由表自环导致双线程共享同一 8 MiB 栈**（`pal_abi.rs: push_reserved_block`）：
+   - 原代码 `(block as *mut u64).write_volatile(packed)` 把新头 `packed`（指向 `block` 自身）写进 `*block` 而非旧链表头 `cur`。
+   - 首个 8 MiB worker 线程 join 归还栈块后，自由表立刻变成 `head -> block -> block` 自环：其余 19 块栈永久泄漏，后续所有并发 worker 均拿到**同一块 8 MiB 栈**互相覆写栈帧与 `String`/`Vec` 头——直接解释此前多轮神秘的 `canary-SMASH`（文本覆写堆头）、`dlmalloc` 断言 abort 与 `worker w4` 异常退出。
+   - 修复为写入旧头 `cur`，`ver` 改 `wrapping_add(1)`，预留块数扩至 24 块（192 MiB 惰性虚拟地址）；`join_thread` 的 `dlmalloc` 回退分支同步补齐栈地板护栏扫描，`sr_thread_entry` 退出时立即 `memory_atomic_notify` 唤醒 join 等待方（消除 20ms 轮询延迟）。
+2. **分配器锁升级三态 Futex（0/1/2）+ 修复 owner 竞态**（`patch-std.py`）：
+   - 无竞争快路径 `CAS(0->1)` 零 `notify`；有竞争时 `swap(2)` 并在 2 上 `wait32`；`DropLock::drop` 先清 `owner` 镜像（修复此前先放锁后清镜像导致抹掉下一持有者成幽灵持有者的竞态）再 `swap(0)`，仅旧值为 2 时 `memory_atomic_notify(1)` 瞬时唤醒（消除此前无 `notify` 导致的每次竞争必等 1ms 超时）。紧急释放后 `notify(u32::MAX)` 立即唤醒全员。
+3. **消除分配路径 >99% 的 WASM→JS 边界跨越**（`pal_abi.rs: alloc_trace_enter`）：
+   - 原逻辑每次 `malloc`/`free` 调两次 `now_ms()`（JS import）；改为仅 `>=64KiB` 大分配或每 256 次采样一次 `now_ms()`，相位/在途字节/存活水位仍全量纯原子更新。
+4. **`realloc` 同大小零锁快路径 + `sr_seed_alloc/free` 零长防 UB**：
+   - `new_size == layout.size()` 直接返回 `ptr`；`sr_seed_alloc(0)` 与 `sr_seed_free(null, 0)` 安全返回不触发 Rust `GlobalAlloc` UB。

@@ -195,6 +195,9 @@ pub extern "C" fn sr_env_cwd(p: *const u8, plen: u32) -> i32 {
 /// seeding export. Backed by the global allocator (which grows linear memory).
 #[unsafe(export_name = "sr_seed_alloc")]
 pub extern "C" fn sr_seed_alloc(len: u32) -> *mut u8 {
+    if len == 0 {
+        return core::ptr::null_mut();
+    }
     unsafe { crate::alloc::alloc(crate::alloc::Layout::from_size_align(len as usize, 16).unwrap()) }
 }
 
@@ -202,6 +205,9 @@ pub extern "C" fn sr_seed_alloc(len: u32) -> *mut u8 {
 /// `size` must match what was allocated (4-byte length prefix + payload for dump).
 #[unsafe(export_name = "sr_seed_free")]
 pub extern "C" fn sr_seed_free(ptr: *mut u8, size: u32) {
+    if ptr.is_null() || size == 0 {
+        return;
+    }
     unsafe {
         crate::alloc::dealloc(
             ptr,
@@ -232,7 +238,7 @@ pub extern "C" fn sr_seed_free(ptr: *mut u8, size: u32) {
 // back to the old dlmalloc path rather than failing the spawn.
 
 pub const RESERVED_STACK_BLOCK: usize = 8 << 20; // matches GAME_THREAD_STACK_BYTES
-pub const RESERVED_STACK_COUNT: usize = 20;
+pub const RESERVED_STACK_COUNT: usize = 24;
 const RESERVED_ARENA_BYTES: usize = RESERVED_STACK_BLOCK * RESERVED_STACK_COUNT;
 
 static RESERVED_ARENA_BASE: AtomicUsize = AtomicUsize::new(0);
@@ -295,9 +301,13 @@ unsafe fn push_reserved_block(block: *mut u8) {
     let blk = block as usize as u64;
     loop {
         let cur = RESERVED_FREE_HEAD.load(Ordering::Acquire);
-        let ver = (cur >> 32) + 1;
+        let ver = (cur >> 32).wrapping_add(1);
         let packed = (ver << 32) | blk;
-        unsafe { (block as *mut u64).write_volatile(packed) };
+        // SR_R25 根因修复：*block 必须存旧链表头 `cur`，绝不能写 `packed`！
+        // 原代码写 `packed` 会把自由表变成自环（head->block->block），不仅泄漏
+        // 其余 19 块 8MiB 栈，还会把同一块 8MiB 栈并发分给多个活体 worker 线程
+        // 导致双线程互踩栈帧与 String/Vec 头覆写（canary-SMASH / dlmalloc abort 根因）。
+        unsafe { (block as *mut u64).write_volatile(cur) };
         if RESERVED_FREE_HEAD
             .compare_exchange_weak(cur, packed, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
@@ -901,10 +911,16 @@ fn trace_slot(tid: u32) -> usize {
 }
 
 pub fn alloc_trace_enter(tid: u32, size: usize) {
-    let t0 = now_ms() as u64;
     let s = trace_slot(tid);
-    ALLOC_INFLIGHT_SIZE[s].store(size as u64, Ordering::Relaxed);
-    ALLOC_INFLIGHT_MS[s].store(t0, Ordering::Release);
+    // SR_R25: 仅对 >=64KiB 大分配或每 256 次采样一次 now_ms()，消除每次
+    // malloc/free 两次跨 WASM->JS 边界调用的性能开销；相位/在途字节/计数
+    // 仍全量纯原子更新，零诊断盲区。
+    let ml = tel(2, tid).load(Ordering::Relaxed);
+    if size >= 65536 || (ml & 0xFF) == 0 {
+        let t0 = now_ms() as u64;
+        ALLOC_INFLIGHT_SIZE[s].store(size as u64, Ordering::Relaxed);
+        ALLOC_INFLIGHT_MS[s].store(t0, Ordering::Release);
+    }
     // SR_R20: 在途大小进遥测表第 4 列（u32 截断不影响诊断——超过 4GiB 的
     // 请求本身就说明问题；4GiB 上限内的请求原样可见）。
     tel_inflight(tid).store(size.min(u32::MAX as usize) as u32, Ordering::Relaxed);
@@ -1306,6 +1322,13 @@ pub extern "C" fn sr_thread_entry(tid: u32) {
     f();
     phase_set(tid, PH_EXITED); // SR_R18: 线程体结束
     SLOTS[tid as usize - 1].state.store(SLOT_EXITED, Ordering::Release);
+    #[cfg(target_arch = "wasm32")]
+    unsafe {
+        core::arch::wasm32::memory_atomic_notify(
+            SLOTS[tid as usize - 1].state.as_ptr().cast::<u32>(),
+            1,
+        );
+    }
 }
 
 /// Block until the given thread has exited, then recycle its slot.
@@ -1333,6 +1356,10 @@ pub fn join_thread(tid: u32) {
                         }
                         unsafe { push_reserved_block(real) };
                     } else {
+                        let bad = unsafe { scan_stack_guard(real) };
+                        if bad != usize::MAX {
+                            stack_guard_report(tid, real, bad);
+                        }
                         unsafe {
                             crate::alloc::dealloc(
                                 real,

@@ -227,6 +227,9 @@ pub unsafe fn realloc(ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 
 }''',
      '''#[inline]
 pub unsafe fn realloc(ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+    if new_size == layout.size() {
+        return ptr;
+    }
     // SR_WASM_PATCH: liveness trace.
     let tid = crate::sys::pal::wasm::abi::current_tid();
     crate::sys::pal::wasm::abi::alloc_trace_enter(tid, new_size);
@@ -372,8 +375,16 @@ mod lock {
         // 持有时长下界）——锁路径零 JS 调用。r23a 把 now_ms 嵌进 set_owner，
         // 瞬态窗口拉宽后巡视误拆刚拿锁的线程，线上 emerg 290 次/100s。
         let mut owner_watch: Option<(u32, u32)> = None;
+        // SR_R25: 三态 futex 锁（0=空闲 1=持锁无等待者 2=持锁有等待者）：
+        // 无竞争快路径 CAS(0->1) 零 notify；有竞争时 swap(2) 并在 2 上 wait，
+        // Drop 时仅当旧值==2 才 memory_atomic_notify 瞬时唤醒（消除 1ms 轮询迟滞）。
+        if LOCKED.compare_exchange(0, 1, Acquire, crate::sync::atomic::Ordering::Relaxed).is_ok() {
+            crate::sys::pal::wasm::abi::set_alloc_lock_owner(tid);
+            crate::sys::pal::wasm::abi::lock_log_event(tid, 1);
+            return DropLock;
+        }
         loop {
-            if LOCKED.swap(1, Acquire) == 0 {
+            if LOCKED.swap(2, Acquire) == 0 {
                 crate::sys::pal::wasm::abi::set_alloc_lock_owner(tid);
                 crate::sys::pal::wasm::abi::lock_log_event(tid, 1); // SR_R21F
                 if marked {
@@ -418,8 +429,14 @@ mod lock {
                         crate::sys::pal::wasm::abi::report_lock_emerg(owner, held as u64, 1);
                         crate::sys::pal::wasm::abi::emergency_release_bump();
                         crate::sys::pal::wasm::abi::lock_log_event(owner, 4);
-                        LOCKED.swap(0, Release);
                         crate::sys::pal::wasm::abi::set_alloc_lock_owner(0xFFFF_FFFF);
+                        LOCKED.swap(0, Release);
+                        unsafe {
+                            core::arch::wasm32::memory_atomic_notify(
+                                core::ptr::addr_of!(LOCKED) as *mut u32,
+                                u32::MAX,
+                            );
+                        }
                         owner_watch = None;
                     } else if oph == 3 && held > 45_000 {
                         // SR_R23: 持有者活着但冻死在 dlmalloc 内（自由表死循环
@@ -429,8 +446,14 @@ mod lock {
                         crate::sys::pal::wasm::abi::report_lock_emerg(owner, held as u64, 2);
                         crate::sys::pal::wasm::abi::emergency_release_bump();
                         crate::sys::pal::wasm::abi::lock_log_event(owner, 4);
-                        LOCKED.swap(0, Release);
                         crate::sys::pal::wasm::abi::set_alloc_lock_owner(0xFFFF_FFFF);
+                        LOCKED.swap(0, Release);
+                        unsafe {
+                            core::arch::wasm32::memory_atomic_notify(
+                                core::ptr::addr_of!(LOCKED) as *mut u32,
+                                u32::MAX,
+                            );
+                        }
                         owner_watch = None;
                     }
                 } else {
@@ -446,8 +469,14 @@ mod lock {
                                 );
                                 crate::sys::pal::wasm::abi::emergency_release_bump();
                                 crate::sys::pal::wasm::abi::lock_log_event(owner, 4);
-                                LOCKED.swap(0, Release);
                                 crate::sys::pal::wasm::abi::set_alloc_lock_owner(0xFFFF_FFFF);
+                                LOCKED.swap(0, Release);
+                                unsafe {
+                                    core::arch::wasm32::memory_atomic_notify(
+                                        core::ptr::addr_of!(LOCKED) as *mut u32,
+                                        u32::MAX,
+                                    );
+                                }
                                 ghost_since = None;
                             }
                         }
@@ -459,7 +488,7 @@ mod lock {
                 unsafe {
                     core::arch::wasm32::memory_atomic_wait32(
                         core::ptr::addr_of!(LOCKED) as *mut i32,
-                        1,
+                        2,
                         1_000_000,
                     );
                 }
@@ -473,11 +502,21 @@ mod lock {
             debug_assert_eq!(r, 1);''',
      '''    impl Drop for DropLock {
         fn drop(&mut self) {
-            let r = LOCKED.swap(0, Release);
+            // SR_R25: 必须在释放 LOCKED 之前清除 owner 镜像，避免竞态抹掉下一持有者
+            // 造成幽灵持有者；若旧值为 2（有等待者），立即 notify 唤醒。
             crate::sys::pal::wasm::abi::lock_log_event(
                 crate::sys::pal::wasm::abi::current_tid(), 2); // SR_R21F
             crate::sys::pal::wasm::abi::set_alloc_lock_owner(0xFFFF_FFFF);
-            debug_assert_eq!(r, 1);'''),
+            let r = LOCKED.swap(0, Release);
+            if r == 2 {
+                unsafe {
+                    core::arch::wasm32::memory_atomic_notify(
+                        core::ptr::addr_of!(LOCKED) as *mut u32,
+                        1,
+                    );
+                }
+            }
+            debug_assert!(r == 1 || r == 2);'''),
 ]
 
 
