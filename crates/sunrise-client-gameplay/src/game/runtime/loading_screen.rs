@@ -2,6 +2,8 @@
 //! takes over (`App`), and the checks a start makes first: missing or damaged prepared files,
 //! an unclean last exit, a fullscreen the window system could not show.
 use super::*;
+#[cfg(target_arch = "wasm32")]
+use crate::game::loading_window::loading_renderer_with_device;
 #[cfg(feature = "client")]
 use crate::game::client_side::{
     launch_options_client::is_client_start, resource_tables_client::UiResources,
@@ -645,6 +647,6 @@ use sunrise_gameplay_common::game::native_hooks::game_shutting_down::GameHooks a
 #[cfg(target_arch = "wasm32")]
 thread_local! {
     static WASM_PENDING_OPENED: std::cell::RefCell<
-        Option<crate::game::Result<sunrise_client::gfx::Opened>>,
+        Option<Result<sunrise_client::gfx::Opened>>,
     > = const { std::cell::RefCell::new(None) };
 }
