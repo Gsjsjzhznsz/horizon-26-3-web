@@ -312,6 +312,7 @@ impl super::Queue {
         command: &C,
         #[cfg_attr(target_arch = "wasm32", allow(unused))] data_bytes: &[u8],
         queries: &[glow::Query],
+        vertex_buffers: &mut [Option<(glow::Buffer, i64, i32, wgt::VertexStepMode)>; crate::MAX_VERTEX_BUFFERS],
     ) {
         match *command {
             C::Draw {
@@ -398,8 +399,11 @@ impl super::Queue {
                                 instance_count as i32,
                             )
                         }
-                    } else {
-                        // If we've gotten here, wgpu-core has already validated that this function exists via the DownlevelFlags::BASE_VERTEX feature.
+                    } else if self
+                        .shared
+                        .private_caps
+                        .contains(PrivateCapabilities::BASE_VERTEX)
+                    {
                         unsafe {
                             gl.draw_elements_instanced_base_vertex(
                                 topology,
@@ -409,6 +413,51 @@ impl super::Queue {
                                 instance_count as i32,
                                 base_vertex,
                             )
+                        }
+                    } else {
+                        // WebGL2 without WEBGL_draw_instanced_base_vertex_base_instance (e.g. Safari/iPadOS):
+                        // emulate base_vertex by temporarily offsetting Vertex-stepped vertex buffer bindings.
+                        let mut restored = [false; crate::MAX_VERTEX_BUFFERS];
+                        for (slot, entry) in vertex_buffers.iter().enumerate() {
+                            if let Some((raw, offset, stride, step)) = *entry {
+                                if step == wgt::VertexStepMode::Vertex && stride > 0 {
+                                let shifted = offset + i64::from(base_vertex) * i64::from(stride);
+                                if shifted >= 0 {
+                                    unsafe {
+                                        gl.bind_vertex_buffer(
+                                            slot as u32,
+                                            Some(raw),
+                                            shifted as i32,
+                                            stride,
+                                        );
+                                    }
+                                    restored[slot] = true;
+                                }
+                                }
+                            }
+                        }
+                        unsafe {
+                            gl.draw_elements_instanced(
+                                topology,
+                                index_count as i32,
+                                index_type,
+                                index_offset as i32,
+                                instance_count as i32,
+                            )
+                        }
+                        for (slot, was_shifted) in restored.iter().enumerate() {
+                            if *was_shifted {
+                                if let Some((raw, offset, stride, _)) = vertex_buffers[slot] {
+                                unsafe {
+                                    gl.bind_vertex_buffer(
+                                        slot as u32,
+                                        Some(raw),
+                                        offset as i32,
+                                        stride,
+                                    );
+                                }
+                                }
+                            }
                         }
                     }
                 }
@@ -1548,6 +1597,14 @@ impl super::Queue {
                 ref buffer,
                 ref buffer_desc,
             } => {
+                if let Some(slot) = vertex_buffers.get_mut(index as usize) {
+                    *slot = Some((
+                        buffer.raw,
+                        buffer.offset as i64,
+                        buffer_desc.stride as i32,
+                        buffer_desc.step,
+                    ));
+                }
                 unsafe { gl.vertex_binding_divisor(index, buffer_desc.step as u32) };
                 unsafe {
                     gl.bind_vertex_buffer(
@@ -2066,8 +2123,18 @@ impl crate::Queue for super::Queue {
                 }
             }
 
+            let mut vertex_buffers: [Option<(glow::Buffer, i64, i32, wgt::VertexStepMode)>;
+                crate::MAX_VERTEX_BUFFERS] = [None; crate::MAX_VERTEX_BUFFERS];
             for command in cmd_buf.commands.iter() {
-                unsafe { self.process(gl, command, &cmd_buf.data_bytes, &cmd_buf.queries) };
+                unsafe {
+                    self.process(
+                        gl,
+                        command,
+                        &cmd_buf.data_bytes,
+                        &cmd_buf.queries,
+                        &mut vertex_buffers,
+                    )
+                };
             }
 
             if cmd_buf.label.is_some()

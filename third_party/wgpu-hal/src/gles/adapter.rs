@@ -697,6 +697,13 @@ impl super::Adapter {
             super::PrivateCapabilities::INVALIDATE_FRAMEBUFFER,
             supported((3, 0), (4, 3)),
         );
+        private_caps.set(
+            super::PrivateCapabilities::BASE_VERTEX,
+            supported((3, 2), (3, 2))
+                || extensions.contains("WEBGL_draw_instanced_base_vertex_base_instance")
+                || extensions.contains("GL_EXT_draw_elements_base_vertex")
+                || extensions.contains("GL_OES_draw_elements_base_vertex"),
+        );
         if let Some(full_ver) = full_ver {
             let supported =
                 full_ver >= (4, 2) && extensions.contains("GL_ARB_shader_draw_parameters");
