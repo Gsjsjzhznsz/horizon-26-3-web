@@ -149,6 +149,12 @@ where
             Poll::Pending => {
                 wasm_bindgen_futures::spawn_local(async move {
                     if let Some(err) = fut.await {
+                        static SCOPE_ERRS: std::sync::atomic::AtomicU32 =
+                            std::sync::atomic::AtomicU32::new(0);
+                        let n = SCOPE_ERRS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if n < 20 {
+                            eprintln!("[wasm-gpu] async error scope #{}: {err}", n + 1);
+                        }
                         log::warn!("Sunrise renderer (WebGPU async error scope): {err}");
                     }
                 });

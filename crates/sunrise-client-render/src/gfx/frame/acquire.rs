@@ -87,6 +87,39 @@ impl Renderer {
         self.last_wait = landed + queued + acquire.elapsed();
         // Inside the acquire's time already.
         self.queue.take_waited();
+        #[cfg(target_arch = "wasm32")]
+        {
+            static ACQ_OK_LOGGED: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            static ACQ_ERR_COUNT: std::sync::atomic::AtomicU32 =
+                std::sync::atomic::AtomicU32::new(0);
+            match &acquired {
+                Some(wgpu::CurrentSurfaceTexture::Success(_))
+                | Some(wgpu::CurrentSurfaceTexture::Suboptimal(_)) => {
+                    if !ACQ_OK_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                        eprintln!(
+                            "[wasm-gpu] first surface texture acquired ({}x{}, fmt={:?})",
+                            self.config.width, self.config.height, self.config.format
+                        );
+                    }
+                }
+                Some(other) => {
+                    let n = ACQ_ERR_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if n < 10 {
+                        let tag = match other {
+                            wgpu::CurrentSurfaceTexture::Timeout => "Timeout",
+                            wgpu::CurrentSurfaceTexture::Occluded => "Occluded",
+                            wgpu::CurrentSurfaceTexture::Outdated => "Outdated",
+                            wgpu::CurrentSurfaceTexture::Lost => "Lost",
+                            wgpu::CurrentSurfaceTexture::Validation => "Validation",
+                            _ => "Other",
+                        };
+                        eprintln!("[wasm-gpu] surface acquire non-ok #{}: {tag}", n + 1);
+                    }
+                }
+                None => {}
+            }
+        }
         let (surface_frame, reconfigure) = match acquired {
             None => (None, false),
             Some(wgpu::CurrentSurfaceTexture::Success(f)) => (Some(f), false),

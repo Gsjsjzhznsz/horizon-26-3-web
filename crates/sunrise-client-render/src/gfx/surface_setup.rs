@@ -37,14 +37,31 @@ pub(super) fn set_up_surface(
         )
         .ok_or("surface has no supported configuration")?;
     config.format = surface_format(&caps.formats, config.format);
-    config.view_formats = vec![config.format.remove_srgb_suffix()];
+    #[cfg(target_arch = "wasm32")]
+    let is_webgpu = adapter.get_info().backend == wgpu::Backend::BrowserWebGpu;
+    #[cfg(not(target_arch = "wasm32"))]
+    let is_webgpu = false;
+    if is_webgpu && config.format == config.format.remove_srgb_suffix() {
+        config.view_formats = Vec::new();
+    } else {
+        config.view_formats = vec![config.format.remove_srgb_suffix()];
+    }
+    #[cfg(target_arch = "wasm32")]
+    if caps.alpha_modes.contains(&wgpu::CompositeAlphaMode::Opaque) {
+        config.alpha_mode = wgpu::CompositeAlphaMode::Opaque;
+    }
     // Screenshots copy the presented frame back from the swapchain, frame
     // generation's present thread copies its frames in.
-    if caps.usages.contains(wgpu::TextureUsages::COPY_SRC) {
-        config.usage |= wgpu::TextureUsages::COPY_SRC;
-    }
-    if caps.usages.contains(wgpu::TextureUsages::COPY_DST) {
-        config.usage |= wgpu::TextureUsages::COPY_DST;
+    // On BrowserWebGpu (notably WebKit/Safari), keep the swapchain usage to
+    // RENDER_ATTACHMENT alone; Sunrise falls back cleanly for screenshots and
+    // frame generation without requiring COPY_SRC/COPY_DST on the canvas.
+    if !is_webgpu {
+        if caps.usages.contains(wgpu::TextureUsages::COPY_SRC) {
+            config.usage |= wgpu::TextureUsages::COPY_SRC;
+        }
+        if caps.usages.contains(wgpu::TextureUsages::COPY_DST) {
+            config.usage |= wgpu::TextureUsages::COPY_DST;
+        }
     }
     config.present_mode = keep_mode
         .filter(|mode| caps.present_modes.contains(mode))
@@ -61,6 +78,18 @@ pub(super) fn set_up_surface(
             config.width, config.height, config.format, config.present_mode
         ));
     }
+    #[cfg(target_arch = "wasm32")]
+    eprintln!(
+        "[wasm-gpu] configuring surface: backend={:?} {}x{} fmt={:?} alpha={:?} present={:?} usage={:?} view_fmts={:?}",
+        adapter.get_info().backend,
+        config.width,
+        config.height,
+        config.format,
+        config.alpha_mode,
+        config.present_mode,
+        config.usage,
+        config.view_formats,
+    );
     Renderer::configure(device, surface, &config, None, device_lost)?;
     Ok((config, caps))
 }
@@ -168,6 +197,15 @@ pub(super) async fn open_adapter(
                 | wgpu::Features::CLEAR_TEXTURE
                 | wgpu::Features::TEXTURE_ATOMIC
                 | wgpu::Features::FLOAT32_FILTERABLE));
+    #[cfg(target_arch = "wasm32")]
+    let features = if info.backend == wgpu::Backend::BrowserWebGpu {
+        features
+            - (wgpu::Features::TIMESTAMP_QUERY
+                | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
+                | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES)
+    } else {
+        features
+    };
     let driver = format!("{} {}", info.driver, info.driver_info);
     startup_step(format_args!(
         "requesting the device (driver {}) with features [{features}] and the adapter's \
@@ -213,9 +251,21 @@ pub(super) async fn open_adapter(
         if reason == wgpu::DeviceLostReason::Destroyed {
             return;
         }
+        #[cfg(target_arch = "wasm32")]
+        eprintln!("[wasm-gpu] DEVICE LOST ({reason:?}: {message})");
         log::warn!("Sunrise renderer: the graphics device was lost ({reason:?}: {message})");
         lost.store(true, std::sync::atomic::Ordering::Relaxed);
     });
+    #[cfg(target_arch = "wasm32")]
+    {
+        let err_count = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        device.on_uncaptured_error(Arc::new(move |err| {
+            let n = err_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if n < 20 {
+                eprintln!("[wasm-gpu] UNCAPTURED ERROR #{}: {err}", n + 1);
+            }
+        }));
+    }
     let configured = match (surface, caps) {
         (Some(surface), Some(caps)) => Some(
             set_up_surface(
