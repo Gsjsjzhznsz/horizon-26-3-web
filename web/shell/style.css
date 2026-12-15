@@ -218,118 +218,119 @@ button { font: inherit; color: inherit; }
 .tag-btn { cursor: pointer; }
 .tag-btn:active { background: rgba(255,255,255,.36); color: #fff; border-color: #fff; }
 
-/* 基岩版顶部居中紧凑像素小方框 */
+/* 基岩版 / TouchController 顶部居中像素小方框 */
 .top-ico {
-  width: 34px; height: 30px; padding: 0; cursor: pointer;
+  width: 34px; height: 34px; padding: 0; cursor: pointer;
   display: inline-flex; align-items: center; justify-content: center;
-  background: rgba(24, 28, 34, .46);
-  border: 1.5px solid rgba(255,255,255,.36);
-  border-radius: 3px;
-  color: rgba(255,255,255,.92);
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.16), 0 1px 3px rgba(0,0,0,.35);
+  background-color: rgba(128, 128, 128, .72);
+  border: 2px solid #181818;
+  box-shadow: inset 2px 2px 0 rgba(255,255,255,.32), inset -2px -2px 0 rgba(0,0,0,.38);
+  color: #111;
   outline: none;
-  transition: background-color .08s, transform .08s, border-color .08s;
+  opacity: .78;
+  image-rendering: pixelated;
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
 }
-.top-ico svg { width: 17px; height: 17px; fill: currentColor; pointer-events: none; image-rendering: pixelated; }
+.top-ico svg { width: 18px; height: 18px; fill: currentColor; pointer-events: none; image-rendering: pixelated; }
 .top-ico:active, .top-ico.active, .top-ico.toggled {
-  background: rgba(255,255,255,.36); border-color: #fff; color: #fff;
-  transform: scale(0.93);
+  opacity: 1;
+  background-color: rgba(196, 196, 196, .88);
+  color: #fff;
+}
+.top-ico-chat {
+  border: none; box-shadow: none; background-color: transparent;
+  background-image: url('./touch/chat_chat.png');
+}
+.top-ico-pause {
+  border: none; box-shadow: none; background-color: transparent;
+  background-image: url('./touch/pause_pause.png');
 }
 
 /* 触屏视角层：覆盖画布；仅粗指针设备启用（见文末可见性规则） */
 #look-layer { position: absolute; inset: 0; z-index: 1; touch-action: none; cursor: crosshair; }
 
-/* 左下：TouchController / 基岩版新触控极简虚拟摇杆 */
+/* 左下：TouchController 官方 control/new 像素摇杆（外扩 28px 隐形热区防止边缘误触视角） */
 #joy {
-  position: absolute; z-index: 2;
-  left: calc(28px + env(safe-area-inset-left));
-  bottom: calc(30px + env(safe-area-inset-bottom));
-  width: 144px; height: 144px; touch-action: none;
+  position: absolute; z-index: 3;
+  left: calc(18px + env(safe-area-inset-left));
+  bottom: calc(20px + env(safe-area-inset-bottom));
+  width: 196px; height: 196px;
+  padding: 28px; margin: -28px;
+  touch-action: none;
 }
 #joy-base {
-  position: absolute; inset: 0; border-radius: 50%;
-  border: 1.5px solid rgba(255,255,255,.26);
-  background: rgba(24, 26, 30, .32);
-  transition: border-color .1s, background-color .1s;
+  position: relative; width: 100%; height: 100%;
+  background: url('./touch/joystick_pad.png') center / 100% 100% no-repeat;
+  image-rendering: pixelated;
+  opacity: .74;
+  transition: opacity .08s, filter .08s;
 }
 #joy-base.sprinting {
-  border-color: rgba(255,255,255,.85);
-  background: rgba(42, 46, 54, .42);
+  opacity: .96;
+  filter: brightness(1.22);
 }
-.joy-sprint-ind {
-  position: absolute; top: -22px; left: 50%; transform: translateX(-50%);
-  width: 18px; height: 18px;
-  color: rgba(255,255,255,.28); pointer-events: none;
-  transition: color .1s, transform .1s;
-}
-.joy-sprint-ind svg { width: 100%; height: 100%; fill: currentColor; }
-#joy-base.sprinting .joy-sprint-ind { color: #fff; transform: translateX(-50%) translateY(-2px); }
-
 #joy-knob {
   position: absolute; left: 50%; top: 50%;
-  width: 52px; height: 52px; margin: -26px 0 0 -26px; border-radius: 50%;
-  border: 1.5px solid rgba(255,255,255,.68);
-  background: rgba(236, 240, 246, .42);
-  box-shadow: 0 2px 6px rgba(0,0,0,.32);
+  width: 64px; height: 64px; margin: -32px 0 0 -32px;
+  background: url('./touch/joystick_stick.png') center / 100% 100% no-repeat;
+  image-rendering: pixelated;
   will-change: transform; pointer-events: none;
 }
 
-/* 底部快捷栏旁：基岩版经典 ··· 背包方键 */
+/* 底部快捷栏旁：TouchController 官方 ··· 背包方键 */
 .act-inv-dots {
-  position: absolute; z-index: 2;
+  position: absolute; z-index: 3;
   left: calc(50% + 178px);
-  bottom: calc(12px + env(safe-area-inset-bottom));
-  width: 38px; height: 38px; padding: 0; cursor: pointer;
-  border-radius: 4px;
-  border: 1.5px solid rgba(255,255,255,.30);
-  background: rgba(24, 26, 30, .44);
-  color: rgba(255,255,255,.94);
-  display: flex; align-items: center; justify-content: center;
+  bottom: calc(10px + env(safe-area-inset-bottom));
+  width: 42px; height: 42px; padding: 0; cursor: pointer;
+  border: none; background: url('./touch/inventory_inventory.png') center / 100% 100% no-repeat;
+  image-rendering: pixelated;
+  opacity: .84;
   touch-action: none; outline: none;
-  transition: transform .07s, background-color .08s, border-color .08s;
 }
-.act-inv-dots svg { width: 20px; height: 20px; fill: currentColor; pointer-events: none; }
 .act-inv-dots:active, .act-inv-dots.active {
-  background: rgba(255,255,255,.38); border-color: #fff; transform: scale(0.92);
+  background-image: url('./touch/inventory_inventory_active.png');
+  opacity: 1;
 }
 
-/* 右下：严格按 TouchController BuiltinLayers.kt 错位双列蜂窝排布
+/* 右下：TouchController 官方 control/new 像素方键贴图 + BuiltinLayers 错位双列布局
    右列(上→下): Jump(22,165) / Sneak(22,102) / Use(22,37)
    左列(上→下): Sprint(86,134) / Attack(86,70) */
 #actions {
-  position: absolute; z-index: 2;
-  right: calc(18px + env(safe-area-inset-right));
+  position: absolute; z-index: 3;
+  right: calc(16px + env(safe-area-inset-right));
   bottom: calc(14px + env(safe-area-inset-bottom));
-  width: 164px; height: 242px;
+  width: 170px; height: 244px;
   pointer-events: none;
   touch-action: none;
 }
 .act {
   position: absolute; pointer-events: auto;
-  width: 60px; height: 60px; border-radius: 50%; cursor: pointer; padding: 0;
-  border: 1.5px solid rgba(255,255,255,.28);
-  color: rgba(255,255,255,.94);
-  background: rgba(24, 26, 30, .42);
-  box-shadow: 0 2px 6px rgba(0,0,0,.28);
+  width: 60px; height: 60px; padding: 0; cursor: pointer;
+  border: none; background-color: transparent;
+  background-position: center; background-size: 100% 100%; background-repeat: no-repeat;
+  image-rendering: pixelated;
+  opacity: .76;
   touch-action: none; outline: none;
-  display: flex; align-items: center; justify-content: center;
-  transition: transform .07s, background-color .08s, border-color .08s;
 }
-.act svg { width: 28px; height: 28px; fill: currentColor; pointer-events: none; filter: drop-shadow(0 1px 1px rgba(0,0,0,.55)); }
-.act:active, .act.active {
-  background: rgba(255,255,255,.40); border-color: #fff; color: #fff;
-  transform: scale(0.92);
-}
-.act.toggled {
-  background: rgba(255,255,255,.34); border-color: #fff; color: #fff;
-  box-shadow: inset 0 0 0 2px rgba(255,255,255,.88), 0 0 10px rgba(255,255,255,.28);
-}
-/* 精确错位双列坐标（按钮统一 60px，水平步距 72px，垂直步距 72px，交错 36px） */
-.act-jump   { right: 10px; bottom: 168px; }
-.act-sneak  { right: 10px; bottom: 96px;  }
-.act-use    { right: 10px; bottom: 24px;  }
-.act-sprint { right: 82px; bottom: 132px; }
-.act-attack { right: 82px; bottom: 60px;  }
+.act:active, .act.active, .act.toggled { opacity: .98; }
+
+.act-jump   { right: 10px; bottom: 168px; background-image: url('./touch/jump_jump.png'); }
+.act-jump:active, .act-jump.active { background-image: url('./touch/jump_jump_active.png'); }
+
+.act-sneak  { right: 10px; bottom: 96px;  background-image: url('./touch/sneak_sneak.png'); }
+.act-sneak:active, .act-sneak.active, .act-sneak.toggled { background-image: url('./touch/sneak_sneak_active.png'); }
+
+/* 使用/交互键：用基岩版交互按键贴图（略宽，居中对齐右列底部） */
+.act-use    { right: 6px;  bottom: 28px;  width: 68px; height: 48px; background-image: url('./touch/interact_interact.png'); background-size: contain; }
+.act-use:active, .act-use.active { background-image: url('./touch/interact_interact_active.png'); }
+
+.act-sprint { right: 84px; bottom: 132px; background-image: url('./touch/sprint_sprint.png'); }
+.act-sprint:active, .act-sprint.active, .act-sprint.toggled { background-image: url('./touch/sprint_sprint_active.png'); }
+
+.act-attack { right: 84px; bottom: 60px;  background-image: url('./touch/attack_attack.png'); }
+.act-attack:active, .act-attack.active { background-image: url('./touch/attack_attack_active.png'); }
 
 /* ── 全局日志控制台（深色等宽；main.js 与壳层都会写入）──────────────────── */
 #log {
@@ -434,19 +435,17 @@ body[data-ctrl="off"] .ctrl { display: none !important; }
 
 /* ── 小屏 / 横屏适配 ─────────────────────────────────────────────────────── */
 @media (max-width: 680px), (max-height: 480px) {
-  #joy { width: 120px; height: 120px; left: calc(16px + env(safe-area-inset-left)); bottom: calc(18px + env(safe-area-inset-bottom)); }
-  #joy-knob { width: 44px; height: 44px; margin: -22px 0 0 -22px; }
-  #actions { width: 132px; height: 196px; right: calc(12px + env(safe-area-inset-right)); bottom: calc(10px + env(safe-area-inset-bottom)); }
+  #joy { width: 168px; height: 168px; padding: 24px; margin: -24px; left: calc(14px + env(safe-area-inset-left)); bottom: calc(16px + env(safe-area-inset-bottom)); }
+  #joy-knob { width: 52px; height: 52px; margin: -26px 0 0 -26px; }
+  #actions { width: 138px; height: 198px; right: calc(10px + env(safe-area-inset-right)); bottom: calc(10px + env(safe-area-inset-bottom)); }
   .act { width: 48px; height: 48px; }
-  .act svg { width: 22px; height: 22px; }
-  .act-jump   { right: 6px;  bottom: 134px; }
-  .act-sneak  { right: 6px;  bottom: 76px;  }
-  .act-use    { right: 6px;  bottom: 18px;  }
-  .act-sprint { right: 64px; bottom: 105px; }
-  .act-attack { right: 64px; bottom: 47px;  }
-  .act-inv-dots { left: calc(50% + 114px); width: 34px; height: 34px; bottom: calc(8px + env(safe-area-inset-bottom)); }
-  .act-inv-dots svg { width: 18px; height: 18px; }
-  .top-ico { width: 30px; height: 26px; }
+  .act-jump   { right: 6px;  bottom: 136px; }
+  .act-sneak  { right: 6px;  bottom: 78px;  }
+  .act-use    { right: 2px;  bottom: 20px; width: 56px; height: 40px; }
+  .act-sprint { right: 64px; bottom: 107px; }
+  .act-attack { right: 64px; bottom: 49px;  }
+  .act-inv-dots { left: calc(50% + 114px); width: 36px; height: 36px; bottom: calc(8px + env(safe-area-inset-bottom)); }
+  .top-ico { width: 28px; height: 28px; }
   .top-ico svg { width: 15px; height: 15px; }
   .tag { padding: 3px 6px; font-size: 10px; }
 }

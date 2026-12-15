@@ -1,0 +1,2 @@
+Touch control textures in this directory are sourced from TouchController
+(https://github.com/TouchController/TouchController), licensed under LGPL-3.0-or-later.

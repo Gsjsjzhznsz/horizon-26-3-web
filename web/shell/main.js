@@ -454,17 +454,35 @@ async function dumpRemovePaths(prefixes) {
   const rest = files.filter((f) => !hit(f.path));
   if (rest.length !== files.length) await saveDump(buildDump(rest));
 }
-async function seedStoredFiles(g) {
+async function seedStoredFiles(g, savedModsBytes = null) {
   try {
     const db = await filesDb();
     const keys = await reqAsPromise(filesTx(db, 'readonly').getAllKeys());
     for (const k of keys) {
       const rec = await reqAsPromise(filesTx(db, 'readonly').get(k));
       if (!rec || !rec.bytes) continue;
+      let bytes = rec.bytes;
+      if (String(k) === MODS_LIST && savedModsBytes && savedModsBytes.byteLength) {
+        // 合并游戏内保存的开关与商店安装的条目（保留两者，冲突以游戏内最新转储为准）
+        const dec = new TextDecoder();
+        const map = new Map();
+        for (const line of dec.decode(bytes).split('\n')) {
+          const l = line.trim();
+          const i = l.indexOf(':');
+          if (i > 0) map.set(l.slice(0, i), l.slice(i + 1));
+        }
+        for (const line of dec.decode(savedModsBytes).split('\n')) {
+          const l = line.trim();
+          const i = l.indexOf(':');
+          if (i > 0) map.set(l.slice(0, i), l.slice(i + 1));
+        }
+        const merged = Array.from(map.entries()).map(([kk, vv]) => `${kk}:${vv}`).join('\n') + '\n';
+        bytes = new TextEncoder().encode(merged);
+      }
       const p = seedStr(g, String(k));
-      const d = writeScratch(g, rec.bytes);
-      g.sr_vfs_seed_file(p.p, p.n, d, rec.bytes.length);
-      g.sr_seed_free(d, rec.bytes.length);
+      const d = writeScratch(g, bytes);
+      g.sr_vfs_seed_file(p.p, p.n, d, bytes.length);
+      g.sr_seed_free(d, bytes.length);
       g.sr_seed_free(p.p, p.n);
     }
     if (keys.length) logLine(`[壳] 已装内容回种 ${keys.length} 个文件（资源包/模组）`);
@@ -1784,7 +1802,14 @@ default_enabled = false
 
     // 商店/本地导入装过的内容（资源包/模组/启用列表）：转储恢复后回种。
     // 种子函数带幂等建父目录；mods.txt 在转储之后种，覆盖旧转储里的版本。
-    await seedStoredFiles(g);
+    let savedModsBytes = null;
+    if (save && save.byteLength > 16) {
+      try {
+        const hit = parseDump(save).find((f) => f.path === MODS_LIST && f.data);
+        if (hit) savedModsBytes = hit.data;
+      } catch { /* 忽略 */ }
+    }
+    await seedStoredFiles(g, savedModsBytes);
 
     // env / args / cwd
     setProgress(62, '播种环境与参数…');
@@ -1917,20 +1942,41 @@ default_enabled = false
   }
 }
 
-async function persistSave(g) {
-  setProgress(97, '写入存档…');
-  const ptr = g.sr_vfs_dump();
-  if (!ptr) return;
-  const total = new DataView(memory.buffer, ptr, 4).getUint32(0, true);
-  const bytes = new Uint8Array(memory.buffer.slice(ptr, ptr + total));
-  g.sr_seed_free(ptr, total);
-  await saveToIdb(bytes);
+let _persisting = false;
+let _lastSavedSize = -1;
+async function persistSave(g, opts = {}) {
+  if (!g || !memory || _persisting) return;
+  _persisting = true;
+  try {
+    if (!opts.silent) setProgress(97, '写入存档…');
+    const ptr = g.sr_vfs_dump();
+    if (!ptr) return;
+    const total = new DataView(memory.buffer, ptr, 4).getUint32(0, true);
+    const bytes = new Uint8Array(memory.buffer.slice(ptr, ptr + total));
+    g.sr_seed_free(ptr, total);
+    await saveToIdb(bytes);
+    if (bytes.byteLength !== _lastSavedSize) {
+      _lastSavedSize = bytes.byteLength;
+      logLine(`[壳] 存档已写入本地（${(bytes.byteLength / 1024).toFixed(1)} KB）`);
+    }
+  } catch (e) {
+    console.warn('[壳] 自动存档失败', e);
+  } finally {
+    _persisting = false;
+  }
 }
+window.SRPersistSave = () => wasmExports ? persistSave(wasmExports, { silent: true }) : Promise.resolve();
 
-// 定期自动存档（游戏未退出时兜底）
+// 前台每 15 秒静默自动存档 + 切后台 / 关闭页面立即落盘（修复 iOS Safari 冻结后台定时器导致丢档）
 setInterval(() => {
-  if (wasmExports && document.visibilityState === 'hidden') persistSave(wasmExports);
-}, 60000);
+  if (wasmExports) persistSave(wasmExports, { silent: true });
+}, 15000);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden' && wasmExports) persistSave(wasmExports, { silent: true });
+});
+window.addEventListener('pagehide', () => {
+  if (wasmExports) persistSave(wasmExports, { silent: true });
+});
 
 // ---------------------------------------------------------------- 隔离与缓存
 // GitHub Pages 等静态托管无法设置 COOP/COEP 响应头，而引擎的共享内存
