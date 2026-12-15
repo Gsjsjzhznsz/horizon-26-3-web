@@ -400,6 +400,8 @@ function bindJoystick() {
   };
 
   joy.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    e.preventDefault();
     if (state.joyId !== null) return;            // 已有手指在控 → 忽略后续手指
     state.joyId = e.pointerId;
     try { joy.setPointerCapture(e.pointerId); } catch { /* 忽略 */ }
@@ -408,11 +410,10 @@ function bindJoystick() {
     joyCy = r.top + r.height / 2;
     joyR = Math.max(20, r.width / 2 - 10);
     move(e);
-    e.preventDefault();
   });
-  joy.addEventListener('pointermove', move);
-  joy.addEventListener('pointerup', end);
-  joy.addEventListener('pointercancel', end);
+  joy.addEventListener('pointermove', (e) => { e.stopPropagation(); move(e); });
+  joy.addEventListener('pointerup', (e) => { e.stopPropagation(); end(e); });
+  joy.addEventListener('pointercancel', (e) => { e.stopPropagation(); end(e); });
   joy.addEventListener('lostpointercapture', (e) => { if (e.pointerId === state.joyId) end(e); });
   joy.addEventListener('contextmenu', (e) => e.preventDefault());
 }
@@ -534,7 +535,17 @@ function bindLookLayer() {
 
   const clearPressTimer = () => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = 0; } };
 
+  const inJoyZone = (x, y) => {
+    if (!joyBase) return false;
+    const r = joyBase.getBoundingClientRect();
+    if (!r.width) return false;
+    const pad = 26;
+    return x >= r.left - pad && x <= r.right + pad && y >= r.top - pad && y <= r.bottom + pad;
+  };
+
   look.addEventListener('pointerdown', (e) => {
+    if (e.target !== look) return;               // 仅响应直接点在空白视角层的触点
+    if (e.pointerId === state.joyId || inJoyZone(e.clientX, e.clientY)) return;
     if (id !== null) return;                     // 只跟踪第一根视角手指
     id = e.pointerId;
     sx = lx = e.clientX; sy = ly = e.clientY; accY = 0;
@@ -561,7 +572,7 @@ function bindLookLayer() {
   });
 
   look.addEventListener('pointermove', (e) => {
-    if (e.pointerId !== id || !canvas) return;
+    if (e.pointerId !== id || e.pointerId === state.joyId || !canvas) return;
     const dx = e.clientX - lx, dy = e.clientY - ly;
     lx = e.clientX; ly = e.clientY;
     if (!moved && Math.hypot(e.clientX - sx, e.clientY - sy) > DRAG_PX) {
@@ -810,7 +821,7 @@ function bindMenus() {
 
   // HUD 顶栏：全屏 / 返回菜单
   $('fsBtn')?.addEventListener('click', toggleFullscreen);
-  $('menuBtn')?.addEventListener('click', () => SRShell.showMenu());
+  $('menuBtn')?.addEventListener('click', () => { try { window.SRPersistSave?.(); } catch {} SRShell.showMenu(); });
   // 注意：#logBtn 由 main.js 绑定（旧逻辑保持不动），壳层不重复绑定。
 
   document.addEventListener('fullscreenchange', () => {
