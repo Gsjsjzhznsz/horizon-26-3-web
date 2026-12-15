@@ -1325,7 +1325,7 @@ pub extern "C" fn sr_thread_entry(tid: u32) {
     #[cfg(target_arch = "wasm32")]
     unsafe {
         core::arch::wasm32::memory_atomic_notify(
-            SLOTS[tid as usize - 1].state.as_ptr().cast::<u32>(),
+            SLOTS[tid as usize - 1].state.as_ptr().cast::<i32>(),
             1,
         );
     }

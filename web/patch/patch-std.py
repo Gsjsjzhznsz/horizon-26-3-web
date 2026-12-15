@@ -433,7 +433,7 @@ mod lock {
                         LOCKED.swap(0, Release);
                         unsafe {
                             core::arch::wasm32::memory_atomic_notify(
-                                core::ptr::addr_of!(LOCKED) as *mut u32,
+                                core::ptr::addr_of!(LOCKED) as *mut i32,
                                 u32::MAX,
                             );
                         }
@@ -450,7 +450,7 @@ mod lock {
                         LOCKED.swap(0, Release);
                         unsafe {
                             core::arch::wasm32::memory_atomic_notify(
-                                core::ptr::addr_of!(LOCKED) as *mut u32,
+                                core::ptr::addr_of!(LOCKED) as *mut i32,
                                 u32::MAX,
                             );
                         }
@@ -473,7 +473,7 @@ mod lock {
                                 LOCKED.swap(0, Release);
                                 unsafe {
                                     core::arch::wasm32::memory_atomic_notify(
-                                        core::ptr::addr_of!(LOCKED) as *mut u32,
+                                        core::ptr::addr_of!(LOCKED) as *mut i32,
                                         u32::MAX,
                                     );
                                 }
@@ -511,7 +511,7 @@ mod lock {
             if r == 2 {
                 unsafe {
                     core::arch::wasm32::memory_atomic_notify(
-                        core::ptr::addr_of!(LOCKED) as *mut u32,
+                        core::ptr::addr_of!(LOCKED) as *mut i32,
                         1,
                     );
                 }
