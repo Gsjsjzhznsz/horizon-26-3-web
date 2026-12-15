@@ -82,8 +82,8 @@ function createSharedMemory() {
   // 与装载线程同时在 dlmalloc 内冻结 = 并发 grow 的宿主级死锁；grow 消灭后
   // 分配器锁内只剩 memcpy 级操作，该死锁类根除。设备预留失败走降级链。
   const attempts = IS_TOUCH
-    ? [[65535, 65535], [32768, 32768], [8193, 32768], [4096, 32768], [2048, 16384]]
-    : [[65535, 65535], [32768, 32768], [16384, 65535], [8193, 65535], [4096, 32768], [2048, 16384]];
+    ? [[32768, 32768], [24576, 32768], [16384, 32768], [8193, 32768], [4096, 16384], [2048, 16384]]
+    : [[32768, 32768], [24576, 32768], [16384, 32768], [8193, 32768], [4096, 16384], [2048, 16384]];
   const failures = [];
   for (let i = 0; i < attempts.length; i++) {
     const [initial, maximum] = attempts[i];
@@ -270,7 +270,7 @@ function seedStr(g, s) {
 }
 
 // boot 内容版本戳（= fetchBootTar URL 的 ?v=6eee34e7134a1ef0）。boot 更新（字形页/资产/清单变更）时它变化。
-const BOOT_STAMP = '687f98b780156340';
+const BOOT_STAMP = '30795bf33db00bcf';
 
 async function fetchBootTar() {
   try {
