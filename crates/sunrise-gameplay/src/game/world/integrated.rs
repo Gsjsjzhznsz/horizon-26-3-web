@@ -183,6 +183,8 @@ impl crate::game::ServerGame<'_> {
                 .collect(),
         );
         if ready == PLAYER_CHUNKS {
+            #[cfg(target_arch = "wasm32")]
+            eprintln!("[wasm-srv] publish_load_view 49/49");
             view.finish(Stage::LoadPlayerChunks);
             if let Some(serving) = self.server.serving.as_mut() {
                 serving.load.done = true;
@@ -240,6 +242,8 @@ impl crate::game::ServerGame<'_> {
             .hub
             .lan
             .connect_local()?;
+        #[cfg(target_arch = "wasm32")]
+        eprintln!("[wasm-srv] integrated_open done -> ready.send");
         let _ = ready.send(Ok((
             pipe,
             world_name,

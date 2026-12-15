@@ -428,7 +428,11 @@ impl crate::game::ClientGame<'_> {
         // Use the logical server's admitted table, including its saved-name IDs.
         self.world_biomes_base = Some(biomes.clone());
         self.world_biomes = Some(biomes);
+        #[cfg(target_arch = "wasm32")]
+        eprintln!("[wasm-cli] poll_integrated_start got ready -> connect_local");
         self.connect_local(pipe, &player)?;
+        #[cfg(target_arch = "wasm32")]
+        eprintln!("[wasm-cli] connect_local ok");
         if let Some(r) = self.client.remote.as_mut() {
             // `new LevelLoadTracker(newWorld ? 500L : 0L)`.
             r.level_load = sunrise_client::level_loading::LevelLoadTracker::new(if new_world {

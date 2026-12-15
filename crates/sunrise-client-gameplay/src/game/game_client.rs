@@ -4104,6 +4104,24 @@ impl crate::game::ClientGame<'_> {
                     .as_ref()
                     .is_some_and(|v| v.has_progress())
                     .then_some(self.client.loading_progress);
+                #[cfg(target_arch = "wasm32")]
+                {
+                    use std::sync::atomic::{AtomicU64, Ordering};
+                    static LAST_START_LOG_MS: AtomicU64 = AtomicU64::new(0);
+                    static START_ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+                    let now_ms = START_ORIGIN.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64;
+                    let prev = LAST_START_LOG_MS.load(Ordering::Relaxed);
+                    if now_ms.saturating_sub(prev) >= 5_000
+                        && LAST_START_LOG_MS
+                            .compare_exchange(prev, now_ms, Ordering::Relaxed, Ordering::Relaxed)
+                            .is_ok()
+                    {
+                        eprintln!(
+                            "[wasm-load] integrated_starting still Some! progress={:?}",
+                            progress
+                        );
+                    }
+                }
                 sunrise_client::level_loading::draw(
                     &mut hud,
                     &self.client.gui.atlas,

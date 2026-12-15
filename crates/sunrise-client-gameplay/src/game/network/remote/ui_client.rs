@@ -76,7 +76,8 @@ impl crate::game::ClientGame<'_> {
                         .integrated
                         .as_ref()
                         .map(|i| i.stopped());
-                    log::info!(
+                    #[cfg(target_arch = "wasm32")]
+                    eprintln!(
                         "[wasm-load] remote_overlay: joined={} logged_in={} has_player={} state={} progress={:?} int_stopped={:?}",
                         r.joined,
                         r.logged_in,
