@@ -171,6 +171,8 @@ impl crate::game::ClientGame<'_> {
             return;
         }
         r.level_load.finish();
+        #[cfg(target_arch = "wasm32")]
+        eprintln!("[wasm-cli] level_load finished, entering 3D world");
         if !r.loaded_sent {
             r.loaded_sent = true;
             self.send(S::PlayerLoaded(Empty));
