@@ -31,9 +31,9 @@ html, body {
   background: var(--bg); color: var(--txt);
   font-family: 'Courier New', ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
   font-size: 14px;
-  user-select: none; -webkit-user-select: none;
+  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
   overscroll-behavior: none;
-  touch-action: manipulation;
+  touch-action: none;
 }
 
 button { font: inherit; color: inherit; }
@@ -162,7 +162,7 @@ button { font: inherit; color: inherit; }
 }
 .menu-inner {
   position: relative; width: min(480px, 94vw); max-height: 100%;
-  overflow-y: auto; overscroll-behavior: contain;
+  overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y;
   display: flex; flex-direction: column; align-items: center; gap: 12px;
   padding: 22px 20px calc(18px + env(safe-area-inset-bottom));
   background: rgba(14, 17, 24, .86);
@@ -192,103 +192,159 @@ button { font: inherit; color: inherit; }
 
 /* ── HUD ═══════════════════════════════════════════════════════════════════ */
 /* main.js initHud() 会将 #hud 置为 display:block（内联），此处默认隐藏 */
-#hud { position: absolute; inset: 0; z-index: 20; display: none; pointer-events: none; }
-#hud > * { pointer-events: auto; }
-#hud button { -webkit-touch-callout: none; }
+#hud {
+  position: absolute; inset: 0; z-index: 20; display: none; pointer-events: none;
+  touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+}
+#hud > * { pointer-events: auto; touch-action: none; }
+#hud button { touch-action: none; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 
 #topbar {
   position: absolute; z-index: 5;
   top: calc(8px + env(safe-area-inset-top)); left: 8px; right: 8px;
   display: none;               /* main.js initHud() 会置为 flex（内联） */
-  justify-content: flex-start; align-items: center; gap: 10px; pointer-events: none;
+  justify-content: flex-start; align-items: center; gap: 8px; pointer-events: none;
 }
-.tag-group { display: flex; gap: 5px; flex-wrap: wrap; pointer-events: auto; }
-.topbar-center { margin-left: auto; margin-right: auto; }
+.tag-group { display: flex; gap: 4px; flex-wrap: nowrap; pointer-events: auto; align-items: center; }
+.topbar-center {
+  position: absolute; left: 50%; transform: translateX(-50%);
+}
 .tag {
-  background: rgba(14, 18, 26, .62); border: 1.5px solid rgba(255,255,255,.22);
-  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
-  border-radius: 6px;
-  padding: 4px 9px; font-size: 12px; color: var(--txt);
+  background: rgba(20, 24, 30, .52); border: 1.5px solid rgba(255,255,255,.26);
+  border-radius: 3px;
+  padding: 4px 8px; font-size: 11px; color: var(--txt);
   pointer-events: auto; white-space: nowrap;
 }
 .tag-btn { cursor: pointer; }
-.tag-btn:active { background: var(--gold); color: #000; }
+.tag-btn:active { background: rgba(255,255,255,.36); color: #fff; border-color: #fff; }
+
+/* 基岩版顶部居中紧凑像素小方框 */
+.top-ico {
+  width: 34px; height: 30px; padding: 0; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: rgba(24, 28, 34, .46);
+  border: 1.5px solid rgba(255,255,255,.36);
+  border-radius: 3px;
+  color: rgba(255,255,255,.92);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.16), 0 1px 3px rgba(0,0,0,.35);
+  outline: none;
+  transition: background-color .08s, transform .08s, border-color .08s;
+}
+.top-ico svg { width: 17px; height: 17px; fill: currentColor; pointer-events: none; image-rendering: pixelated; }
+.top-ico:active, .top-ico.active, .top-ico.toggled {
+  background: rgba(255,255,255,.36); border-color: #fff; color: #fff;
+  transform: scale(0.93);
+}
 
 /* 触屏视角层：覆盖画布；仅粗指针设备启用（见文末可见性规则） */
 #look-layer { position: absolute; inset: 0; z-index: 1; touch-action: none; cursor: crosshair; }
 
-/* 左下：基岩版新触控虚拟摇杆（半透明现代圆环 + 上推疾跑光弧） */
+/* 左下：基岩版新触控虚拟摇杆（纯像素极简圆盘 + 四向小三角 + 上推冲刺箭头） */
 #joy {
   position: absolute; z-index: 2;
-  left: calc(20px + env(safe-area-inset-left));
-  bottom: calc(22px + env(safe-area-inset-bottom));
-  width: 156px; height: 156px; touch-action: none;
+  left: calc(22px + env(safe-area-inset-left));
+  bottom: calc(26px + env(safe-area-inset-bottom));
+  width: 148px; height: 148px; touch-action: none;
 }
 #joy-base {
   position: absolute; inset: 0; border-radius: 50%;
-  border: 2px solid rgba(255,255,255,.32);
-  background: radial-gradient(circle, rgba(255,255,255,.06) 0%, rgba(16,20,28,.38) 75%);
-  backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px);
-  box-shadow: inset 0 0 18px rgba(0,0,0,.25), 0 4px 14px rgba(0,0,0,.28);
-  transition: border-color .12s, box-shadow .12s;
+  border: 2px solid rgba(255,255,255,.36);
+  background: rgba(26, 30, 36, .34);
+  box-shadow: inset 0 0 0 2px rgba(0,0,0,.22), 0 2px 8px rgba(0,0,0,.28);
+  transition: border-color .1s, background-color .1s;
 }
 #joy-base.sprinting {
-  border-color: rgba(244, 201, 93, .92);
-  box-shadow: inset 0 14px 20px -10px rgba(244,201,93,.45), 0 0 16px rgba(244,201,93,.35);
+  border-color: rgba(255,255,255,.88);
+  background: rgba(40, 46, 56, .42);
 }
-.joy-sprint-arc {
-  position: absolute; top: 5px; left: 50%; transform: translateX(-50%);
-  font-size: 10px; font-weight: 700; letter-spacing: .5px;
-  color: rgba(255,255,255,.45); pointer-events: none;
+.joy-sprint-ind {
+  position: absolute; top: -22px; left: 50%; transform: translateX(-50%);
+  width: 20px; height: 20px;
+  color: rgba(255,255,255,.32); pointer-events: none;
+  transition: color .1s, transform .1s;
 }
-#joy-base.sprinting .joy-sprint-arc { color: #f4c95d; }
+.joy-sprint-ind svg { width: 100%; height: 100%; fill: currentColor; image-rendering: pixelated; }
+#joy-base.sprinting .joy-sprint-ind { color: #fff; transform: translateX(-50%) translateY(-2px); }
+
+.joy-dir {
+  position: absolute; width: 0; height: 0; pointer-events: none; opacity: .45;
+}
+.joy-dir.up    { top: 10px; left: 50%; margin-left: -5px; border-left: 5px solid transparent; border-right: 5px solid transparent; border-bottom: 6px solid #fff; }
+.joy-dir.down  { bottom: 10px; left: 50%; margin-left: -5px; border-left: 5px solid transparent; border-right: 5px solid transparent; border-top: 6px solid #fff; }
+.joy-dir.left  { left: 10px; top: 50%; margin-top: -5px; border-top: 5px solid transparent; border-bottom: 5px solid transparent; border-right: 6px solid #fff; }
+.joy-dir.right { right: 10px; top: 50%; margin-top: -5px; border-top: 5px solid transparent; border-bottom: 5px solid transparent; border-left: 6px solid #fff; }
+
 #joy-knob {
   position: absolute; left: 50%; top: 50%;
-  width: 60px; height: 60px; margin: -30px 0 0 -30px; border-radius: 50%;
-  border: 2px solid rgba(255,255,255,.65);
-  background: radial-gradient(circle at 35% 30%, rgba(255,255,255,.55), rgba(180,190,210,.28));
-  box-shadow: 0 3px 10px rgba(0,0,0,.4);
+  width: 56px; height: 56px; margin: -28px 0 0 -28px; border-radius: 50%;
+  border: 2px solid rgba(255,255,255,.78);
+  background: rgba(225, 232, 240, .42);
+  box-shadow: inset 0 2px 0 rgba(255,255,255,.35), 0 2px 6px rgba(0,0,0,.38);
   will-change: transform; pointer-events: none;
 }
 
-/* 右下：基岩版新触控动作键（毛玻璃圆键 + 图标 + 潜行切换高亮） */
+/* 底部快捷栏旁：基岩版经典 ··· 背包方键 */
+.act-inv-dots {
+  position: absolute; z-index: 2;
+  left: calc(50% + 178px);
+  bottom: calc(12px + env(safe-area-inset-bottom));
+  width: 40px; height: 40px; padding: 0; cursor: pointer;
+  border-radius: 4px;
+  border: 2px solid rgba(255,255,255,.42);
+  background: rgba(24, 28, 34, .46);
+  color: rgba(255,255,255,.94);
+  box-shadow: inset 0 0 0 1px rgba(0,0,0,.28), 0 2px 6px rgba(0,0,0,.32);
+  display: flex; align-items: center; justify-content: center;
+  touch-action: none; outline: none;
+  transition: transform .07s, background-color .08s, border-color .08s;
+}
+.act-inv-dots svg { width: 22px; height: 22px; fill: currentColor; pointer-events: none; image-rendering: pixelated; }
+.act-inv-dots:active, .act-inv-dots.active {
+  background: rgba(255,255,255,.38); border-color: #fff; transform: scale(0.92);
+}
+
+/* 右下：基岩版新触控右手弧形动作键集群（纯像素图标，无文字，无毛玻璃） */
 #actions {
   position: absolute; z-index: 2;
-  right: calc(20px + env(safe-area-inset-right));
-  bottom: calc(22px + env(safe-area-inset-bottom));
-  display: grid; grid-template-columns: 64px 72px; gap: 10px;
-  align-items: center; justify-items: center;
+  right: calc(16px + env(safe-area-inset-right));
+  bottom: calc(18px + env(safe-area-inset-bottom));
+  width: 222px; height: 214px;
+  pointer-events: none;
   touch-action: none;
 }
 .act {
-  width: 62px; height: 62px; border-radius: 50%; cursor: pointer;
-  border: 2px solid rgba(255,255,255,.34);
-  color: rgba(255,255,255,.92); font-size: 11px; font-weight: 700;
-  text-shadow: 0 1px 2px rgba(0,0,0,.85);
-  background: rgba(18, 22, 32, .44);
-  backdrop-filter: blur(5px); -webkit-backdrop-filter: blur(5px);
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.18), 0 4px 12px rgba(0,0,0,.32);
+  position: absolute; pointer-events: auto;
+  width: 58px; height: 58px; border-radius: 50%; cursor: pointer; padding: 0;
+  border: 2px solid rgba(255,255,255,.44);
+  color: rgba(255,255,255,.94);
+  background: rgba(24, 28, 34, .42);
+  box-shadow: inset 0 0 0 1px rgba(0,0,0,.28), 0 2px 8px rgba(0,0,0,.32);
   touch-action: none; outline: none;
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
-  transition: transform .08s, background-color .1s, border-color .1s;
+  display: flex; align-items: center; justify-content: center;
+  transition: transform .07s, background-color .08s, border-color .08s;
 }
-.act svg { width: 22px; height: 22px; fill: currentColor; pointer-events: none; }
-.act span { line-height: 1; pointer-events: none; }
+.act svg { width: 28px; height: 28px; fill: currentColor; pointer-events: none; image-rendering: pixelated; filter: drop-shadow(0 1px 0 rgba(0,0,0,.65)); }
 .act:active, .act.active {
-  background: rgba(244, 201, 93, .85); border-color: #fff; color: #111;
-  text-shadow: none; transform: scale(0.94);
+  background: rgba(255,255,255,.40); border-color: #fff; color: #fff;
+  transform: scale(0.92);
 }
 .act.toggled {
-  background: rgba(94, 200, 120, .78); border-color: #d8ffdf; color: #081c0d;
-  text-shadow: none; box-shadow: 0 0 14px rgba(94, 200, 120, .55);
+  background: rgba(255,255,255,.34); border-color: #fff; color: #fff;
+  box-shadow: inset 0 0 0 2px rgba(255,255,255,.85), 0 0 10px rgba(255,255,255,.32);
 }
-.act-jump { grid-column: 2; grid-row: 3; width: 76px; height: 76px; font-size: 12px; }
-.act-jump svg { width: 26px; height: 26px; }
+/* 基岩版新触控经典右手弧形排布 */
+.act-jump   { right: 6px;   bottom: 6px;   width: 68px; height: 68px; }
+.act-jump svg { width: 32px; height: 32px; }
+.act-sneak  { right: 86px;  bottom: 12px;  width: 56px; height: 56px; }
+.act-use    { right: 12px;  bottom: 88px;  width: 60px; height: 60px; }
+.act-attack { right: 82px;  bottom: 108px; width: 60px; height: 60px; }
+.act-sprint { right: 152px; bottom: 48px;  width: 52px; height: 52px; }
+.act-sprint svg { width: 24px; height: 24px; }
 
 /* ── 全局日志控制台（深色等宽；main.js 与壳层都会写入）──────────────────── */
 #log {
   position: absolute; left: 0; right: 0; bottom: 0; z-index: 26;
-  max-height: 34vh; overflow-y: auto; overscroll-behavior: contain;
+  max-height: 34vh; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; touch-action: pan-y;
   display: none;                /* main.js / ui.js 通过内联 style.display 切换 */
   background: rgba(6, 8, 12, .94);
   border-top: 2px solid var(--edge);
@@ -303,7 +359,7 @@ button { font: inherit; color: inherit; }
 /* ── 面板（设置 / 关于 / 错误 共用）───────────────────────────────────────── */
 .panel {
   width: min(520px, 94vw); max-height: min(86vh, 86dvh);
-  overflow-y: auto; overscroll-behavior: contain;
+  overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y;
   padding: 16px;
   border: 2px solid var(--edge);
   background-color: #3d4453;
@@ -387,13 +443,23 @@ button { font: inherit; color: inherit; }
 body[data-ctrl="off"] .ctrl { display: none !important; }
 
 /* ── 小屏 / 横屏适配 ─────────────────────────────────────────────────────── */
-@media (max-width: 560px) {
-  #joy { width: 124px; height: 124px; }
-  #joy-knob { width: 50px; height: 50px; margin: -25px 0 0 -25px; }
-  #actions { grid-template-columns: 56px 56px; gap: 8px; }
-  .act { width: 56px; height: 56px; font-size: 12px; }
-  .act-jump { width: 66px; height: 66px; font-size: 14px; }
-  .tag { padding: 3px 8px; font-size: 11px; }
+@media (max-width: 680px), (max-height: 480px) {
+  #joy { width: 124px; height: 124px; left: calc(14px + env(safe-area-inset-left)); bottom: calc(18px + env(safe-area-inset-bottom)); }
+  #joy-knob { width: 46px; height: 46px; margin: -23px 0 0 -23px; }
+  #actions { width: 186px; height: 182px; right: calc(10px + env(safe-area-inset-right)); bottom: calc(12px + env(safe-area-inset-bottom)); }
+  .act svg { width: 22px; height: 22px; }
+  .act-jump   { right: 4px;   bottom: 4px;   width: 58px; height: 58px; }
+  .act-jump svg { width: 26px; height: 26px; }
+  .act-sneak  { right: 72px;  bottom: 10px;  width: 48px; height: 48px; }
+  .act-use    { right: 8px;   bottom: 72px;  width: 50px; height: 50px; }
+  .act-attack { right: 68px;  bottom: 90px;  width: 50px; height: 50px; }
+  .act-sprint { right: 128px; bottom: 40px;  width: 44px; height: 44px; }
+  .act-sprint svg { width: 20px; height: 20px; }
+  .act-inv-dots { left: calc(50% + 114px); width: 34px; height: 34px; bottom: calc(8px + env(safe-area-inset-bottom)); }
+  .act-inv-dots svg { width: 18px; height: 18px; }
+  .top-ico { width: 30px; height: 26px; }
+  .top-ico svg { width: 15px; height: 15px; }
+  .tag { padding: 3px 6px; font-size: 10px; }
 }
 @media (max-height: 480px) {
   #boot, .menu-inner { padding-top: 10px; padding-bottom: 10px; gap: 8px; }
