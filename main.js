@@ -54,13 +54,94 @@ function showRetry(err, singleCore = false) {
 }
 retryBtn.addEventListener('click', () => location.reload());
 
+// GPU/WebGPU 运行时诊断探针（只读观测，不改变任何渲染调用行为）
+const gpuDiag = {
+  ctx: [], cfg: 'none', tex: 'none', acq: 0, sub: 0, err: [], lines: [],
+};
+try {
+  const origGetCtx = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function(type, opts) {
+    const res = origGetCtx.apply(this, arguments);
+    if (this && this.id === 'canvas') {
+      gpuDiag.ctx.push(`${type}:${res ? 'ok' : 'null'}`);
+      if (gpuDiag.ctx.length > 6) gpuDiag.ctx.shift();
+    }
+    return res;
+  };
+  if (typeof GPUCanvasContext !== 'undefined' && GPUCanvasContext.prototype) {
+    const origCfg = GPUCanvasContext.prototype.configure;
+    GPUCanvasContext.prototype.configure = function(c) {
+      try {
+        gpuDiag.cfg = `${c?.format || '?'} alpha=${c?.alphaMode || 'default'} usage=${c?.usage ?? '?'} vf=${Array.isArray(c?.viewFormats) ? c.viewFormats.length : 0}`;
+        return origCfg.apply(this, arguments);
+      } catch (e) {
+        gpuDiag.err.push('cfg:' + (e?.message || e));
+        throw e;
+      }
+    };
+    const origGetTex = GPUCanvasContext.prototype.getCurrentTexture;
+    GPUCanvasContext.prototype.getCurrentTexture = function() {
+      try {
+        const t = origGetTex.apply(this, arguments);
+        gpuDiag.acq++;
+        if (t && (gpuDiag.acq === 1 || gpuDiag.acq % 120 === 0)) {
+          gpuDiag.tex = `${t.width}x${t.height} ${t.format}`;
+        }
+        return t;
+      } catch (e) {
+        gpuDiag.err.push('acq:' + (e?.message || e));
+        throw e;
+      }
+    };
+  }
+  if (typeof GPUQueue !== 'undefined' && GPUQueue.prototype) {
+    const origSub = GPUQueue.prototype.submit;
+    GPUQueue.prototype.submit = function() {
+      gpuDiag.sub++;
+      return origSub.apply(this, arguments);
+    };
+  }
+  if (typeof GPUAdapter !== 'undefined' && GPUAdapter.prototype) {
+    const origReqDev = GPUAdapter.prototype.requestDevice;
+    GPUAdapter.prototype.requestDevice = function() {
+      return origReqDev.apply(this, arguments).then((dev) => {
+        try {
+          dev.addEventListener('uncapturederror', (ev) => {
+            if (gpuDiag.err.length < 8) gpuDiag.err.push('gpu:' + (ev?.error?.message || ev?.error || 'err'));
+          });
+        } catch {}
+        return dev;
+      });
+    };
+  }
+} catch {}
+
+function gpuDiagSummary() {
+  const c = document.getElementById('canvas');
+  const cvs = c ? `${c.width}x${c.height}(css:${c.clientWidth}x${c.clientHeight})` : 'none';
+  const errStr = gpuDiag.err.length ? gpuDiag.err.slice(-3).join(' | ') : 'none';
+  return `[gpu-diag] gpu=${!!navigator.gpu} ctx=[${gpuDiag.ctx.join(',')}] cvs=${cvs} acq=${gpuDiag.acq} sub=${gpuDiag.sub} tex=${gpuDiag.tex} cfg=(${gpuDiag.cfg}) err=${errStr}`;
+}
+
 function logLine(s) {
+  if (typeof s === 'string' && /\[wasm-gpu\]|Sunrise renderer|WebGPU|device lost|FAILED|panic/i.test(s)) {
+    if (gpuDiag.lines.length < 20) gpuDiag.lines.push(s.trim());
+  }
+  const atBottom = (logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight) < 48;
   logEl.textContent += s + '\n';
   while (logEl.textContent.length > 60000) logEl.textContent = logEl.textContent.slice(-40000);
-  logEl.scrollTop = logEl.scrollHeight;
+  if (atBottom) logEl.scrollTop = logEl.scrollHeight;
 }
 document.getElementById('logBtn').addEventListener('click', () => {
-  logEl.style.display = logEl.style.display === 'block' ? 'none' : 'block';
+  const opening = logEl.style.display !== 'block';
+  logEl.style.display = opening ? 'block' : 'none';
+  if (opening) {
+    logEl.textContent += '\n' + gpuDiagSummary() + '\n';
+    if (gpuDiag.lines.length) {
+      logEl.textContent += '[gpu-boot-lines]\n' + gpuDiag.lines.join('\n') + '\n';
+    }
+    logEl.scrollTop = logEl.scrollHeight;
+  }
 });
 
 class ExitSignal extends Error {
@@ -1903,6 +1984,8 @@ default_enabled = false
             hbCopy.set(hbU8.subarray(0, n));
             logLine(hbDec.decode(hbCopy.subarray(0, n)));
           }
+          window.__hbTick = (window.__hbTick || 0) + 1;
+          if (window.__hbTick % 3 === 1) logLine(gpuDiagSummary());
         } catch (e) { logLine('[hb] snapshot error: ' + e); }
       }, 2000);
     } catch (e) { console.log('[hb] heartbeat init failed:', e); }
