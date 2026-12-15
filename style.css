@@ -239,47 +239,38 @@ button { font: inherit; color: inherit; }
 /* 触屏视角层：覆盖画布；仅粗指针设备启用（见文末可见性规则） */
 #look-layer { position: absolute; inset: 0; z-index: 1; touch-action: none; cursor: crosshair; }
 
-/* 左下：基岩版新触控虚拟摇杆（纯像素极简圆盘 + 四向小三角 + 上推冲刺箭头） */
+/* 左下：TouchController / 基岩版新触控极简虚拟摇杆 */
 #joy {
   position: absolute; z-index: 2;
-  left: calc(22px + env(safe-area-inset-left));
-  bottom: calc(26px + env(safe-area-inset-bottom));
-  width: 148px; height: 148px; touch-action: none;
+  left: calc(28px + env(safe-area-inset-left));
+  bottom: calc(30px + env(safe-area-inset-bottom));
+  width: 144px; height: 144px; touch-action: none;
 }
 #joy-base {
   position: absolute; inset: 0; border-radius: 50%;
-  border: 2px solid rgba(255,255,255,.36);
-  background: rgba(26, 30, 36, .34);
-  box-shadow: inset 0 0 0 2px rgba(0,0,0,.22), 0 2px 8px rgba(0,0,0,.28);
+  border: 1.5px solid rgba(255,255,255,.26);
+  background: rgba(24, 26, 30, .32);
   transition: border-color .1s, background-color .1s;
 }
 #joy-base.sprinting {
-  border-color: rgba(255,255,255,.88);
-  background: rgba(40, 46, 56, .42);
+  border-color: rgba(255,255,255,.85);
+  background: rgba(42, 46, 54, .42);
 }
 .joy-sprint-ind {
   position: absolute; top: -22px; left: 50%; transform: translateX(-50%);
-  width: 20px; height: 20px;
-  color: rgba(255,255,255,.32); pointer-events: none;
+  width: 18px; height: 18px;
+  color: rgba(255,255,255,.28); pointer-events: none;
   transition: color .1s, transform .1s;
 }
-.joy-sprint-ind svg { width: 100%; height: 100%; fill: currentColor; image-rendering: pixelated; }
+.joy-sprint-ind svg { width: 100%; height: 100%; fill: currentColor; }
 #joy-base.sprinting .joy-sprint-ind { color: #fff; transform: translateX(-50%) translateY(-2px); }
-
-.joy-dir {
-  position: absolute; width: 0; height: 0; pointer-events: none; opacity: .45;
-}
-.joy-dir.up    { top: 10px; left: 50%; margin-left: -5px; border-left: 5px solid transparent; border-right: 5px solid transparent; border-bottom: 6px solid #fff; }
-.joy-dir.down  { bottom: 10px; left: 50%; margin-left: -5px; border-left: 5px solid transparent; border-right: 5px solid transparent; border-top: 6px solid #fff; }
-.joy-dir.left  { left: 10px; top: 50%; margin-top: -5px; border-top: 5px solid transparent; border-bottom: 5px solid transparent; border-right: 6px solid #fff; }
-.joy-dir.right { right: 10px; top: 50%; margin-top: -5px; border-top: 5px solid transparent; border-bottom: 5px solid transparent; border-left: 6px solid #fff; }
 
 #joy-knob {
   position: absolute; left: 50%; top: 50%;
-  width: 56px; height: 56px; margin: -28px 0 0 -28px; border-radius: 50%;
-  border: 2px solid rgba(255,255,255,.78);
-  background: rgba(225, 232, 240, .42);
-  box-shadow: inset 0 2px 0 rgba(255,255,255,.35), 0 2px 6px rgba(0,0,0,.38);
+  width: 52px; height: 52px; margin: -26px 0 0 -26px; border-radius: 50%;
+  border: 1.5px solid rgba(255,255,255,.68);
+  background: rgba(236, 240, 246, .42);
+  box-shadow: 0 2px 6px rgba(0,0,0,.32);
   will-change: transform; pointer-events: none;
 }
 
@@ -288,58 +279,57 @@ button { font: inherit; color: inherit; }
   position: absolute; z-index: 2;
   left: calc(50% + 178px);
   bottom: calc(12px + env(safe-area-inset-bottom));
-  width: 40px; height: 40px; padding: 0; cursor: pointer;
+  width: 38px; height: 38px; padding: 0; cursor: pointer;
   border-radius: 4px;
-  border: 2px solid rgba(255,255,255,.42);
-  background: rgba(24, 28, 34, .46);
+  border: 1.5px solid rgba(255,255,255,.30);
+  background: rgba(24, 26, 30, .44);
   color: rgba(255,255,255,.94);
-  box-shadow: inset 0 0 0 1px rgba(0,0,0,.28), 0 2px 6px rgba(0,0,0,.32);
   display: flex; align-items: center; justify-content: center;
   touch-action: none; outline: none;
   transition: transform .07s, background-color .08s, border-color .08s;
 }
-.act-inv-dots svg { width: 22px; height: 22px; fill: currentColor; pointer-events: none; image-rendering: pixelated; }
+.act-inv-dots svg { width: 20px; height: 20px; fill: currentColor; pointer-events: none; }
 .act-inv-dots:active, .act-inv-dots.active {
   background: rgba(255,255,255,.38); border-color: #fff; transform: scale(0.92);
 }
 
-/* 右下：基岩版新触控右手弧形动作键集群（纯像素图标，无文字，无毛玻璃） */
+/* 右下：严格按 TouchController BuiltinLayers.kt 错位双列蜂窝排布
+   右列(上→下): Jump(22,165) / Sneak(22,102) / Use(22,37)
+   左列(上→下): Sprint(86,134) / Attack(86,70) */
 #actions {
   position: absolute; z-index: 2;
-  right: calc(16px + env(safe-area-inset-right));
-  bottom: calc(18px + env(safe-area-inset-bottom));
-  width: 222px; height: 214px;
+  right: calc(18px + env(safe-area-inset-right));
+  bottom: calc(14px + env(safe-area-inset-bottom));
+  width: 164px; height: 242px;
   pointer-events: none;
   touch-action: none;
 }
 .act {
   position: absolute; pointer-events: auto;
-  width: 58px; height: 58px; border-radius: 50%; cursor: pointer; padding: 0;
-  border: 2px solid rgba(255,255,255,.44);
+  width: 60px; height: 60px; border-radius: 50%; cursor: pointer; padding: 0;
+  border: 1.5px solid rgba(255,255,255,.28);
   color: rgba(255,255,255,.94);
-  background: rgba(24, 28, 34, .42);
-  box-shadow: inset 0 0 0 1px rgba(0,0,0,.28), 0 2px 8px rgba(0,0,0,.32);
+  background: rgba(24, 26, 30, .42);
+  box-shadow: 0 2px 6px rgba(0,0,0,.28);
   touch-action: none; outline: none;
   display: flex; align-items: center; justify-content: center;
   transition: transform .07s, background-color .08s, border-color .08s;
 }
-.act svg { width: 28px; height: 28px; fill: currentColor; pointer-events: none; image-rendering: pixelated; filter: drop-shadow(0 1px 0 rgba(0,0,0,.65)); }
+.act svg { width: 28px; height: 28px; fill: currentColor; pointer-events: none; filter: drop-shadow(0 1px 1px rgba(0,0,0,.55)); }
 .act:active, .act.active {
   background: rgba(255,255,255,.40); border-color: #fff; color: #fff;
   transform: scale(0.92);
 }
 .act.toggled {
   background: rgba(255,255,255,.34); border-color: #fff; color: #fff;
-  box-shadow: inset 0 0 0 2px rgba(255,255,255,.85), 0 0 10px rgba(255,255,255,.32);
+  box-shadow: inset 0 0 0 2px rgba(255,255,255,.88), 0 0 10px rgba(255,255,255,.28);
 }
-/* 基岩版新触控经典右手弧形排布 */
-.act-jump   { right: 6px;   bottom: 6px;   width: 68px; height: 68px; }
-.act-jump svg { width: 32px; height: 32px; }
-.act-sneak  { right: 86px;  bottom: 12px;  width: 56px; height: 56px; }
-.act-use    { right: 12px;  bottom: 88px;  width: 60px; height: 60px; }
-.act-attack { right: 82px;  bottom: 108px; width: 60px; height: 60px; }
-.act-sprint { right: 152px; bottom: 48px;  width: 52px; height: 52px; }
-.act-sprint svg { width: 24px; height: 24px; }
+/* 精确错位双列坐标（按钮统一 60px，水平步距 72px，垂直步距 72px，交错 36px） */
+.act-jump   { right: 10px; bottom: 168px; }
+.act-sneak  { right: 10px; bottom: 96px;  }
+.act-use    { right: 10px; bottom: 24px;  }
+.act-sprint { right: 82px; bottom: 132px; }
+.act-attack { right: 82px; bottom: 60px;  }
 
 /* ── 全局日志控制台（深色等宽；main.js 与壳层都会写入）──────────────────── */
 #log {
@@ -444,17 +434,16 @@ body[data-ctrl="off"] .ctrl { display: none !important; }
 
 /* ── 小屏 / 横屏适配 ─────────────────────────────────────────────────────── */
 @media (max-width: 680px), (max-height: 480px) {
-  #joy { width: 124px; height: 124px; left: calc(14px + env(safe-area-inset-left)); bottom: calc(18px + env(safe-area-inset-bottom)); }
-  #joy-knob { width: 46px; height: 46px; margin: -23px 0 0 -23px; }
-  #actions { width: 186px; height: 182px; right: calc(10px + env(safe-area-inset-right)); bottom: calc(12px + env(safe-area-inset-bottom)); }
+  #joy { width: 120px; height: 120px; left: calc(16px + env(safe-area-inset-left)); bottom: calc(18px + env(safe-area-inset-bottom)); }
+  #joy-knob { width: 44px; height: 44px; margin: -22px 0 0 -22px; }
+  #actions { width: 132px; height: 196px; right: calc(12px + env(safe-area-inset-right)); bottom: calc(10px + env(safe-area-inset-bottom)); }
+  .act { width: 48px; height: 48px; }
   .act svg { width: 22px; height: 22px; }
-  .act-jump   { right: 4px;   bottom: 4px;   width: 58px; height: 58px; }
-  .act-jump svg { width: 26px; height: 26px; }
-  .act-sneak  { right: 72px;  bottom: 10px;  width: 48px; height: 48px; }
-  .act-use    { right: 8px;   bottom: 72px;  width: 50px; height: 50px; }
-  .act-attack { right: 68px;  bottom: 90px;  width: 50px; height: 50px; }
-  .act-sprint { right: 128px; bottom: 40px;  width: 44px; height: 44px; }
-  .act-sprint svg { width: 20px; height: 20px; }
+  .act-jump   { right: 6px;  bottom: 134px; }
+  .act-sneak  { right: 6px;  bottom: 76px;  }
+  .act-use    { right: 6px;  bottom: 18px;  }
+  .act-sprint { right: 64px; bottom: 105px; }
+  .act-attack { right: 64px; bottom: 47px;  }
   .act-inv-dots { left: calc(50% + 114px); width: 34px; height: 34px; bottom: calc(8px + env(safe-area-inset-bottom)); }
   .act-inv-dots svg { width: 18px; height: 18px; }
   .top-ico { width: 30px; height: 26px; }
