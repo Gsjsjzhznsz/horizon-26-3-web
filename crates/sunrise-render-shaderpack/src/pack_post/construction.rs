@@ -259,8 +259,8 @@ pub fn checked<T>(device: &wgpu::Device, create: impl FnOnce() -> T) -> Result<T
     let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
     let value = std::panic::catch_unwind(std::panic::AssertUnwindSafe(create))
         .map_err(|payload| panic_text(&*payload));
-    let internal = pollster::block_on(internal.pop());
-    match pollster::block_on(validation.pop()).or(internal) {
+    let internal = pop_error_future(internal.pop());
+    match pop_error_future(validation.pop()).or(internal) {
         Some(e) => {
             // The details are in the error's description or its sources.
             let mut message = match &e {
@@ -506,9 +506,9 @@ pub fn try_create(
 /// Blocks until `scope`'s result is in, then whether it held no error.
 fn pollster_poll<F>(errors: F) -> bool
 where
-    F: std::future::Future<Output = Option<wgpu::Error>>,
+    F: std::future::Future<Output = Option<wgpu::Error>> + 'static,
 {
-    pollster::block_on(errors).is_none()
+    pop_error_future(errors).is_none()
 }
 
 pub fn block_ids(
@@ -3741,5 +3741,34 @@ impl PackPost {
         }
         queue.write_buffer(buffer, 0, bytes);
         true
+    }
+}
+
+fn pop_error_future<F>(fut: F) -> Option<wgpu::Error>
+where
+    F: std::future::Future<Output = Option<wgpu::Error>> + 'static,
+{
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        pollster::block_on(fut)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        use std::pin::Pin;
+        use std::task::{Context, Poll, Waker};
+        let mut fut = Box::pin(fut);
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        match Pin::as_mut(&mut fut).poll(&mut cx) {
+            Poll::Ready(err) => err,
+            Poll::Pending => {
+                wasm_bindgen_futures::spawn_local(async move {
+                    if let Some(err) = fut.await {
+                        log::warn!("Sunrise shaderpack (WebGPU async error scope): {err}");
+                    }
+                });
+                None
+            }
+        }
     }
 }

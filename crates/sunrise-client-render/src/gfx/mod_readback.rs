@@ -163,8 +163,8 @@ impl ModReadbacks {
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let validation = pollster::block_on(validation.pop());
-        let out_of_memory = pollster::block_on(out_of_memory.pop());
+        let validation = crate::gfx::pop_error_future(validation.pop());
+        let out_of_memory = crate::gfx::pop_error_future(out_of_memory.pop());
         if let Some(error) = validation {
             log::warn!("Sunrise: a mod readback buffer was refused by the device: {error}");
             return Err(BufferError::ExceedsDeviceLimit);

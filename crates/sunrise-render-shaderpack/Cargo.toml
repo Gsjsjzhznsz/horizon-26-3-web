@@ -37,3 +37,6 @@ workspace = true
 name = "shader_fuzz"
 path = "examples/shader_fuzz/main.rs"
 test = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen-futures = "0.4.79"

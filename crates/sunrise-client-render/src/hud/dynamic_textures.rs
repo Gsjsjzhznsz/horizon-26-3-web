@@ -515,8 +515,8 @@ impl Store {
                             | wgpu::TextureUsages::COPY_SRC,
                         view_formats: &[],
                     });
-                    let failed = pollster::block_on(out_of_memory.pop())
-                        .or(pollster::block_on(validation.pop()));
+                    let failed = crate::gfx::pop_error_future(out_of_memory.pop())
+                        .or(crate::gfx::pop_error_future(validation.pop()));
                     if let Some(error) = failed {
                         log::warn!("dynamic texture {handle} was not created: {error}");
                         textures.remove(handle);

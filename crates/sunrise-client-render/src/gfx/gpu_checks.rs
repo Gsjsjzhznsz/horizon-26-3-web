@@ -14,8 +14,8 @@ impl GpuChecks {
     }
 
     pub(super) fn pop(self) -> Option<wgpu::Error> {
-        let validation = pollster::block_on(self.validation.pop());
-        let memory = pollster::block_on(self.memory.pop());
+        let validation = crate::gfx::pop_error_future(self.validation.pop());
+        let memory = crate::gfx::pop_error_future(self.memory.pop());
         memory.or(validation)
     }
 }

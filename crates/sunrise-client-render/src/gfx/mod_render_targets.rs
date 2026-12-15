@@ -274,8 +274,8 @@ impl ModRenderTargets {
                 has_stencil,
             }
         });
-        let validation = pollster::block_on(validation.pop());
-        let out_of_memory = pollster::block_on(out_of_memory.pop());
+        let validation = crate::gfx::pop_error_future(validation.pop());
+        let out_of_memory = crate::gfx::pop_error_future(out_of_memory.pop());
         if validation.or(out_of_memory).is_some() {
             return Err(RenderTargetError::Device);
         }

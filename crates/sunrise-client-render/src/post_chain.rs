@@ -571,8 +571,8 @@ fn gpu_scopes(device: &wgpu::Device) -> [wgpu::ErrorScopeGuard; 2] {
 
 /// What [`gpu_scopes`] caught, innermost first.
 fn gpu_refusal([validation, internal]: [wgpu::ErrorScopeGuard; 2]) -> Option<String> {
-    let internal = pollster::block_on(internal.pop());
-    let validation = pollster::block_on(validation.pop());
+    let internal = crate::gfx::pop_error_future(internal.pop());
+    let validation = crate::gfx::pop_error_future(validation.pop());
     internal.or(validation).map(|e| e.to_string())
 }
 
@@ -2573,7 +2573,7 @@ mod tests {
         );
         let buffer = crate::gfx::copy_frame(device, &mut encoder, &frame, [8, 4]);
         queue.submit([encoder.finish()]);
-        if let Some(error) = pollster::block_on(scope.pop()) {
+        if let Some(error) = crate::gfx::pop_error_future(scope.pop()) {
             panic!("{error}");
         }
         buffer.map_async(wgpu::MapMode::Read, .., |r| r.unwrap());
@@ -3251,7 +3251,7 @@ mod tests {
         ));
         let buffer = crate::gfx::copy_frame(device, &mut encoder, &frame, [8, 4]);
         queue.submit([encoder.finish()]);
-        if let Some(error) = pollster::block_on(scope.pop()) {
+        if let Some(error) = crate::gfx::pop_error_future(scope.pop()) {
             panic!("{error}");
         }
         buffer.map_async(wgpu::MapMode::Read, .., |r| r.unwrap());

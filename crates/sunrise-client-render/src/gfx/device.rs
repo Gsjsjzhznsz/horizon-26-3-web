@@ -92,6 +92,15 @@ pub(crate) fn backend_order(
     wgpu_backend: bool,
 ) -> Vec<wgpu::Backends> {
     use wgpu::Backends;
+    if cfg!(target_arch = "wasm32") || arch == "wasm32" {
+        if wgpu_backend {
+            return vec![Backends::default()];
+        }
+        return match api {
+            GraphicsApi::OpenGl => vec![Backends::GL],
+            _ => vec![Backends::BROWSER_WEBGPU, Backends::GL],
+        };
+    }
     if os == "macos" || wgpu_backend {
         return vec![Backends::default()];
     }
@@ -109,10 +118,43 @@ pub(crate) fn backend_order(
 }
 fn backends_name(backends: wgpu::Backends) -> &'static str {
     match backends {
+        wgpu::Backends::BROWSER_WEBGPU => "WebGPU",
         wgpu::Backends::VULKAN => "Vulkan",
         wgpu::Backends::DX12 => "DirectX 12",
         wgpu::Backends::GL => "OpenGL",
         _ => "graphics",
+    }
+}
+
+/// Pops a wgpu error scope without blocking the browser main thread on WebGPU promises.
+/// On native (and synchronous WebGL2), resolves immediately; on WebGPU, spawns the
+/// promise onto the browser microtask queue and logs any surfaced GPU error.
+pub fn pop_error_future<F>(fut: F) -> Option<wgpu::Error>
+where
+    F: std::future::Future<Output = Option<wgpu::Error>> + 'static,
+{
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        pollster::block_on(fut)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        use std::pin::Pin;
+        use std::task::{Context, Poll, Waker};
+        let mut fut = Box::pin(fut);
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        match Pin::as_mut(&mut fut).poll(&mut cx) {
+            Poll::Ready(err) => err,
+            Poll::Pending => {
+                wasm_bindgen_futures::spawn_local(async move {
+                    if let Some(err) = fut.await {
+                        log::warn!("Sunrise renderer (WebGPU async error scope): {err}");
+                    }
+                });
+                None
+            }
+        }
     }
 }
 /// Whether an adapter renders on the CPU (WARP, llvmpipe).
@@ -301,6 +343,11 @@ pub(super) async fn open_device(
     ) {
         match open_device_with(window, offscreen, &order, layers, allow_cpu).await {
             Ok(opened) => {
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let info = opened.adapter.get_info();
+                    eprintln!("[wasm-gpu] Opened backend: {:?} ({})", info.backend, info.name);
+                }
                 if let Some(first) = &first {
                     log::warn!(
                         "Sunrise renderer: the chosen graphics API gave no GPU ({first}); {}",

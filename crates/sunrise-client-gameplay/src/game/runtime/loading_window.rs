@@ -165,6 +165,26 @@ pub(in crate::game) fn loading_renderer(
     previous: Option<&Renderer>,
     api: sunrise_client::graphics::GraphicsApi,
 ) -> Result<Renderer> {
+    loading_renderer_with_device(
+        window,
+        offscreen,
+        atlas,
+        panorama,
+        previous,
+        previous.map_or(RendererDevice::New, RendererDevice::Reuse),
+        api,
+    )
+}
+
+pub(in crate::game) fn loading_renderer_with_device(
+    window: Arc<Window>,
+    offscreen: bool,
+    atlas: Option<&sunrise_client::hud::HudAtlas>,
+    panorama: Option<&Arc<sunrise_client::gfx::panorama::Faces>>,
+    previous: Option<&Renderer>,
+    device: RendererDevice<'_>,
+    api: sunrise_client::graphics::GraphicsApi,
+) -> Result<Renderer> {
     static FORCEFIELD: [u8; 4] = [0; 4];
     static EMPTY_HUD: [u8; 4] = [0, 0, 0, 255];
     static EMPTY_GLINT: [u8; 4] = [0; 4];
@@ -200,7 +220,7 @@ pub(in crate::game) fn loading_renderer(
         (&FORCEFIELD[..], 1),
         panorama,
         None,
-        previous.map_or(RendererDevice::New, RendererDevice::Reuse),
+        device,
         api,
         // It draws no terrain.
         false,

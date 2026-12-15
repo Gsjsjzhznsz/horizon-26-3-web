@@ -534,8 +534,8 @@ impl CoreText {
                 wgpu::BlendState::REPLACE,
                 wgpu::ColorWrites::ALPHA,
             );
-            let internal = pollster::block_on(internal.pop());
-            match internal.or(pollster::block_on(validation.pop())) {
+            let internal = crate::gfx::pop_error_future(internal.pop());
+            match internal.or(crate::gfx::pop_error_future(validation.pop())) {
                 Some(e) => {
                     log::warn!("the resource pack's world text HDR mark shader is not used: {e}");
                     (None, None)

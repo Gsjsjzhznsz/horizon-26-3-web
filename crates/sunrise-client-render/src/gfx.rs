@@ -530,6 +530,7 @@ pub use solid_pipeline::*;
 mod frame;
 pub use frame::*;
 mod device;
+pub use device::pop_error_future;
 pub use device::*;
 /// Logs a step of the renderer's start, for a native crash in the graphics
 /// driver: it leaves no panic or crash report, so the log's last line is the

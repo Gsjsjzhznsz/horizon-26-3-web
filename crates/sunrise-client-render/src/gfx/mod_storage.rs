@@ -82,8 +82,8 @@ impl ModStorageBuffers {
             usage,
             mapped_at_creation: false,
         });
-        let validation = pollster::block_on(validation.pop());
-        let out_of_memory = pollster::block_on(out_of_memory.pop());
+        let validation = crate::gfx::pop_error_future(validation.pop());
+        let out_of_memory = crate::gfx::pop_error_future(out_of_memory.pop());
         if let Some(error) = validation {
             log::warn!("Sunrise: a mod storage buffer was refused by the device: {error}");
             return Err(BufferError::ExceedsDeviceLimit);
@@ -160,7 +160,7 @@ impl ModStorageBuffers {
                 queue.write_buffer(&buf.buffer, write.offset, &write.data);
             }
         }
-        if let Some(error) = pollster::block_on(validation.pop()) {
+        if let Some(error) = crate::gfx::pop_error_future(validation.pop()) {
             log::warn!("Sunrise: a mod storage buffer write was refused by the device: {error}");
         }
     }

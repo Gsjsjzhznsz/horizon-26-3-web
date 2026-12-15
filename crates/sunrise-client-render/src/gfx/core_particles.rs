@@ -535,8 +535,8 @@ impl CoreParticles {
             multiview_mask: None,
             cache: None,
         });
-        let internal = pollster::block_on(internal.pop());
-        if let Some(e) = internal.or(pollster::block_on(validation.pop())) {
+        let internal = crate::gfx::pop_error_future(internal.pop());
+        if let Some(e) = internal.or(crate::gfx::pop_error_future(validation.pop())) {
             log::warn!("custom particle shader {} is not used: {e}", shader.id);
             return None;
         }

@@ -186,8 +186,8 @@ pub(crate) fn scoped<T>(
     let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
     let made = f();
-    let internal = pollster::block_on(internal.pop());
-    if let Some(e) = internal.or(pollster::block_on(validation.pop())) {
+    let internal = crate::gfx::pop_error_future(internal.pop());
+    if let Some(e) = internal.or(crate::gfx::pop_error_future(validation.pop())) {
         return Err(format!("{pipeline}: {e}"));
     }
     Ok(made)

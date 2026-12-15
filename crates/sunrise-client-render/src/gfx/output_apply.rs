@@ -302,8 +302,8 @@ impl Renderer {
                 hdr
             }
         };
-        let memory = pollster::block_on(memory.pop());
-        if let Some(e) = memory.or(pollster::block_on(validation.pop())) {
+        let memory = crate::gfx::pop_error_future(memory.pop());
+        if let Some(e) = memory.or(crate::gfx::pop_error_future(validation.pop())) {
             return Err(e.to_string());
         }
         // The metadata the swapchain's configuration sends.

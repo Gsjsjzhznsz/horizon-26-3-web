@@ -53,9 +53,9 @@ pub(crate) fn upload_atlas_page(
             },
             size,
         );
-        let memory = pollster::block_on(memory.pop());
-        let internal = pollster::block_on(internal.pop());
-        let validation = pollster::block_on(validation.pop());
+        let memory = crate::gfx::pop_error_future(memory.pop());
+        let internal = crate::gfx::pop_error_future(internal.pop());
+        let validation = crate::gfx::pop_error_future(validation.pop());
         if let Some(error) = memory.or(internal).or(validation) {
             return Err(error.to_string());
         }

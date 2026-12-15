@@ -1078,7 +1078,7 @@ pub(super) fn try_create(
         mapped_at_creation: false,
     });
     // Native error scopes resolve at once.
-    pollster::block_on(scope.pop()).is_none().then_some(buffer)
+    crate::gfx::pop_error_future(scope.pop()).is_none().then_some(buffer)
 }
 
 /// A buffer that is recreated larger when it must hold more.

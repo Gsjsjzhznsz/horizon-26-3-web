@@ -1753,8 +1753,8 @@ impl ModPipelines {
             multiview_mask: None,
             cache: None,
         });
-        let internal = pollster::block_on(internal.pop());
-        let validation = pollster::block_on(validation.pop());
+        let internal = crate::gfx::pop_error_future(internal.pop());
+        let validation = crate::gfx::pop_error_future(validation.pop());
         match internal.or(validation) {
             None => Ok(pipeline),
             Some(error) => Err(error.to_string()),
@@ -1822,8 +1822,8 @@ impl ModPipelines {
             multiview_mask: None,
             cache: None,
         });
-        let internal = pollster::block_on(internal.pop());
-        let validation = pollster::block_on(validation.pop());
+        let internal = crate::gfx::pop_error_future(internal.pop());
+        let validation = crate::gfx::pop_error_future(validation.pop());
         match internal.or(validation) {
             None => Ok(pipeline),
             Some(error) => Err(error.to_string()),
@@ -1925,8 +1925,8 @@ impl ModPipelines {
                 bind_group_layouts: &layouts,
                 ..Default::default()
             });
-            let internal = pollster::block_on(internal.pop());
-            let validation = pollster::block_on(validation.pop());
+            let internal = crate::gfx::pop_error_future(internal.pop());
+            let validation = crate::gfx::pop_error_future(validation.pop());
             if let Some(error) = internal.or(validation) {
                 return Err(format!("OIT stage {stage_idx}: {error}"));
             }
@@ -2096,8 +2096,8 @@ impl ModPipelines {
             sampler: &self.sampler,
         }
         .group(device, "Mod pipeline", &self.vanilla);
-        let internal = pollster::block_on(internal.pop());
-        let validation = pollster::block_on(validation.pop());
+        let internal = crate::gfx::pop_error_future(internal.pop());
+        let validation = crate::gfx::pop_error_future(validation.pop());
         if let Some(error) = internal.or(validation) {
             return Err(error.to_string());
         }
@@ -2216,8 +2216,8 @@ impl ModPipelines {
                         });
                     (pipeline_layout, set1, entries, push)
                 });
-            let internal = pollster::block_on(internal.pop());
-            let validation = pollster::block_on(validation.pop());
+            let internal = crate::gfx::pop_error_future(internal.pop());
+            let validation = crate::gfx::pop_error_future(validation.pop());
             if let Some(error) = internal.or(validation) {
                 return Err(error.to_string());
             }
@@ -3437,7 +3437,7 @@ impl ModPipelines {
                     layout: set1_layout,
                     entries: &bg_entries,
                 });
-                if let Some(error) = pollster::block_on(validation.pop()) {
+                if let Some(error) = crate::gfx::pop_error_future(validation.pop()) {
                     log::warn!(
                         "Sunrise: a mod offscreen draw's set-1 bindings were refused: {error}"
                     );
@@ -4305,7 +4305,7 @@ impl ModPipelines {
                     layout: set1_layout,
                     entries: &bg_entries,
                 });
-                if let Some(error) = pollster::block_on(validation.pop()) {
+                if let Some(error) = crate::gfx::pop_error_future(validation.pop()) {
                     log::warn!("Sunrise: a mod draw's set-1 bindings were refused: {error}");
                     continue;
                 }
@@ -4966,8 +4966,8 @@ fn gpu_scoped<T>(device: &wgpu::Device, create: impl FnOnce() -> T) -> Result<T,
     let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
     let made = create();
-    let internal = pollster::block_on(internal.pop());
-    let validation = pollster::block_on(validation.pop());
+    let internal = crate::gfx::pop_error_future(internal.pop());
+    let validation = crate::gfx::pop_error_future(validation.pop());
     match internal.or(validation) {
         Some(error) => Err(error.to_string()),
         None => Ok(made),
@@ -7080,7 +7080,7 @@ void main() {
         readback.slice(..).map_async(wgpu::MapMode::Read, |_| {});
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         assert!(
-            pollster::block_on(validation.pop()).is_none(),
+            crate::gfx::pop_error_future(validation.pop()).is_none(),
             "drawing the modifier's quads variant on a pack target is valid"
         );
         let bytes = readback.slice(..).get_mapped_range().unwrap().to_vec();

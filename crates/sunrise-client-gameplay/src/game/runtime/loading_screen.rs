@@ -190,33 +190,51 @@ impl Loading {
                 stop
             });
         let offscreen = self.options.as_ref().is_some_and(|o| o.offscreen);
-        let boot_step = startup::step("renderer.boot");
-        match loading_renderer(
-            window.clone(),
-            offscreen,
-            Some(&self.boot),
-            None,
-            None,
-            self.settings.sunrise.api,
-        ) {
-            Ok(r) => {
-                self.max_atlas_size.store(
-                    r.device.limits().max_texture_dimension_2d,
-                    Ordering::Relaxed,
-                );
-                self.renderer = Some(r);
-            }
-            Err(e) => {
-                #[cfg(target_os = "windows")]
-                if let Some(stop) = &boot_paint_stop {
-                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-                }
-                self.error = Some(e);
-                event_loop.exit();
-                return;
-            }
+        #[cfg(target_arch = "wasm32")]
+        {
+            // Browser WebGPU requestAdapter/requestDevice are async JS Promises:
+            // never pollster::block_on on the main thread. Spawn locally and pick
+            // up the opened device in about_to_wait().
+            let win_for_open = window.clone();
+            let api = self.settings.sunrise.api;
+            WASM_PENDING_OPENED.with(|slot| *slot.borrow_mut() = None);
+            eprintln!("[wasm-gpu] spawning async Opened::for_window (WebGPU preferred, WebGL2 fallback)");
+            wasm_bindgen_futures::spawn_local(async move {
+                let res = sunrise_client::gfx::Opened::for_window(&win_for_open, offscreen, api, 1).await;
+                WASM_PENDING_OPENED.with(|slot| *slot.borrow_mut() = Some(res));
+                win_for_open.request_redraw();
+            });
         }
-        drop(boot_step);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let boot_step = startup::step("renderer.boot");
+            match loading_renderer(
+                window.clone(),
+                offscreen,
+                Some(&self.boot),
+                None,
+                None,
+                self.settings.sunrise.api,
+            ) {
+                Ok(r) => {
+                    self.max_atlas_size.store(
+                        r.device.limits().max_texture_dimension_2d,
+                        Ordering::Relaxed,
+                    );
+                    self.renderer = Some(r);
+                }
+                Err(e) => {
+                    #[cfg(target_os = "windows")]
+                    if let Some(stop) = &boot_paint_stop {
+                        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    self.error = Some(e);
+                    event_loop.exit();
+                    return;
+                }
+            }
+            drop(boot_step);
+        }
         // The wgpu frames take the window over: stop the boot paint thread
         // before the first one presents.
         #[cfg(target_os = "windows")]
@@ -308,6 +326,48 @@ impl Loading {
             // No world is open yet: nothing to save.
             event_loop.exit();
             return;
+        }
+        #[cfg(target_arch = "wasm32")]
+        if self.renderer.is_none() {
+            let ready = WASM_PENDING_OPENED.with(|slot| slot.borrow_mut().take());
+            match ready {
+                None => {
+                    event_loop.set_control_flow(ControlFlow::Wait);
+                    return;
+                }
+                Some(Ok(opened)) => {
+                    if let Some(window) = self.window.clone() {
+                        let offscreen = self.options.as_ref().is_some_and(|o| o.offscreen);
+                        match loading_renderer_with_device(
+                            window,
+                            offscreen,
+                            Some(&self.boot),
+                            None,
+                            None,
+                            sunrise_client::gfx::RendererDevice::Opened(Box::new(opened)),
+                            self.settings.sunrise.api,
+                        ) {
+                            Ok(r) => {
+                                self.max_atlas_size.store(
+                                    r.device.limits().max_texture_dimension_2d,
+                                    Ordering::Relaxed,
+                                );
+                                self.renderer = Some(r);
+                            }
+                            Err(e) => {
+                                self.error = Some(e);
+                                event_loop.exit();
+                                return;
+                            }
+                        }
+                    }
+                }
+                Some(Err(e)) => {
+                    self.error = Some(e);
+                    event_loop.exit();
+                    return;
+                }
+            }
         }
         if let Err(error) = self.poll_menu_resources() {
             self.error = Some(error);
@@ -581,3 +641,10 @@ pub fn unclean_start_recovery(settings: &mut Settings) -> bool {
 }
 
 use sunrise_gameplay_common::game::native_hooks::game_shutting_down::GameHooks as _;
+
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    static WASM_PENDING_OPENED: std::cell::RefCell<
+        Option<crate::game::Result<sunrise_client::gfx::Opened>>,
+    > = const { std::cell::RefCell::new(None) };
+}

@@ -340,8 +340,8 @@ fn compile(
         compilation_options: Default::default(),
         cache: None,
     });
-    let validation = pollster::block_on(validation.pop());
-    let internal = pollster::block_on(internal.pop());
+    let validation = crate::gfx::pop_error_future(validation.pop());
+    let internal = crate::gfx::pop_error_future(internal.pop());
     if let Some(error) = validation.or(internal) {
         return Err((Refusal::Invalid, error.to_string()));
     }
@@ -603,7 +603,7 @@ impl ModCompute {
                 layout: &compiled.layout,
                 entries: &entries,
             });
-            if let Some(error) = pollster::block_on(validation.pop()) {
+            if let Some(error) = crate::gfx::pop_error_future(validation.pop()) {
                 if self.warned.insert(dispatch.slot) {
                     log::warn!(
                         "Sunrise: compute dispatch of {} skipped: its bindings were refused: {error}",
