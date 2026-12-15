@@ -298,7 +298,10 @@ const KEY_META = {
   Space: { key: ' ', keyCode: 32 }, KeyW: { key: 'w', keyCode: 87 },
   KeyA: { key: 'a', keyCode: 65 }, KeyS: { key: 's', keyCode: 83 },
   KeyD: { key: 'd', keyCode: 68 }, KeyE: { key: 'e', keyCode: 69 },
-  ShiftLeft: { key: 'Shift', keyCode: 16 }, Escape: { key: 'Escape', keyCode: 27 },
+  KeyT: { key: 't', keyCode: 84 }, KeyQ: { key: 'q', keyCode: 81 },
+  F5: { key: 'F5', keyCode: 116 },
+  ShiftLeft: { key: 'Shift', keyCode: 16 }, ControlLeft: { key: 'Control', keyCode: 17 },
+  Escape: { key: 'Escape', keyCode: 27 },
 };
 const JOY_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD']);
 
@@ -342,6 +345,11 @@ function emitMouse(button, down) {
 function releaseCtrl() {
   for (const code of [...state.keysDown]) keyUp(code);
   if (state.joyId !== null) { state.joyId = null; joyResetKnob(); }
+  if (joyBase) joyBase.classList.remove('sprinting');
+  document.querySelectorAll('[data-sr-toggle].toggled').forEach((el) => {
+    el.classList.remove('toggled');
+    el.setAttribute('aria-pressed', 'false');
+  });
   state.lookId = null;
 }
 
@@ -362,10 +370,12 @@ function joyApply(vec) {
   if (vec.x < -dz) want.add('KeyA');
   if (vec.x > dz) want.add('KeyD');
   for (const code of JOY_KEYS) (want.has(code) ? keyDown : keyUp)(code);
-  // 基岩版新触控：摇杆前推超过 85% 自动触发疾跑
-  const sprint = vec.y > 0.85 && Math.abs(vec.x) < 0.65;
+  // 基岩版新触控：摇杆前推超过 85% 自动触发疾跑，或开启了独立疾跑切换键时前推即疾跑
+  const sprintBtnOn = !!document.querySelector('[data-sr-toggle="ControlLeft"].toggled');
+  const autoSprint = vec.y > 0.85 && Math.abs(vec.x) < 0.65;
+  const sprint = autoSprint || (sprintBtnOn && vec.y > dz);
   (sprint ? keyDown : keyUp)('ControlLeft');
-  if (joyBase) joyBase.classList.toggle('sprinting', sprint);
+  if (joyBase) joyBase.classList.toggle('sprinting', autoSprint);
   window.dispatchEvent(new CustomEvent('sr-move', { detail: { x: vec.x, y: vec.y, sprint } }));
 }
 
@@ -385,8 +395,7 @@ function bindJoystick() {
     if (e.pointerId !== state.joyId) return;
     state.joyId = null;
     joyResetKnob();
-  if (joyBase) joyBase.classList.remove('sprinting');
-  document.querySelectorAll('[data-sr-toggle].toggled').forEach((el) => { el.classList.remove('toggled'); el.setAttribute('aria-pressed', 'false'); });
+    if (joyBase) joyBase.classList.remove('sprinting');
     joyApply({ x: 0, y: 0 });
   };
 
@@ -600,10 +609,15 @@ function bindLookLayer() {
 
 /* ───────────────────────────── 全屏 ───────────────────────────── */
 function syncFullscreenUi() {
+  const isFs = !!document.fullscreenElement;
   const sw = $('set-fs');
-  if (sw) sw.setAttribute('aria-checked', String(!!document.fullscreenElement));
+  if (sw) sw.setAttribute('aria-checked', String(isFs));
   const fsBtn = $('fsBtn');
-  if (fsBtn) fsBtn.textContent = document.fullscreenElement ? '退出全屏' : '全屏';
+  if (fsBtn) {
+    fsBtn.title = isFs ? '退出全屏' : '全屏';
+    fsBtn.setAttribute('aria-label', isFs ? '退出全屏' : '全屏');
+    fsBtn.classList.toggle('toggled', isFs);
+  }
 }
 function toggleFullscreen() {
   if (document.fullscreenElement) {
@@ -820,7 +834,40 @@ function bindMenus() {
 }
 
 /* ───────────────────────────── 初始化 ───────────────────────────── */
+/* ── iOS / iPadOS Safari 防双击放大 & 防双指捏合缩放 ──
+   Safari 忽略 viewport user-scalable=no，且 pointerdown.preventDefault() 无法阻止
+   双击放大；必须在 touchstart/touchend/gesture* 上以 passive:false 拦截。 */
+function preventSafariZoom() {
+  const block = (e) => { e.preventDefault(); };
+  document.addEventListener('gesturestart', block, { passive: false });
+  document.addEventListener('gesturechange', block, { passive: false });
+  document.addEventListener('gestureend', block, { passive: false });
+
+  // 游戏触控区全部由 pointer 事件驱动，直接在 touchstart 阻止默认缩放/选字行为
+  for (const id of ['look-layer', 'joy', 'actions', 'inv-btn']) {
+    const el = $(id);
+    if (el) el.addEventListener('touchstart', block, { passive: false });
+  }
+
+  // 全局拦截 350ms 内快速双击触发的 Safari 双击放大（保留输入框正常交互）
+  let lastTouchEnd = 0;
+  document.addEventListener('touchend', (e) => {
+    const t = e.target;
+    if (t && t.closest && t.closest('input, textarea, select')) return;
+    const now = Date.now();
+    if (now - lastTouchEnd <= 350) e.preventDefault();
+    lastTouchEnd = now;
+  }, { passive: false });
+
+  document.addEventListener('dblclick', (e) => {
+    const t = e.target;
+    if (t && t.closest && t.closest('#log, input, textarea')) return;
+    e.preventDefault();
+  }, { passive: false });
+}
+
 function init() {
+  preventSafariZoom();
   // main.js 直接写 #pbar/#pmsg/#retryBtn/#hud → Observer 全部接管为壳层信号
   observeEngineSignals();
   bindJoystick();

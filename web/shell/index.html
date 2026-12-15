@@ -17,7 +17,7 @@
      说明：控件统一携带 data-sr-* 属性，由 ui.js 统一绑定与派发事件；
      main.js 旧的 [data-key]/[data-mouse] 选择器将匹配到 0 个元素（无副作用）。 -->
 <div id="hud">
-  <!-- 触屏视角层：覆盖画布，把拖动换算成（灵敏度缩放后的）mousemove 派发回 canvas -->
+  <!-- 触屏视角层：覆盖画布，Pojav 手势（单指滑屏转视角 / 轻点放置 / 长按挖掘） -->
   <div id="look-layer" class="ctrl"></div>
 
   <div id="topbar">
@@ -26,44 +26,66 @@
       <div class="tag" id="memTag">-- MB</div>
       <button class="tag tag-btn" id="logBtn" type="button">日志</button>
     </div>
+    <!-- 基岩版顶部居中紧凑像素图标栏（不遮挡右上角游戏提示） -->
     <div class="tag-group topbar-center">
-      <button class="tag tag-btn ctrl-inline" data-sr-tap="KeyT" type="button" title="聊天">聊天</button>
-      <button class="tag tag-btn ctrl-inline" data-sr-tap="F5" type="button" title="切换视角">视角</button>
-      <button class="tag tag-btn" id="fsBtn" type="button">全屏</button>
-      <button class="tag tag-btn" id="marketBtn" type="button">商店</button>
-      <button class="tag tag-btn" id="menuBtn" type="button">菜单</button>
+      <button class="top-ico ctrl-inline" data-sr-tap="KeyT" type="button" title="聊天" aria-label="聊天">
+        <svg viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><path d="M2 3h12v8H7l-3 3v-3H2V3zm2 2v1h8V5H4zm0 3v1h6V8H4z"/></svg>
+      </button>
+      <button class="top-ico ctrl-inline" data-sr-tap="F5" type="button" title="切换视角" aria-label="切换视角">
+        <svg viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><path d="M5 3h6l1 2h2v8H2V5h2l1-2zm3 3a3 3 0 100 6 3 3 0 000-6zm0 1.5a1.5 1.5 0 110 3 1.5 1.5 0 010-3z"/></svg>
+      </button>
+      <button class="top-ico" id="menuBtn" type="button" title="暂停 / 菜单" aria-label="暂停 / 菜单">
+        <svg viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><path d="M4 3h3v10H4V3zm5 0h3v10H9V3z"/></svg>
+      </button>
+      <button class="top-ico" id="fsBtn" type="button" title="全屏" aria-label="全屏">
+        <svg viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><path d="M2 2h4v2H4v2H2V2zm8 0h4v4h-2V4h-2V2zM2 10h2v2h2v2H2v-4zm10 2v-2h2v4h-4v-2h2z"/></svg>
+      </button>
+      <button class="top-ico" id="marketBtn" type="button" title="资源包 / 模组商店" aria-label="资源包 / 模组商店">
+        <svg viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><path d="M2 5h12v9H2V5zm2-3h8v2H4V2zm3 5v2h2V7H7z"/></svg>
+      </button>
     </div>
   </div>
 
-  <!-- 左下：基岩版新触控虚拟摇杆（上推超过 85% 自动疾跑） -->
+  <!-- 左下：基岩版新触控虚拟摇杆（纯像素方向指示 + 上推到底自动疾跑） -->
   <div id="joy" class="ctrl">
     <div id="joy-base">
-      <div class="joy-sprint-arc" aria-hidden="true">▲ 疾跑</div>
+      <div class="joy-sprint-ind" aria-hidden="true">
+        <svg viewBox="0 0 16 16" shape-rendering="crispEdges"><path d="M8 2l5 5h-3L8 5 6 7H3l5-5zm0 5l5 5h-3l-2-2-2 2H3l5-5z"/></svg>
+      </div>
+      <i class="joy-dir up" aria-hidden="true"></i>
+      <i class="joy-dir down" aria-hidden="true"></i>
+      <i class="joy-dir left" aria-hidden="true"></i>
+      <i class="joy-dir right" aria-hidden="true"></i>
       <div id="joy-knob"></div>
     </div>
   </div>
 
-  <!-- 右下：基岩版新触控动作键（潜行为点按切换，配合 Pojav 滑屏视角/轻点放置/长按挖掘） -->
-  <div id="actions">
-    <button class="act act-inv" data-sr-tap="KeyE" type="button" aria-label="背包">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14v11H5V7zm3-3h8v3H8V4zm2 7v2h4v-2h-4z"/></svg>
-      <span>背包</span>
+  <!-- 底部居中偏右：基岩版经典 ··· 背包方键 -->
+  <button id="inv-btn" class="ctrl act-inv-dots" data-sr-tap="KeyE" type="button" title="背包" aria-label="背包">
+    <svg viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><path d="M2 6h3v4H2V6zm4.5 0h3v4h-3V6zM11 6h3v4h-3V6z"/></svg>
+  </button>
+
+  <!-- 右下：基岩版新触控弧形动作键集群（纯像素图标，无文字） -->
+  <div id="actions" class="ctrl">
+    <!-- 攻击 / 挖掘（像素剑） -->
+    <button class="act act-attack" data-sr-mouse="0" type="button" aria-label="攻击与挖掘">
+      <svg viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><path d="M11 2h3v3h-1v1h-1v1h-1v1h-1v1H9v1h1v1H9v1H8v-1H7v1H6v1H5v1H3v-2h1v-1h1v-1h1V9H5V8h1V7h1v1h1V7h1V6h1V5h1V4h1V2z"/></svg>
     </button>
-    <button class="act act-mine" data-sr-mouse="0" type="button" aria-label="挖掘">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.7 3.3l6 6-1.4 1.4-2.3-2.3-9.3 9.3-2.8-2.8 9.3-9.3-2.3-2.3 1.4-1.4zM4 20l3-1-2-2-1 3z"/></svg>
-      <span>挖掘</span>
+    <!-- 使用 / 放置（像素方块交互） -->
+    <button class="act act-use" data-sr-mouse="2" type="button" aria-label="使用与放置">
+      <svg viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><path d="M7 2h2v1h2v1h2v1h1v6h-1v1h-2v1H9v1H7v-1H5v-1H3v-1H2V5h1V4h2V3h2V2zm0 2v1H5v1h2v1h2V6h2V5H9V4H7zm-3 3v3h2v1h1V8H6V7H4zm8 0h-2v1H9v3h1v-1h2V7z"/></svg>
     </button>
-    <button class="act act-sneak" data-sr-toggle="ShiftLeft" type="button" aria-pressed="false" aria-label="潜行">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4a2.5 2.5 0 110 5 2.5 2.5 0 010-5zm-4 7h8l1 5h-2.5l-.8-3h-3.4l-.8 3H7l1-5zm2 6h4v3h-4v-3z"/></svg>
-      <span>潜行</span>
+    <!-- 疾跑切换（像素双右箭头） -->
+    <button class="act act-sprint" data-sr-toggle="ControlLeft" type="button" aria-pressed="false" aria-label="切换疾跑">
+      <svg viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><path d="M2 4h2v1h1v1h1v1h1v2H6v1H5v1H4v1H2v-2h1V9h1V7H3V6H2V4zm6 0h2v1h1v1h1v1h1v2h-1v1h-1v1h-1v1H8v-2h1V9h1V7H9V6H8V4z"/></svg>
     </button>
-    <button class="act act-use" data-sr-mouse="2" type="button" aria-label="使用">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2L3 7v10l9 5 9-5V7l-9-5zm0 2.3L18.5 8 12 11.7 5.5 8 12 4.3zM5 9.8l6 3.4v6.5l-6-3.4V9.8zm14 0v6.5l-6 3.4v-6.5l6-3.4z"/></svg>
-      <span>使用</span>
+    <!-- 潜行切换（像素潜行下压双箭头） -->
+    <button class="act act-sneak" data-sr-toggle="ShiftLeft" type="button" aria-pressed="false" aria-label="切换潜行">
+      <svg viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><path d="M3 4h10v2h-2v1H9v1H7V7H5V6H3V4zm0 5h10v2h-2v1H9v1H7v-1H5v-1H3V9z"/></svg>
     </button>
+    <!-- 跳跃（像素粗向上箭头） -->
     <button class="act act-jump" data-sr-key="Space" type="button" aria-label="跳跃">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l-7 8h4.5v8h5v-8H19l-7-8z"/></svg>
-      <span>跳跃</span>
+      <svg viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><path d="M7 2h2v1h1v1h1v1h1v1h1v2h-3v6H6V8H3V6h1V5h1V4h1V3h1V2z"/></svg>
     </button>
   </div>
 </div>
