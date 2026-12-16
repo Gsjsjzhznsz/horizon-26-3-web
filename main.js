@@ -920,7 +920,7 @@ function initHud(canvas) {
       const gFps = curSub - lastSub;
       lastSub = curSub;
       const idg = window.__SRInputDiag;
-      fpsTag.textContent = `${frames} FPS | G:${gFps}` + (idg ? ` | I:${idg.down}/${idg.up}` : '');
+      fpsTag.textContent = `${frames} FPS | G:${gFps}` + (idg ? ` | I:${idg.down}/${idg.up}(${idg.dp})` : '');
       frames = 0; last = now;
       memTag.textContent = `${(memory.buffer.byteLength / 1048576).toFixed(0)} MB`;
     }

@@ -26,7 +26,7 @@
     "use strict";
     if (window.__SRInputReady) return;
     window.__SRInputReady = true;
-    var diag = window.__SRInputDiag = { down: 0, up: 0, move: 0 };
+    var diag = window.__SRInputDiag = { down: 0, up: 0, move: 0, dp: 0 };
 
     var IS_TOUCH = false;
     try {
@@ -133,7 +133,11 @@
         else if (type === 'pointerup') diag.up++;
         else if (type === 'pointermove') diag.move++;
         focusCanvas();
-        c.dispatchEvent(ev);
+        var notCanceled = c.dispatchEvent(ev);
+        if (!notCanceled && (type === 'pointerdown' || type === 'pointerup')) diag.dp++;
+        if (diag.down <= 5 && (type === 'pointerdown' || type === 'pointerup')) {
+            console.log('[sr-input]', type, Math.round(ox) + ',' + Math.round(oy), 'dp=' + (!notCanceled));
+        }
     }
 
     /**
