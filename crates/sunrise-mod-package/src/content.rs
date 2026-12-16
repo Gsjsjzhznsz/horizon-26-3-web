@@ -81,7 +81,7 @@ pub(crate) fn check_namespace(name: &str, manifest: &Manifest) -> Result<(), Str
     let shared = matches!(namespace, "minecraft" | "c" | "neoforge");
     let atlas = top == "assets" && namespace == "minecraft" && rest.starts_with("atlases/");
     let mut extension = false;
-    if top == "data" && namespace == "sunrise" && rest.starts_with("tags/") {
+    if top == "data" && (namespace == "sunrise" || namespace == "horizon") && rest.starts_with("tags/") {
         let tag = rest
             .strip_prefix("tags/")
             .and_then(|s| s.strip_suffix(".json"));
@@ -1910,7 +1910,7 @@ impl Content {
                 check_namespace(name, manifest)?;
             }
             let Some(decl) = (owned && top == "data")
-                .then(|| rest.strip_prefix("sunrise/"))
+                .then(|| rest.strip_prefix("sunrise/").or_else(|| rest.strip_prefix("horizon/")))
                 .flatten()
             else {
                 continue;

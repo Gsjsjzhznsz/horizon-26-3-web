@@ -199,6 +199,12 @@ pub struct Manifest {
     /// separate from the complete manifest's byte limit.
     #[serde(default)]
     pub properties: std::collections::BTreeMap<String, Property>,
+    /// Legacy `.hmod` WASM memory hint (accepted for `.hmod` compatibility).
+    #[serde(default)]
+    pub wasm_memory_mib: Option<u32>,
+    /// Legacy `.hmod` `[wasm]` table (accepted for `.hmod` compatibility).
+    #[serde(default)]
+    pub wasm: Option<toml::Value>,
 }
 
 fn default_enabled_true() -> bool {
@@ -493,6 +499,7 @@ impl Rule {
 #[serde(deny_unknown_fields)]
 pub struct Native {
     pub game: String,
+    #[serde(alias = "horizon")]
     pub sunrise: String,
     /// The horizon-mixins revision, when the mod pins one itself: absent, it is the one the pinned
     /// SDK names (see [`Native::mixins_or`]).
@@ -1206,7 +1213,7 @@ impl std::fmt::Display for ServerOnlyDeclaration {
 
 impl std::error::Error for ServerOnlyDeclaration {}
 
-pub use mod_source::package::{MANIFEST, NOT_PACKAGED, binary_kind, source_file};
+pub use mod_source::package::{LEGACY_MANIFEST, MANIFEST, NOT_PACKAGED, binary_kind, source_file};
 
 pub(crate) fn plain_path(name: &str) -> bool {
     !name.starts_with('/')
@@ -1276,12 +1283,19 @@ impl Package {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(format!("icon.png: {e}").into()),
             }
-            check_folder_file(path, MANIFEST)?;
+            let manifest_name = if path.join(MANIFEST).is_file() {
+                MANIFEST
+            } else if path.join(LEGACY_MANIFEST).is_file() {
+                LEGACY_MANIFEST
+            } else {
+                MANIFEST
+            };
+            check_folder_file(path, manifest_name)?;
             for (name, _) in crate::content::folder_files(path)? {
                 check_folder_file(path, &name)?;
             }
-            let file =
-                std::fs::File::open(path.join(MANIFEST)).map_err(|e| format!("{MANIFEST}: {e}"))?;
+            let file = std::fs::File::open(path.join(manifest_name))
+                .map_err(|e| format!("{manifest_name}: {e}"))?;
             Manifest::read_detailed(file)?
         } else {
             if !metadata.is_file() {
@@ -1324,6 +1338,15 @@ impl Package {
         for i in 0..zip.len() {
             let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
             let name = entry.name().map_err(|e| e.to_string())?.into_owned();
+            let first = name.split('/').next().unwrap_or("");
+            if matches!(
+                first,
+                "tests" | "test" | "docs" | "scripts" | "tools" | ".git" | ".github" | "__MACOSX"
+            ) || name == ".DS_Store"
+                || name.ends_with("/.DS_Store")
+            {
+                continue;
+            }
             let directory = entry.is_dir();
             let path = if directory {
                 name.trim_end_matches('/')
@@ -1365,16 +1388,21 @@ impl Package {
                     .read_to_end(&mut bytes)
                     .map_err(|e| format!("icon.png: {e}"))?;
                 icon = Some(crate::icon::Icon::parse(bytes)?);
-            } else if name == MANIFEST {
+            } else if name == MANIFEST || name == LEGACY_MANIFEST {
                 check_file(&name, mode, || Ok(&mut entry)).map_err(|e| e.to_string())?;
             } else if name.starts_with("assets/") || name.starts_with("data/") {
                 check_file(&name, mode, || Ok(&mut entry)).map_err(|e| e.to_string())?;
                 resources.push((name, entry.size()));
             }
         }
+        let manifest_name = if zip.file_names().any(|n| n.as_deref().is_ok_and(|s| s == MANIFEST)) {
+            MANIFEST
+        } else {
+            LEGACY_MANIFEST
+        };
         let entry = zip
-            .by_name(MANIFEST)
-            .map_err(|e| format!("{MANIFEST}: {e}"))?;
+            .by_name(manifest_name)
+            .map_err(|e| format!("{MANIFEST}/{LEGACY_MANIFEST}: {e}"))?;
         let package = Package {
             manifest: Manifest::read_detailed(entry)?,
             icon,
@@ -1853,7 +1881,11 @@ pub fn find(dir: &Path) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = read
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|e| e == "smod") || p.join(MANIFEST).is_file())
+        .filter(|p| {
+            p.extension().is_some_and(|e| e == "smod" || e == "hmod")
+                || p.join(MANIFEST).is_file()
+                || p.join(LEGACY_MANIFEST).is_file()
+        })
         .collect();
     found.sort();
     found

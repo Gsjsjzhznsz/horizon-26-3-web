@@ -10,6 +10,8 @@ use std::{io, path::Path};
 
 /// The manifest's file name in a `.smod` or a mod folder.
 pub const MANIFEST: &str = "sunrise-mod.toml";
+/// Legacy Horizon manifest filename accepted for `.hmod` compatibility.
+pub const LEGACY_MANIFEST: &str = "horizon-mod.toml";
 
 /// The folder of a package's runtime files, which `[runtime]` lists.
 pub const RUNTIME_DIR: &str = "runtime";
@@ -45,6 +47,7 @@ pub fn source_file(name: &str) -> bool {
     !NOT_PACKAGED.contains(&first)
         && !parts.any(|part| part != "target" && NOT_PACKAGED.contains(&part))
         && name != MANIFEST
+        && name != LEGACY_MANIFEST
         && name != USES_FILE
         && name != "icon.png"
         && !page_file(name)
