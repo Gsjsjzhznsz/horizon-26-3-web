@@ -656,6 +656,49 @@ function syncSettingsUi() {
 function bindShellSettings() {
   const sens = $('set-sens'), ctrl = $('set-ctrl');
   const fsSwitch = $('set-fs'), reset = $('set-reset');
+  const wipeAll = async (btn) => {
+    const ok = window.confirm(
+      '确定要重置所有本地数据吗？\n\n将永久清空：\n• 游戏世界存档与 VFS 文件\n• 已安装的模组、资源包与光影包\n• 引擎高级设置、内存/渲染后端选项、收藏与主题\n• 离线缓存（Service Worker 缓存）\n\n操作不可撤销，完成后将自动刷新页面。'
+    );
+    if (!ok) return;
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '正在重置…';
+    }
+    try { localStorage.clear(); } catch {}
+    try { sessionStorage.clear(); } catch {}
+    const dbNames = new Set(['sunrise-web', 'sunrise-web-files']);
+    try {
+      if (indexedDB && typeof indexedDB.databases === 'function') {
+        const dbs = await indexedDB.databases();
+        for (const d of dbs || []) { if (d && d.name) dbNames.add(d.name); }
+      }
+    } catch {}
+    await Promise.all([...dbNames].map((name) => new Promise((resolve) => {
+      try {
+        const req = indexedDB.deleteDatabase(name);
+        req.onsuccess = req.onerror = req.onblocked = () => resolve();
+        setTimeout(resolve, 2500);
+      } catch { resolve(); }
+    })));
+    try {
+      if ('caches' in window) {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((k) => caches.delete(k)));
+      }
+    } catch {}
+    try {
+      if (navigator.serviceWorker && typeof navigator.serviceWorker.getRegistrations === 'function') {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map((r) => r.unregister()));
+      }
+    } catch {}
+    window.location.reload();
+  };
+  const wipeBtn1 = $('set-wipe-all');
+  const wipeBtn2 = $('opt-wipe-all-btn');
+  wipeBtn1?.addEventListener('click', () => wipeAll(wipeBtn1));
+  wipeBtn2?.addEventListener('click', () => wipeAll(wipeBtn2));
 
   sens?.addEventListener('input', () => {
     settings.sens = clamp(parseFloat(sens.value) || 1, 0.5, 2);

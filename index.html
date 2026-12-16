@@ -217,6 +217,7 @@
             <div class="qz-bar-actions">
               <button class="qz-btn" id="opt-reload-btn" type="button">重新读取</button>
               <button class="qz-btn primary" id="opt-save-btn" type="button">保存配置</button>
+              <button class="qz-btn danger" id="opt-wipe-all-btn" type="button">重置所有数据</button>
             </div>
           </div>
 
@@ -279,6 +280,14 @@
                 <span class="qz-muted">重置灵敏度、触控与主题</span>
               </div>
               <button class="qz-btn" id="set-reset" type="button">恢复默认</button>
+            </div>
+
+            <div class="qz-opt-item inline">
+              <div class="qz-opt-label">
+                <span style="color:#ff7b7b">重置所有本地数据</span>
+                <span class="qz-muted">彻底清空存档、已装模组/资源包、设置、缓存与 Service Worker 并刷新</span>
+              </div>
+              <button class="qz-btn danger" id="set-wipe-all" type="button">重置所有数据</button>
             </div>
           </div>
         </div>
@@ -359,7 +368,7 @@
 { "imports": { "sr": "./sr-host.js?v=0d3c022d7a253e7d" } }
 </script>
 <script type="module" src="./main.js?v=d180b0f2759a8d5a"></script>
-<script type="module" src="./ui.js?v=1d9815c69096ade8"></script>
+<script type="module" src="./ui.js?v=78ec90be0a6fb12d"></script>
 <script type="module" src="./market.js?v=3669dd583ff838d0"></script>
 </body>
 </html>
