@@ -880,15 +880,11 @@ async function importLocalFile(file, targetKind) {
     return `模组 ${stem}.smod${modid ? `（${modid}，已启用）` : ''}`;
   }
   if (/\.hmod$/.test(lower)) {
-    const retagged = await retagHmodToSmod(buf);
     const stem = name.replace(/\.hmod$/i, '');
     await srFilesInstall(MODS_DIR + stem + '.hmod', buf);
-    if (retagged) {
-      await srFilesInstall(MODS_DIR + stem + '.smod', retagged);
-    }
     let modid = '';
     try {
-      const entries = await readZipEntries(retagged || buf);
+      const entries = await readZipEntries(buf);
       const mf = entries.find((e) => e.name === 'sunrise-mod.toml' || e.name === 'horizon-mod.toml');
       if (mf) modid = readTomlId(dec.decode(mf.data));
     } catch { /* 同上 */ }

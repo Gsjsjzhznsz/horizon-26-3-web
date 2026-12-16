@@ -542,10 +542,6 @@
     if (lower.endsWith('.hmod')) {
       const stem = ver.filename.replace(/\.hmod$/i, '');
       await F.install(F.dirs.mods + stem + '.hmod', buf);
-      if (typeof F.retagHmodToSmod === 'function') {
-        const retagged = await F.retagHmodToSmod(buf);
-        if (retagged) await F.install(F.dirs.mods + stem + '.smod', retagged);
-      }
     } else {
       const fname = lower.endsWith('.smod') ? ver.filename : `${item.id}-${ver.version}.smod`;
       await F.install(F.dirs.mods + fname, buf);
