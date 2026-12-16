@@ -75,6 +75,14 @@
     }
 
     /** 画布持有焦点(winit 设备事件/键盘都需要);失败不影响手势。 */
+    function showTapDot(x, y) {
+        try {
+            var d = document.createElement('div');
+            d.style.cssText = 'position:fixed;left:' + (x - 6) + 'px;top:' + (y - 6) + 'px;width:12px;height:12px;border-radius:50%;border:2px solid #ffeb3b;background:rgba(255,64,64,0.65);pointer-events:none;z-index:99999;';
+            document.body.appendChild(d);
+            setTimeout(function () { try { d.remove(); } catch (e) {} }, 1200);
+        } catch (e) {}
+    }
     function focusCanvas() {
         var c = lastCanvas();
         if (!c) return;
@@ -129,7 +137,7 @@
             Object.defineProperty(ev, "movementY", { get: function () { return mvy; } });
         } catch (e) {}
         try { ev.getCoalescedEvents = function () { return [ev]; }; } catch (e) {}
-        if (type === 'pointerdown') { diag.down++; diag.ox = Math.round(ev.offsetX); diag.oy = Math.round(ev.offsetY); }
+        if (type === 'pointerdown') { diag.down++; diag.ox = Math.round(ev.offsetX); diag.oy = Math.round(ev.offsetY); showTapDot(x, y); }
         else if (type === 'pointerup') diag.up++;
         else if (type === 'pointermove') diag.move++;
         focusCanvas();
