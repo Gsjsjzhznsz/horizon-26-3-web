@@ -33,9 +33,8 @@
     'https://corsproxy.io/?url=' + encodeURIComponent(NCLR_PRIMARY_ROOT),
     'https://api.allorigins.win/raw?url=' + encodeURIComponent(NCLR_PRIMARY_ROOT),
     'https://api.codetabs.com/v1/proxy/?quest=' + encodeURIComponent(NCLR_PRIMARY_ROOT),
-    'https://raw.githubusercontent.com/NativeCraftLauncherRust/NCLR-ModRegistry/index/index/root.json',
   ];
-  const NCLR_LOCAL_MIRROR = 'market/nclr-catalog.json';
+  const NCLR_LOCAL_MIRROR = new URL('./market/nclr-catalog.json', window.location.href).href;
 
   const VENDORED_SMODS = {
     mcwtrpdoors: {
@@ -101,6 +100,22 @@
   let installedModIds = {};
   let installedPacks = [];
   let installedShaders = [];
+
+  // COEP: require-corp 下跨源 <img> 必须带 crossorigin="anonymous" 才能凭 CORS 放行；
+  // 若目标站未返回 CORS 头（如部分第三方图床/nclauncher.top），自动切换代理重试一次，仍失败则平滑降级。
+  window.__mkImgErr = (img) => {
+    if (!img) return;
+    const orig = img.dataset.origSrc || img.getAttribute('src') || '';
+    const step = Number(img.dataset.errStep || 0);
+    if (step === 0 && /^https?:\/\//.test(orig) && !orig.includes('corsproxy.io')) {
+      img.dataset.errStep = '1';
+      img.dataset.origSrc = orig;
+      img.src = 'https://corsproxy.io/?url=' + encodeURIComponent(orig);
+      return;
+    }
+    img.onerror = null;
+    img.style.display = 'none';
+  };
 
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({
@@ -399,28 +414,33 @@
     if (cache.nclr.loaded || cache.nclr.loading) return;
     cache.nclr.loading = true;
     try {
-      let catRes = null;
-      const rootRes = await fetchJsonTry(NCLR_ROOT_URLS, 10000);
-      const rawPayload = extractNclrPayload(rootRes?.json);
-      if (rootRes && rawPayload) {
-        const payload = JSON.parse(decodeBase64Url(rawPayload));
-        const realRootUrl = unwrapProxyUrl(rootRes.url);
-        const base = realRootUrl.replace(/root\.json.*$/, '');
-        const catPath = payload?.catalogJson?.path || payload?.catalog_json?.path || 'catalog.json';
-        const catUrl = catPath.startsWith('http') ? catPath : base + catPath.replace(/^\.?\//, '');
-        const catUrls = [
-          catUrl,
-          ...PUBLIC_MIRRORS.map((fn) => fn(catUrl)),
-          NCLR_LOCAL_MIRROR,
-        ];
-        catRes = await fetchJsonTry(catUrls, 14000);
-      } else {
-        catRes = await fetchJsonTry([NCLR_LOCAL_MIRROR], 8000);
+      const pickMods = (json) => {
+        if (!json || !json.mods) return [];
+        return Array.isArray(json.mods)
+          ? json.mods
+          : (typeof json.mods === 'object' ? Object.values(json.mods) : []);
+      };
+
+      let rawMods = [];
+      try {
+        const rootRes = await fetchJsonTry(NCLR_ROOT_URLS, 7000);
+        const rawPayload = extractNclrPayload(rootRes?.json);
+        if (rootRes && rawPayload) {
+          const payload = JSON.parse(decodeBase64Url(rawPayload));
+          const realRootUrl = unwrapProxyUrl(rootRes.url);
+          const base = realRootUrl.replace(/root\.json.*$/, '');
+          const catPath = payload?.catalogJson?.path || payload?.catalog_json?.path || 'catalog.json';
+          const catUrl = catPath.startsWith('http') ? catPath : base + catPath.replace(/^\.?\//, '');
+          const catRes = await fetchJsonTry([catUrl, ...PUBLIC_MIRRORS.map((fn) => fn(catUrl))], 9000);
+          rawMods = pickMods(catRes?.json);
+        }
+      } catch {}
+
+      if (!rawMods.length) {
+        const localRes = await fetchJsonTry([NCLR_LOCAL_MIRROR], 8000);
+        rawMods = pickMods(localRes?.json);
       }
-      const rawMods = Array.isArray(catRes?.json?.mods)
-        ? catRes.json.mods
-        : (catRes?.json?.mods && typeof catRes.json.mods === 'object' ? Object.values(catRes.json.mods) : null);
-      if (!rawMods || !rawMods.length) return;
+      if (!rawMods.length) return;
       cache.nclr.items = rawMods
         .filter((p) => p && (!p.status || p.status === 'published'))
         .map((p) => {
@@ -723,7 +743,7 @@
       const favActive = isFav(it.uid);
       return `
         <article class="mk-card" data-uid="${esc(it.uid)}">
-          ${it.icon ? `<img class="mk-icon" src="${esc(it.icon)}" loading="lazy" alt="">` : `<div class="mk-icon"></div>`}
+          ${it.icon ? `<img class="mk-icon" src="${esc(it.icon)}" crossorigin="anonymous" referrerpolicy="no-referrer" loading="lazy" alt="" onerror="window.__mkImgErr(this)">` : `<div class="mk-icon"></div>`}
           <div class="mk-card-body">
             <div class="mk-card-title" title="${esc(it.title)}">${esc(it.title)}</div>
             <div class="mk-card-desc">${esc(it.description || '暂无简介')}</div>
@@ -800,13 +820,13 @@
     }
 
     const galleryHtml = (item.gallery || []).length
-      ? `<div class="mk-gallery">${item.gallery.slice(0, 6).map((u) => `<img src="${esc(typeof u === 'string' ? u : u.url)}" loading="lazy" alt="">`).join('')}</div>`
+      ? `<div class="mk-gallery">${item.gallery.slice(0, 6).map((u) => `<img src="${esc(typeof u === 'string' ? u : u.url)}" crossorigin="anonymous" referrerpolicy="no-referrer" loading="lazy" alt="" onerror="window.__mkImgErr(this)">`).join('')}</div>`
       : '';
 
     body.innerHTML = `
       <div><button class="qz-btn sm" id="mk-back" type="button">← 返回列表</button></div>
       <div class="mk-detail-head">
-        ${item.icon ? `<img class="mk-icon" style="width:64px;height:64px" src="${esc(item.icon)}" alt="">` : ''}
+        ${item.icon ? `<img class="mk-icon" style="width:64px;height:64px" src="${esc(item.icon)}" crossorigin="anonymous" referrerpolicy="no-referrer" alt="" onerror="window.__mkImgErr(this)">` : ''}
         <div style="flex:1;min-width:200px">
           <div style="font-size:18px;font-weight:800">${esc(item.title)}</div>
           <div class="qz-muted">${esc(item.author ? '作者：' + item.author + ' · ' : '')}${esc(item.sourceLabel)} · ${esc(item.format)}</div>
