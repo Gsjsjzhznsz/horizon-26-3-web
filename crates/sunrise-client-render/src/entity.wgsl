@@ -335,7 +335,8 @@ fn clipped_entity(in: Out, color: vec4<f32>) -> ClippedEntity {
     return frame_stored(color);
 }
 @fragment fn fs_text_hdr_mark(in: Out) -> @location(0) vec4<f32> {
-    if in.tier == 0u || textureSample(atlas, atlas_sampler, in.uv).a * in.color.a < 0.1 { discard; }
+    let alpha = textureSample(atlas, atlas_sampler, in.uv).a;
+    if in.tier == 0u || alpha * in.color.a < 0.1 { discard; }
     return vec4(0.0, 0.0, 0.0, hdr_entity_mark(in));
 }
 // core/glint.fsh (`RenderPipelines.GLINT`, e.g. `RenderTypes.patternedShieldGlint`):
@@ -371,6 +372,8 @@ fn entity_color(in: Out, front: bool, apply_glint: bool) -> vec4<f32> {
         uv = crumbling_uv(in.uv, in.wrap, globals.crumbling_sprite.zw, textureDimensions(atlas));
     }
     let texel = textureSample(atlas, atlas_sampler, uv);
+    let glint_item_sample = textureSample(glint_tex, glint_sampler, in.glint_uv);
+    let glint_armor_sample = textureSample(glint_armor_tex, glint_sampler, armor_glint_uv(in.glint_uv));
     var tint = select(in.back_color, in.color, front);
     if in.overlay == 38u {
         // RenderPipelines.ENTITY_CUTOUT_DISSOLVE (entity.fsh's DISSOLVE): gone where the vertex
@@ -402,13 +405,10 @@ fn entity_color(in: Out, front: bool, apply_glint: bool) -> vec4<f32> {
             // 33: a translucent item with the glint.
             // Enchantment glint: item.fsh's GLINT path, sampled from
             // enchanted_glint_item at the `GLINT_TEXTURING` UV.
-            color = glint_over(color, textureSample(glint_tex, glint_sampler, in.glint_uv));
+            color = glint_over(color, glint_item_sample);
         } else if in.overlay == 36u {
             // Enchanted armour (mobs::render::ARMOR_GLINT): enchanted_glint_armor at the scrolling model UV.
-            color = glint_over(
-                color,
-                textureSample(glint_armor_tex, glint_sampler, armor_glint_uv(in.glint_uv)),
-            );
+            color = glint_over(color, glint_armor_sample);
         }
     }
     let f = max(linear_fog(in.fog_distance.x, globals.fog.x, globals.fog.y),
@@ -451,7 +451,7 @@ fn shadow_color(in: Out) -> vec4<f32> {
 fn hdr_entity_mark(in: Out) -> f32 {
     var uv = in.uv;
     if in.overlay == 6u { uv.y = in.wrap.x + fract(in.uv.y) * in.wrap.y; }
-    let texel = textureSample(atlas, atlas_sampler, uv);
+    let texel = textureSampleLevel(atlas, atlas_sampler, uv, 0.0);
     // Additive and procedural colour draws can survive where the legacy mark pass skips. What
     // gives no light stays unmarked.
     if texel.a < 0.1 || in.tier == 0u { return 1.0; }
@@ -491,6 +491,7 @@ fn hdr_mark(tier: u32, y: f32) -> f32 {
 }
 
 fn celestial_color(in: Out) -> vec4<f32> {
+    let texel = textureSample(atlas, atlas_sampler, in.uv);
     // RenderPipelines.DRAGON_RAYS / rendertype_lightning.fsh: untextured
     // vertex colour, with fog fading both RGB and alpha before additive blending.
     if in.overlay == 37u {
@@ -498,7 +499,7 @@ fn celestial_color(in: Out) -> vec4<f32> {
                       linear_fog(in.fog_distance.y, globals.fog.z, globals.fog.w));
         return in.color * (1.0 - fog);
     }
-    let color = textureSample(atlas, atlas_sampler, in.uv) * in.color * in.light_color;
+    let color = texel * in.color * in.light_color;
     if in.overlay == 45u {
         // A Polytone custom particle drawn additively: the fog over its colour, as vanilla's
         // particle.fsh, under the additive blend (no alpha cutout: its faint texels add up).
@@ -579,16 +580,22 @@ fn sun_weight(in: Out, added: vec3<f32>) -> f32 {
 // it to the frame. The light bytes carry the sprite's origin and the colour bytes its size, both
 // as breaking::stage_light packs them.
 fn energy_swirl_base(in: Out) -> vec4<f32> {
-    if in.overlay == ARMOR_GLINT_ONLY_OVERLAY {
-        // The armor's texture still supplies its cutout, never its color. Draw only the
-        // additive contribution of the foil; a hidden material must not occlude the body.
-        if textureSample(atlas, atlas_sampler, in.uv).a * in.color.a < 0.1 { discard; }
-        let glint = textureSample(glint_armor_tex, glint_sampler, armor_glint_uv(in.glint_uv));
-        return vec4(glint_over(vec4(0.0), glint).rgb, 1.0);
-    }
     let bytes = round(in.color * 255.0);
     let size = vec2(bytes.x + bytes.y * 256.0, bytes.z + bytes.w * 256.0) / 65535.0;
-    let color = textureSample(atlas, atlas_sampler, crumbling_uv(in.uv, in.wrap, size, textureDimensions(atlas)));
+    let is_armor_glint = in.overlay == ARMOR_GLINT_ONLY_OVERLAY;
+    let sample_uv = select(
+        crumbling_uv(in.uv, in.wrap, size, textureDimensions(atlas)),
+        in.uv,
+        is_armor_glint,
+    );
+    let color = textureSample(atlas, atlas_sampler, sample_uv);
+    let glint = textureSample(glint_armor_tex, glint_sampler, armor_glint_uv(in.glint_uv));
+    if is_armor_glint {
+        // The armor's texture still supplies its cutout, never its color. Draw only the
+        // additive contribution of the foil; a hidden material must not occlude the body.
+        if color.a * in.color.a < 0.1 { discard; }
+        return vec4(glint_over(vec4(0.0), glint).rgb, 1.0);
+    }
     if color.a < 0.1 { discard; }
     return vec4(color.rgb * (128.0 / 255.0), color.a);
 }
@@ -656,7 +663,7 @@ fn weather_double_plus_float(base: vec2<u32>, delta: f32) -> f32 {
     }
     let e = max(be, de);
     // Leading significand bit at 61, with room for addition and guard bits.
-    var a = vec2(base.x << 9u, ((base.y & 0xfffffu) | 0x100000u) << 9u | (base.x >> 23u));
+    var a = vec2(base.x << 9u, (((base.y & 0xfffffu) | 0x100000u) << 9u) | (base.x >> 23u));
     var b = vec2(0u, dm << 6u);
     a = weather_shr_jam(a, u32(e - be));
     b = weather_shr_jam(b, u32(e - de));

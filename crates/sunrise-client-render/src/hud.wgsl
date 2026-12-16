@@ -42,12 +42,15 @@ struct Out {
     // u >= 2: the GLINT_TEXTURING sample over the item, masked by the item's
     // texture alpha (item.fsh's ALPHA_CUTOUT and GLINT path). u >= 4: the same
     // over a GUI model's armour, from enchanted_glint_armor (ARMOR_ENTITY_GLINT).
-    if in.uv.x >= 2.0 {
-        let armor = in.uv.x >= 4.0;
-        let offset = select(2.0, 4.0, armor);
-        let mask = textureSample(atlas, atlas_sampler, in.uv - vec2(offset, 0.0)).a;
-        let item_sample = textureSample(glint_tex, glint_sampler, in.glint_uv);
-        let armor_sample = textureSample(glint_armor_tex, glint_sampler, in.glint_uv);
+    // Sample in uniform control flow before branching (WebGPU/WebKit WGSL uniformity).
+    let is_glint = in.uv.x >= 2.0;
+    let armor = in.uv.x >= 4.0;
+    let offset = select(0.0, select(2.0, 4.0, armor), is_glint);
+    let atlas_sample = textureSample(atlas, atlas_sampler, in.uv - vec2(offset, 0.0));
+    let item_sample = textureSample(glint_tex, glint_sampler, in.glint_uv);
+    let armor_sample = textureSample(glint_armor_tex, glint_sampler, in.glint_uv);
+    if is_glint {
+        let mask = atlas_sample.a;
         if mask < 0.1 { discard; }
         let glint = hud.size.w * select(item_sample, armor_sample, armor);
         // The vertex colour multiplies the glint as it does the item under it: white (every
@@ -55,11 +58,14 @@ struct Out {
         // and colours it with the item.
         return vec4(glint.rgb * glint.rgb * in.color.rgb * in.color.a, mask * in.color.a);
     }
-    return textured(in);
+    return textured_sample(in, atlas_sample);
 }
 // The bound texture, tinted: what `fs_main` draws below its glint markers.
 fn textured(in: Out) -> vec4<f32> {
-    var c = textureSample(atlas, atlas_sampler, in.uv) * in.color;
+    return textured_sample(in, textureSample(atlas, atlas_sampler, in.uv));
+}
+fn textured_sample(in: Out, sample: vec4<f32>) -> vec4<f32> {
+    var c = sample * in.color;
     let cutoff = select(0.004, 0.1, (in.light & 0x02000000u) != 0u);
     if c.a < cutoff { discard; }
     if (in.light & 0x01000000u) != 0u {
