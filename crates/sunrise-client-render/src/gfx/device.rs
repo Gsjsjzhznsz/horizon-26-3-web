@@ -259,10 +259,14 @@ pub(crate) fn describe_adapter(adapter: &wgpu::Adapter) {
 }
 /// Whether an adapter's texture arrays hold the block textures Sunrise puts
 /// in one array.
-pub(crate) fn check_layers(adapter: &wgpu::Adapter, layers: u32) -> Result<u32> {
+pub(crate) fn check_layers(
+    adapter: &wgpu::Adapter,
+    max_layers: u32,
+    layers: u32,
+) -> Result<u32> {
     let info = adapter.get_info();
     Ok(layer_split(
-        adapter.limits().max_texture_array_layers,
+        max_layers,
         info.backend == wgpu::Backend::Gl,
         adapter_requested_split(&info, requested_split(), layers),
         layers,

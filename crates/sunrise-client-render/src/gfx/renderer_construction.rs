@@ -45,7 +45,7 @@ impl Renderer {
             // window.
             RendererDevice::Reuse(renderer) => {
                 describe_adapter(&renderer.adapter);
-                check_layers(&renderer.adapter, layers)?;
+                check_layers(&renderer.adapter, renderer.device.limits().max_texture_array_layers, layers)?;
                 Opened {
                     surface: if offscreen {
                         None
@@ -73,7 +73,7 @@ impl Renderer {
         };
         // Computed once: the sprite arrays, the shaders' constants and the
         // shader pack atlas all cut the sprites by it.
-        let split = check_layers(&adapter, layers)?;
+        let split = check_layers(&adapter, device.limits().max_texture_array_layers, layers)?;
         let info = adapter.get_info();
         surface_setup::log_sprite_split(&info, split, layers);
         let size = window.inner_size();

@@ -156,9 +156,12 @@ pub(super) async fn open_adapter(
         #[cfg(target_arch = "wasm32")]
         {
             if info.backend == wgpu::Backend::BrowserWebGpu {
-                wgpu::Limits::default()
-                    .using_resolution(adapter.limits())
-                    .using_alignment(adapter.limits())
+                let adapter_limits = adapter.limits();
+                let mut limits = wgpu::Limits::default()
+                    .using_resolution(adapter_limits.clone())
+                    .using_alignment(adapter_limits.clone());
+                limits.max_texture_array_layers = adapter_limits.max_texture_array_layers;
+                limits
             } else {
                 adapter.limits()
             }
@@ -168,7 +171,7 @@ pub(super) async fn open_adapter(
             adapter.limits()
         }
     };
-    if let Err(e) = check_layers(adapter, layers) {
+    if let Err(e) = check_layers(adapter, limits.max_texture_array_layers, layers) {
         return Err(AdapterFailure::Failed(format!("{name}: {e}")));
     }
     // Mappable primary buffers: section pages that no longer fit in
