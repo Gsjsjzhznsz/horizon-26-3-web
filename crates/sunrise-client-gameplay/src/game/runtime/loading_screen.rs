@@ -570,9 +570,40 @@ impl ApplicationHandler for App {
         }
     }
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        let diag_press = matches!(
+            &event,
+            WindowEvent::MouseInput {
+                state: winit::event::ElementState::Pressed,
+                ..
+            }
+        );
         match self {
-            App::Loading(loading) => loading.window_event(event_loop, id, event),
-            App::Ready(game) => game.window_event(event_loop, id, event),
+            App::Loading(loading) => {
+                if diag_press {
+                    log::info!(
+                        "[input-diag] Loading MouseInput cursor={:?} options={} win={} pending={}",
+                        loading.menu.cursor,
+                        loading.menu.options_open,
+                        loading.menu.win.is_some(),
+                        loading.menu.pending.is_some(),
+                    );
+                }
+                loading.window_event(event_loop, id, event);
+            }
+            App::Ready(game) => {
+                if diag_press {
+                    log::info!(
+                        "[input-diag] Ready MouseInput screen={:?} cursor={:?} focused={} unclaimed={} title={} synth={}",
+                        game.client.screen,
+                        game.client.cursor,
+                        game.client.focused,
+                        game.client.unclaimed_window,
+                        game.title_input_active(),
+                        game.menu_focus_synthetic_pointer(),
+                    );
+                }
+                game.window_event(event_loop, id, event);
+            }
         }
     }
     fn device_event(&mut self, event_loop: &ActiveEventLoop, id: DeviceId, event: DeviceEvent) {
