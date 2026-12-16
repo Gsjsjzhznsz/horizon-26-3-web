@@ -13,11 +13,14 @@
   const $ = (id) => document.getElementById(id);
   const MRD = 'https://api.modrinth.com/v2';
 
-  const SUN_REG_URLS = [
+  const SUN_UPSTREAM_URLS = [
+    'https://sunrise-org.github.io/sunrise-mods/v2/index.json',
+    'https://api.codetabs.com/v1/proxy/?quest=' + encodeURIComponent('https://sunrise-org.github.io/sunrise-mods/v2/index.json'),
+  ];
+  const SUN_AOT_URLS = [
     'https://cdn.jsdelivr.net/gh/Gsjsjzhznsz/sunrise-aot-mods@main/registry/index.json',
     'https://raw.githubusercontent.com/Gsjsjzhznsz/sunrise-aot-mods/main/registry/index.json',
     'market/registry/index.json',
-    'https://sunrise-org.github.io/sunrise-mods/v2/index.json',
   ];
   const HORIZON_REG_URLS = [
     'https://horizon-rust.github.io/horizon-mods/index.json',
@@ -226,15 +229,16 @@
   }
 
   // ── 解析 Sunrise v2 / v1 注册表 ──
-  function parseSunriseRegistry(json, baseUrl) {
+  function parseSunriseRegistry(json, baseUrl, fromAot = false) {
     const list = Array.isArray(json?.projects) ? json.projects : (Array.isArray(json?.mods) ? json.mods : []);
     return list.map((p) => {
-      const id = p.id || p.slug || '';
+      const id = p.mod || p.id || p.slug || '';
+      const slug = p.slug || id;
       const rels = Array.isArray(p.releases) ? p.releases : (Array.isArray(p.versions) ? p.versions : []);
       const versions = rels.map((r) => {
         const f = r.file || r;
         const ver = r.version || r.version_number || 'latest';
-        const vendored = VENDORED_SMODS[id]?.[ver];
+        const vendored = VENDORED_SMODS[id]?.[ver] || VENDORED_SMODS[slug]?.[ver];
         const urls = [];
         if (vendored) urls.push(vendored);
         if (f.url) urls.push(f.url);
@@ -244,20 +248,23 @@
           urls,
           size: Number(f.size) || 0,
           sha256: f.sha256 || '',
-          date: r.published_at || r.date || '',
+          date: r.published_at || r.published || r.date || '',
           gameVersions: r.game_versions || ['26.3'],
         };
       }).filter((v) => v.urls.length > 0);
       const rawKind = p.kind || 'mod';
-      const isAot = Boolean(p.aot_builtin || p.builtin);
-      const icon = p.icon ? (p.icon.startsWith('http') ? p.icon : baseUrl + p.icon.replace(/^\.?\//, '')) : '';
+      const cats = Array.isArray(p.categories) ? p.categories : [];
+      const isAot = Boolean(p.delivery === 'builtin' || p.aot_builtin || p.builtin || cats.includes('aot-ok'));
+      const iconPath = p.icon || (p.page ? `pages/${p.page}/icon.png` : '');
+      const icon = iconPath ? (iconPath.startsWith('http') ? iconPath : baseUrl + iconPath.replace(/^\.?\//, '')) : '';
       return {
         uid: `sunrise:${id}`,
         id,
+        slug,
         source: 'sunrise',
-        sourceLabel: 'Sunrise',
+        sourceLabel: fromAot && isAot ? 'Sunrise · AOT' : 'Sunrise',
         format: isAot ? 'AOT 内置' : (rawKind === 'native-mod' ? '.smod 原生' : '.smod 内容'),
-        installable: isAot || rawKind === 'mod' || versions.length > 0,
+        installable: isAot || versions.length > 0,
         isAot,
         rawKind,
         title: p.name || p.title || id,
@@ -265,11 +272,57 @@
         author: Array.isArray(p.authors) ? p.authors.join(', ') : (p.author || ''),
         icon,
         downloads: Number(p.downloads) || 0,
-        categories: Array.isArray(p.categories) ? p.categories : [],
+        categories: cats,
         versions,
         kind: 'mod',
       };
     }).filter((x) => x.id);
+  }
+
+  function overlaySunriseRegistries(upstreamItems, aotItems) {
+    const map = new Map();
+    const keyOf = (x) => String(x.id || x.slug || '').toLowerCase();
+    for (const item of upstreamItems) map.set(keyOf(item), item);
+    for (const aot of aotItems) {
+      const k = keyOf(aot);
+      const prev = map.get(k);
+      if (!prev) {
+        map.set(k, aot);
+        continue;
+      }
+      // 将 sunrise-aot-mods 叠加到官方 Sunrise 源之上：保留上游图标/下载量/版本，叠加 AOT 内置状态与镜像
+      const verMap = new Map();
+      for (const v of prev.versions || []) verMap.set(v.version, { ...v, urls: [...v.urls] });
+      for (const v of aot.versions || []) {
+        const ex = verMap.get(v.version);
+        if (ex) {
+          for (const u of v.urls) if (!ex.urls.includes(u)) ex.urls.unshift(u);
+        } else {
+          verMap.set(v.version, v);
+        }
+      }
+      const mergedVersions = Array.from(verMap.values());
+      const mergedCats = Array.from(new Set([...(aot.categories || []), ...(prev.categories || [])]));
+      const isAot = prev.isAot || aot.isAot;
+      map.set(k, {
+        ...prev,
+        id: aot.id || prev.id,
+        isAot,
+        sourceLabel: isAot ? 'Sunrise · AOT' : prev.sourceLabel,
+        format: isAot ? 'AOT 内置' : (aot.format || prev.format),
+        installable: isAot || mergedVersions.length > 0,
+        description: prev.description || aot.description,
+        icon: prev.icon || aot.icon,
+        downloads: Math.max(prev.downloads || 0, aot.downloads || 0),
+        categories: mergedCats,
+        versions: mergedVersions,
+      });
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.isAot !== b.isAot) return a.isAot ? -1 : 1;
+      if (a.installable !== b.installable) return a.installable ? -1 : 1;
+      return (b.downloads || 0) - (a.downloads || 0);
+    });
   }
 
   // ── 解析 Horizon (.hmod) 注册表 ──
@@ -378,10 +431,14 @@
     await Promise.all([
       (async () => {
         if (cache.sunrise.loaded) return;
-        const r = await fetchJsonTry(SUN_REG_URLS, 14000);
-        if (r) {
-          const base = r.url.replace(/index\.json.*$/, '');
-          cache.sunrise.items = parseSunriseRegistry(r.json, base);
+        const [upRes, aotRes] = await Promise.all([
+          fetchJsonTry(SUN_UPSTREAM_URLS, 14000),
+          fetchJsonTry(SUN_AOT_URLS, 14000),
+        ]);
+        const upItems = upRes ? parseSunriseRegistry(upRes.json, 'https://sunrise-org.github.io/sunrise-mods/', false) : [];
+        const aotItems = aotRes ? parseSunriseRegistry(aotRes.json, aotRes.url.replace(/index\.json.*$/, ''), true) : [];
+        if (upItems.length || aotItems.length) {
+          cache.sunrise.items = overlaySunriseRegistries(upItems, aotItems);
           cache.sunrise.loaded = true;
         }
       })(),
