@@ -31,3 +31,14 @@ export function sr_exit(code) {
 export function sr_thread_spawn(tid) {
   return ctx.spawn(tid);
 }
+
+// ─── 动态 WASM 模组（.hmod / .smod mod.wasm）宿主桥接导出 ──────────────────
+export function sr_wasm_mods_count() {
+  return globalThis.SunriseWasmMods ? globalThis.SunriseWasmMods.count() : 0;
+}
+
+export function sr_wasm_mods_notify_hook(hookId, arg0, arg1) {
+  return globalThis.SunriseWasmMods
+    ? globalThis.SunriseWasmMods.notifyEngineHook(hookId | 0, arg0 | 0, arg1 | 0)
+    : 0;
+}

@@ -11,6 +11,7 @@
 Error.stackTraceLimit = 100;
 
 import { setSrContext, sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn } from './sr-host.js';
+import { wasmModManager } from './sr-wasm-mods.js?v=c94d087cc248737c';
 import * as glue from './out/sunrise_client.js?v=53a9cef5c1ef23d4';
 
 const IS_TOUCH = matchMedia('(pointer: coarse)').matches;
@@ -684,6 +685,49 @@ globalThis.SRFiles = {
     extras: EXTRAS_FILE,
   },
 };
+
+async function loadDynamicWasmMods() {
+  try {
+    wasmModManager.setLogger((m) => logLine(m));
+    const listBytes = await srFilesRead(MODS_LIST).catch(() => null);
+    const enabledMap = new Map();
+    if (listBytes) {
+      const txt = new TextDecoder().decode(listBytes);
+      for (const line of txt.split(/\r?\n/)) {
+        const idx = line.indexOf(':');
+        if (idx > 0) {
+          const k = line.slice(0, idx).trim();
+          const v = line.slice(idx + 1).trim().toLowerCase();
+          if (k.startsWith('mod.')) enabledMap.set(k.slice(4), v !== 'false' && v !== '0' && v !== 'off');
+        }
+      }
+    }
+    const names = await srFilesList(MODS_DIR).catch(() => []);
+    const archives = [];
+    for (const name of names) {
+      if (!name || name.includes('/') || !/\.(hmod|smod)$/i.test(name)) continue;
+      const bytes = await srFilesRead(MODS_DIR + name).catch(() => null);
+      if (!bytes) continue;
+      let id = name.replace(/\.(hmod|smod)$/i, '');
+      try {
+        const entries = readZipEntries(bytes);
+        const manifest = entries.find((e) => e.name === 'horizon-mod.toml' || e.name === 'sunrise-mod.toml');
+        if (manifest) {
+          const parsed = readTomlId(new TextDecoder().decode(manifest.data));
+          if (parsed) id = parsed;
+        }
+      } catch {}
+      const enabled = enabledMap.has(id) ? enabledMap.get(id) : true;
+      archives.push({ name, bytes, enabled });
+    }
+    return await wasmModManager.loadFromArchives(archives);
+  } catch (e) {
+    logLine('[wasm-mods] 动态加载流程异常：' + (e && e.message || e));
+    return { loaded: [], failed: [] };
+  }
+}
+window.SRLinkWasmMods = loadDynamicWasmMods;
+
 
 // ---------------------------------------------------------------- 本地导入
 // .zip → resourcepacks；.smod → sunrise-mods + 启用列表；.hmod → 清单改名
@@ -2001,6 +2045,8 @@ default_enabled = false
       g.sr_env_cwd(c.p, c.n);
     }
 
+    setProgress(70, '检查并动态链接 WASM 代码模组（.hmod / .smod）…');
+    await loadDynamicWasmMods();
     setProgress(72, `引导游戏（主栈让出保护帧，堆 ${((memory.buffer.byteLength / 1048576) | 0)} MB）…`);
     g.__stack_pointer.value -= 65536;
     initHud(document.getElementById('canvas'));

@@ -962,6 +962,26 @@ async function refreshResources() {
         idTag.className = 'qz-badge dim';
         idTag.textContent = `ID: ${modId}`;
         badges.appendChild(idTag);
+        const wm = globalThis.SunriseWasmMods;
+        const linked = wm && wm.get ? wm.get(modId) : null;
+        const wmErrs = wm && wm.errors ? wm.errors() : {};
+        if (linked) {
+          const wb = document.createElement('span');
+          wb.className = linked.poisoned ? 'qz-badge warn' : 'qz-badge ok';
+          wb.textContent = linked.poisoned
+            ? 'WASM 已隔离'
+            : `WASM 已链接 (ABI v${linked.abiVersion || 1} · ${linked.hooks.length} 钩子)`;
+          wb.title = linked.poisoned
+            ? (linked.lastError || '运行异常已隔离')
+            : `格式: ${linked.abiKind} | 布局: ${linked.layoutHash || '-'} | 钩子: ${linked.hooks.join(', ') || '无'}`;
+          badges.appendChild(wb);
+        } else if (wmErrs[modId]) {
+          const wb = document.createElement('span');
+          wb.className = 'qz-badge warn';
+          wb.textContent = 'WASM 链接失败';
+          wb.title = wmErrs[modId];
+          badges.appendChild(wb);
+        }
         info.append(nameEl, badges);
 
         const ops = document.createElement('div');
@@ -1493,3 +1513,5 @@ function init() {
 }
 
 init();
+
+window.addEventListener('sr-wasm-mods-ready', () => { if (state.resTab === 'mods') refreshResources(); });
