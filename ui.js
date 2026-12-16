@@ -717,12 +717,35 @@ function switchPage(page) {
 function updateEnvironmentBadges() {
   const gpuBadge = $('home-gpu-badge');
   if (gpuBadge) {
-    if (navigator.gpu) {
-      gpuBadge.textContent = 'WebGPU 可用';
+    const mode = (engineOpts && engineOpts.graphicsBackend) || (localStorage.getItem('sr_gfx_backend') || 'auto');
+    gpuBadge.style.cursor = 'pointer';
+    gpuBadge.title = '点击切换渲染后端（自动 / 强制 WebGPU / 强制 WebGL2）';
+    if (mode === 'webgl2') {
+      gpuBadge.textContent = '渲染：WebGL2（强制）⇄';
+      gpuBadge.className = 'qz-badge warn';
+    } else if (mode === 'webgpu') {
+      gpuBadge.textContent = navigator.gpu ? '渲染：WebGPU（强制）⇄' : '渲染：WebGPU（设备不支持）⇄';
+      gpuBadge.className = navigator.gpu ? 'qz-badge ok' : 'qz-badge warn';
+    } else if (navigator.gpu) {
+      gpuBadge.textContent = '渲染：WebGPU（自动）⇄';
       gpuBadge.className = 'qz-badge ok';
     } else {
-      gpuBadge.textContent = 'WebGL2 回退';
+      gpuBadge.textContent = '渲染：WebGL2（自动回退）⇄';
       gpuBadge.className = 'qz-badge warn';
+    }
+    if (!gpuBadge.dataset.gfxBound) {
+      gpuBadge.dataset.gfxBound = '1';
+      gpuBadge.addEventListener('click', async () => {
+        const order = ['auto', 'webgpu', 'webgl2'];
+        const cur = (engineOpts && engineOpts.graphicsBackend) || (localStorage.getItem('sr_gfx_backend') || 'auto');
+        const next = order[(order.indexOf(cur) + 1) % order.length];
+        if (engineOpts) engineOpts.graphicsBackend = next;
+        try { localStorage.setItem('sr_gfx_backend', next); } catch {}
+        try { await saveSunriseOptions(engineOpts); } catch {}
+        updateEnvironmentBadges();
+        const sel = document.querySelector('[data-opt-key="graphicsBackend"]');
+        if (sel) sel.value = next;
+      });
     }
   }
   const coiBadge = $('home-coi-badge');
@@ -1153,6 +1176,11 @@ const OPT_SCHEMAS = {
       ['off', '关闭'], ['hidden', '隐藏内部面'], ['solid', '实心优化'], ['solid_aggressive', '激进实心'], ['hollow', '空心优化'],
     ] },
     { key: 'workers', type: 'range', label: '区块构建工作线程数', min: 0, max: 32, step: 1, fmt: (v) => (v === 0 ? '自动' : `${v} 线程`) },
+    { key: 'graphicsBackend', type: 'select', label: '图形渲染后端（WebGPU / WebGL2）', options: [
+      ['auto', '自动（优先 WebGPU，不支持回退 WebGL2）'],
+      ['webgpu', '强制 WebGPU（高性能）'],
+      ['webgl2', '强制 WebGL2（兼容模式 · 避开 WebGPU 卡死）'],
+    ] },
     { key: 'wasmMemoryMode', type: 'select', label: 'WASM 内存分配（动态调节）', options: [
       ['auto', '自动适配（推荐 · 按需动态扩容）'],
       ['1024', '省内存上限 1024 MB（低配/Safari）'],

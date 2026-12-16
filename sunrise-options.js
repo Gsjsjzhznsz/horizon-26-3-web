@@ -39,6 +39,7 @@ export const DEFAULT_OPTIONS = {
   workers: 0,
   parallelTick: 'auto',
   wasmMemoryMode: 'auto',
+  graphicsBackend: 'auto',
   fxaa: false,
   taa: false,
   upscaling: 'native',
@@ -252,12 +253,17 @@ export async function loadSunriseOptions() {
   try {
     const memPref = localStorage.getItem('sr_wasm_mem_mode');
     if (memPref) o.wasmMemoryMode = memPref;
+    const gfxPref = localStorage.getItem('sr_gfx_backend');
+    if (gfxPref) o.graphicsBackend = gfxPref;
   } catch {}
   return o;
 }
 
 export async function saveSunriseOptions(o) {
-  try { localStorage.setItem('sr_wasm_mem_mode', String(o.wasmMemoryMode || 'auto')); } catch {}
+  try {
+    localStorage.setItem('sr_wasm_mem_mode', String(o.wasmMemoryMode || 'auto'));
+    localStorage.setItem('sr_gfx_backend', String(o.graphicsBackend || 'auto'));
+  } catch {}
   const F = globalThis.SRFiles;
   if (!F) return o;
   const b = (v) => (v ? 'true' : 'false');

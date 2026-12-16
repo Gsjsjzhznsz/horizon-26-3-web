@@ -12,7 +12,7 @@ Error.stackTraceLimit = 100;
 
 import { setSrContext, sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn, sr_wasm_mods_count, sr_wasm_mods_notify_hook, sr_wasm_mods_compute_fov } from './sr-host.js';
 import { wasmModManager } from './sr-wasm-mods.js?v=c94d087cc248737c';
-import * as glue from './out/sunrise_client.js?v=53a9cef5c1ef23d4';
+import * as glue from './out/sunrise_client.js?v=e46fb4e1e939df47';
 
 const IS_TOUCH = matchMedia('(pointer: coarse)').matches;
 
@@ -1102,6 +1102,18 @@ const progressCallbacks = new Set();
 
 async function boot() {
   try {
+    let gfxBackend = 'auto';
+    try { gfxBackend = localStorage.getItem('sr_gfx_backend') || 'auto'; } catch {}
+    if (gfxBackend === 'webgl2') {
+      try {
+        Object.defineProperty(navigator, 'gpu', { value: undefined, configurable: true });
+      } catch {}
+      logLine('[壳] 渲染后端：强制 WebGL2（WGPU_BACKEND=gl，已屏蔽 WebGPU）\n');
+    } else if (gfxBackend === 'webgpu') {
+      logLine('[壳] 渲染后端：强制 WebGPU（WGPU_BACKEND=webgpu）\n');
+    } else {
+      logLine(`[壳] 渲染后端：自动（${navigator.gpu ? 'WebGPU 可用' : 'WebGL2 回退'}）\n`);
+    }
     setProgress(8, '加载 WASM 模块…');
     // 交付形态为 gzip 压缩（部分托管平台单文件上限 100MB）；本地开发目录可放未压缩
     // .wasm，两种文件按魔数自适应（\0asm=wasm / 1f 8b=gzip），无需区分环境。
@@ -1112,7 +1124,7 @@ async function boot() {
       }
       return await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
     }
-    const gzUrl = new URL(`./out/sunrise_client_bg.wasm.gz?v=da81b1a4401893b8`, import.meta.url).href;
+    const gzUrl = new URL(`./out/sunrise_client_bg.wasm.gz?v=2332221a29a19ae7`, import.meta.url).href;
     let wasmResp = await fetch(gzUrl);
     if (!wasmResp.ok) {
       console.log('[壳] 无 .wasm.gz（HTTP ' + wasmResp.status + '），回退未压缩 .wasm（本地开发模式）');
@@ -2098,6 +2110,8 @@ default_enabled = false
         ['LANG', 'zh_CN.UTF-8'],
         ['TZ', Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'],
       ];
+      if (gfxBackend === 'webgl2') envs.push(['WGPU_BACKEND', 'gl']);
+      else if (gfxBackend === 'webgpu') envs.push(['WGPU_BACKEND', 'webgpu']);
       for (const [k, v] of envs) {
         const a = seedStr(g, k), b = seedStr(g, v);
         g.sr_env_seed(a.p, a.n, b.p, b.n);
