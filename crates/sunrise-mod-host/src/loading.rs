@@ -332,7 +332,7 @@ pub fn main_with(
                 .into_iter()
                 .map(|entry| (entry.fields().id, entry))
                 .collect();
-            let mods: Vec<_> = order
+            let mut mods: Vec<_> = order
                 .order
                 .into_iter()
                 .filter(|&i| code_ids.contains(manifests[i].id.as_str()))
@@ -341,6 +341,10 @@ pub fn main_with(
                     mod_api::__private::with_mod_side(entry, manifests[i].side)
                 })
                 .collect();
+            #[cfg(target_arch = "wasm32")]
+            if let Some(bridge) = crate::wasm_bridge::try_create() {
+                mods.push(bridge);
+            }
             mod_api::__private::install_dependencies(order.effective);
             mod_api::__private::install(mods.into());
         },

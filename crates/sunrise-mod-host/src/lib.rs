@@ -17,6 +17,10 @@ pub use loading::main_with;
 
 mod mods_button;
 
+#[cfg(target_arch = "wasm32")]
+#[allow(unsafe_code)]
+mod wasm_bridge;
+
 #[cfg(test)]
 #[allow(dead_code)]
 #[path = "../build.rs"]
