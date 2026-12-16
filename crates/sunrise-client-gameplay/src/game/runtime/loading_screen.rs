@@ -581,10 +581,9 @@ impl ApplicationHandler for App {
             App::Loading(loading) => {
                 if diag_press {
                     log::info!(
-                        "[input-diag] Loading MouseInput cursor={:?} options={} win={} pending={}",
+                        "[input-diag] Loading MouseInput cursor={:?} options={} pending={}",
                         loading.menu.cursor,
                         loading.menu.options_open,
-                        loading.menu.win.is_some(),
                         loading.menu.pending.is_some(),
                     );
                 }
