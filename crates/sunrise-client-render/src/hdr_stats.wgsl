@@ -34,8 +34,8 @@ fn brightness(c: vec3<f32>) -> f32 {
     return 0.5 * (dot(l, vec3(0.2126, 0.7152, 0.0722)) + max(l.r, max(l.g, l.b)));
 }
 
-fn texel(array: u32, at: vec2<i32>, layer: i32) -> vec4<f32> {
-    switch array {
+fn texel(array_idx: u32, at: vec2<i32>, layer: i32) -> vec4<f32> {
+    switch array_idx {
         case 0u: { return textureLoad(sprites, at, layer, 0); }
         case 1u: { return textureLoad(sprites_1, at, layer, 0); }
         case 2u: { return textureLoad(sprites_2, at, layer, 0); }
@@ -54,7 +54,7 @@ fn texel(array: u32, at: vec2<i32>, layer: i32) -> vec4<f32> {
 
 @fragment fn fs_stats(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let layer = i32(pos.x);
-    let array = u32(pos.y);
+    let array_idx = u32(pos.y);
     // Every array holds sprites of the same size.
     let size = vec2<i32>(textureDimensions(sprites));
     var lo = 1.0;
@@ -62,7 +62,7 @@ fn texel(array: u32, at: vec2<i32>, layer: i32) -> vec4<f32> {
     var opaque = false;
     for (var y = 0; y < size.y; y++) {
         for (var x = 0; x < size.x; x++) {
-            let c = texel(array, vec2(x, y), layer);
+            let c = texel(array_idx, vec2(x, y), layer);
             if c.a >= 0.5 {
                 let b = brightness(c.rgb);
                 lo = min(lo, b);
