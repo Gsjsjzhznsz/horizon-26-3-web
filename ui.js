@@ -546,7 +546,13 @@ function bindLookLayer() {
   look.addEventListener('pointerdown', (e) => {
     if (e.target !== look) return;               // 仅响应直接点在空白视角层的触点
     if (e.pointerId === state.joyId || inJoyZone(e.clientX, e.clientY)) return;
-    if (id !== null) return;                     // 只跟踪第一根视角手指
+    if (id !== null) {
+      // 防御 Safari 偶发丢 pointerup/lostpointercapture 导致单指锁死：先释放旧状态再接管新触点
+      clearPressTimer();
+      if (mining) { mining = false; emitMouse(0, false); }
+      if (!downLocked) send('pointerup', lx, ly, { button: 0, buttons: 0 });
+      id = null;
+    }
     id = e.pointerId;
     sx = lx = e.clientX; sy = ly = e.clientY; accY = 0;
     downLocked = locked();

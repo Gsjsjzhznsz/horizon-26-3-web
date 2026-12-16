@@ -911,12 +911,15 @@ function initHud(canvas) {
   window.addEventListener('orientationchange', fitCanvas);
   document.addEventListener('fullscreenchange', fitCanvas);
   setInterval(fitCanvas, 600);
-  let frames = 0, last = performance.now();
+  let frames = 0, last = performance.now(), lastSub = (gpuDiag && gpuDiag.sub) || 0;
   const tick = () => {
     frames++;
     const now = performance.now();
     if (now - last >= 1000) {
-      fpsTag.textContent = `${frames} FPS`;
+      const curSub = (gpuDiag && gpuDiag.sub) || 0;
+      const gFps = curSub - lastSub;
+      lastSub = curSub;
+      fpsTag.textContent = `${frames} FPS | G:${gFps}`;
       frames = 0; last = now;
       memTag.textContent = `${(memory.buffer.byteLength / 1048576).toFixed(0)} MB`;
     }
@@ -2057,10 +2060,10 @@ async function persistSave(g, opts = {}) {
 }
 window.SRPersistSave = () => wasmExports ? persistSave(wasmExports, { silent: true }) : Promise.resolve();
 
-// 前台每 15 秒静默自动存档 + 切后台 / 关闭页面立即落盘（修复 iOS Safari 冻结后台定时器导致丢档）
+// 前台每 60 秒静默自动存档 + 切后台 / 关闭页面立即落盘（避免 40MB VFS dump 频繁卡顿主线程）
 setInterval(() => {
   if (wasmExports) persistSave(wasmExports, { silent: true });
-}, 15000);
+}, 60000);
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden' && wasmExports) persistSave(wasmExports, { silent: true });
 });
