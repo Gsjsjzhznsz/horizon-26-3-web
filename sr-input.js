@@ -26,7 +26,7 @@
     "use strict";
     if (window.__SRInputReady) return;
     window.__SRInputReady = true;
-    var diag = window.__SRInputDiag = { down: 0, up: 0, move: 0, dp: 0 };
+    var diag = window.__SRInputDiag = { down: 0, up: 0, move: 0, dp: 0, ox: -1, oy: -1 };
 
     var IS_TOUCH = false;
     try {
@@ -129,7 +129,7 @@
             Object.defineProperty(ev, "movementY", { get: function () { return mvy; } });
         } catch (e) {}
         try { ev.getCoalescedEvents = function () { return [ev]; }; } catch (e) {}
-        if (type === 'pointerdown') diag.down++;
+        if (type === 'pointerdown') { diag.down++; diag.ox = Math.round(ev.offsetX); diag.oy = Math.round(ev.offsetY); }
         else if (type === 'pointerup') diag.up++;
         else if (type === 'pointermove') diag.move++;
         focusCanvas();
