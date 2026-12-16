@@ -388,4 +388,11 @@ self.onmessage = (e) => {
     if (d.port) d.port.onmessage = (ev) => onWorkerMsg(ev, undefined);
     return;
   }
+  if (d.type === 'main-spawn') {
+    // Safari/WebKit：页面主线程 w0 直接 new Worker() 后若立刻阻塞在 join()，
+    // 新 Worker 在主线程交回事件循环前无法启动，必触发 10s [w0-JOIN] 死锁。
+    // 转由常驻协调器线程代建，w0 阻塞期间子 Worker 也能 15ms 内正常启动。
+    doSpawn(d.tid);
+    return;
+  }
 };

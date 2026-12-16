@@ -278,6 +278,14 @@ function onSpawnCancel(tid) {
 function makeSpawn(module) {
   return (tid) => {
     console.log(`[壳] +worker w${tid}`, (new Error().stack || '').split('\n').slice(1, 5).join(' <- '));
+    if (spawnCoordinator) {
+      try {
+        spawnCoordinator.postMessage({ type: 'main-spawn', tid });
+        return 0;
+      } catch (e) {
+        console.warn(`[壳] 协调器代建 w${tid} 失败，回退主线程直建：`, e);
+      }
+    }
     try {
       const ch = new MessageChannel(); // 该 worker 的嵌套 spawn 请求 → 协调器
       const w = new Worker(workerUrl, { type: 'module', name: `sunrise-w${tid}` });
