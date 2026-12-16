@@ -446,9 +446,14 @@ function parseDump(bytes) {
 //   /tmp/sunrise/sunrise-mods.txt（mod.<id>:true）
 const FILES_DB = 'sunrise-web-files';
 const FILES_STORE = 'files';
+const GAME_DIR = '/tmp/sunrise/';
 const PACKS_DIR = '/tmp/sunrise/resourcepacks/';
+const SHADERS_DIR = '/tmp/sunrise/shaderpacks/';
 const MODS_DIR = '/tmp/sunrise/sunrise-mods/';
 const MODS_LIST = '/tmp/sunrise/sunrise-mods.txt';
+const OPTIONS_FILE = '/tmp/sunrise/options.txt';
+const GRAPHICS_FILE = '/tmp/sunrise/sunrise-graphics.txt';
+const EXTRAS_FILE = '/tmp/sunrise/sunrise-extras.txt';
 
 function filesDb() {
   return new Promise((resolve, reject) => {
@@ -647,6 +652,14 @@ async function writeModDisable(modid) {
     .map((l) => l.replace(/\r$/, '')).filter((l) => l && l.split(':')[0] !== key);
   await srFilesInstall(MODS_LIST, new TextEncoder().encode(keep.join('\n') + (keep.length ? '\n' : '')));
 }
+async function writeModState(modid, enabled) {
+  const cur = await srFilesRead(MODS_LIST);
+  const text = cur ? new TextDecoder().decode(cur) : '';
+  const key = `mod.${modid}`;
+  const keep = text.split('\n').map((l) => l.trim()).filter((l) => l && l.split(':')[0] !== key);
+  keep.push(`${key}:${enabled ? 'true' : 'false'}`);
+  await srFilesInstall(MODS_LIST, new TextEncoder().encode(keep.join('\n') + '\n'));
+}
 globalThis.SRFiles = {
   install: srFilesInstall,
   remove: srFilesRemove,
@@ -655,8 +668,21 @@ globalThis.SRFiles = {
   read: srFilesRead,
   enable: writeModEnable,
   disable: writeModDisable,
+  setModEnabled: writeModState,
   importFile: importLocalFile,
-  dirs: { packs: PACKS_DIR, mods: MODS_DIR, modsList: MODS_LIST },
+  retagHmodToSmod,
+  readZipEntries,
+  readTomlId,
+  dirs: {
+    game: GAME_DIR,
+    packs: PACKS_DIR,
+    shaders: SHADERS_DIR,
+    mods: MODS_DIR,
+    modsList: MODS_LIST,
+    options: OPTIONS_FILE,
+    graphics: GRAPHICS_FILE,
+    extras: EXTRAS_FILE,
+  },
 };
 
 // ---------------------------------------------------------------- 本地导入
@@ -829,11 +855,15 @@ function tarRootOf(paths) {
   return seg && paths.every((p) => p.split('/')[0] === seg) ? seg : '';
 }
 /** 壳层菜单“资源包导入”与 SREngine.seedFiles 的落地：按扩展名分流。 */
-async function importLocalFile(file) {
+async function importLocalFile(file, targetKind) {
   const name = String(file.name || '').split('/').pop();
   const buf = new Uint8Array(await file.arrayBuffer());
   const lower = name.toLowerCase();
   if (/\.zip$/.test(lower)) {
+    if (targetKind === 'shaderpacks') {
+      await srFilesInstall(SHADERS_DIR + name, buf);
+      return `光影包 ${name}`;
+    }
     await srFilesInstall(PACKS_DIR + name, buf);
     return `资源包 ${name}`;
   }
@@ -852,7 +882,10 @@ async function importLocalFile(file) {
   if (/\.hmod$/.test(lower)) {
     const retagged = await retagHmodToSmod(buf);
     const stem = name.replace(/\.hmod$/i, '');
-    await srFilesInstall(MODS_DIR + stem + '.smod', retagged || buf);
+    await srFilesInstall(MODS_DIR + stem + '.hmod', buf);
+    if (retagged) {
+      await srFilesInstall(MODS_DIR + stem + '.smod', retagged);
+    }
     let modid = '';
     try {
       const entries = await readZipEntries(retagged || buf);
@@ -860,7 +893,7 @@ async function importLocalFile(file) {
       if (mf) modid = readTomlId(dec.decode(mf.data));
     } catch { /* 同上 */ }
     if (modid) await writeModEnable(modid);
-    return `模组 ${stem}.smod（.hmod 清单已改名）`;
+    return `模组 ${stem}.hmod${modid ? `（${modid}，已启用）` : ''}`;
   }
   if (/\.(tar|tar\.gz|tgz)$/.test(lower)) {
     let tarBytes = buf;
@@ -2104,4 +2137,18 @@ async function cacheWorker() {
   sessionStorage.removeItem('sunrise-isolating');
 }
 
-cacheWorker().then(boot);
+let _bootStarted = false;
+let _isolatedPromise = cacheWorker().then(() => {
+  window.__srIsolatedReady = true;
+  window.dispatchEvent(new CustomEvent('sr-isolated-ready'));
+});
+window.SRLaunch = function () {
+  if (_bootStarted) return;
+  _bootStarted = true;
+  const bs = document.getElementById('boot-screen');
+  if (bs) bs.style.display = 'flex';
+  const mm = document.getElementById('main-menu');
+  if (mm) mm.style.display = 'none';
+  _isolatedPromise.then(boot);
+};
+window.addEventListener('sr-start', () => window.SRLaunch());

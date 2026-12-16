@@ -1,61 +1,28 @@
 // ============================================================================
-// Sunrise Web 壳层 UI（ui.js）— 原生 ES 模块，无框架、无外部资源、界面文本简体中文。
-// 由 index.html 在 main.js 之后加载。本文件是触屏输入与界面状态的唯一所有者。
-//
-// ── window.SRShell 契约（本文件实现；main.js / 集成者在任意时机调用）────────
-//   SRShell.setProgress(p, text)  p∈[0,1]（>1 按百分数折算）；text 显示在引导画面
-//                                 状态行（推荐阶段词：初始化引擎/导入资源/启动线程/完成）
-//   SRShell.log(line)             追加一行到全局日志控制台（自动滚动到底）
-//   SRShell.showMenu()            显示主菜单（隐藏引导画面与子面板，释放全部按键）
-//   SRShell.showGame()            进入游戏态（隐藏菜单/引导，显示 #hud）
-//   SRShell.showError(title, d)   顶层像素错误对话框（含“重试（刷新）/关闭”）
-//   SRShell.toast(msg)            浮动通知（约 2.6 秒自动消失，最多叠 4 条）
-//   SRShell.setVersion(v)         更新版本标签（所有 class="sr-version" 元素）
-//
-// ── window.SREngine 契约（main.js 当前未定义；本文件提供“排队桩”）──────────
-//   集成方式：在 main.js 里直接 window.SREngine = {...} 整体赋值即可接管；
-//   桩缓存的调用会自动回放给真实引擎（已选资源文件 / 分辨率缩放 / 进度回调）。
-//   SREngine.seedFiles(files)      File[]；桩：入队缓存；真实引擎：交给引擎导入
-//   SREngine.setResolutionScale(x) x∈[0.5,1]；桩：记录最新值；真实引擎：实时应用
-//   SREngine.onProgress(cb)        cb(p:0..1, text)；桩：壳层本地登记；
-//                                  接管时转发给真实引擎登记
-//   SREngine.ready()               桩恒 false；真实引擎返回布尔就绪态
-//
-// ── ui.js 派发的全部事件（canvas 上为合成 DOM 事件，与引擎现有监听兼容；
-//    window 上为 CustomEvent，供集成者/引擎监听）────────────────────────────
-//   canvas: KeyboardEvent 'keydown'/'keyup' {code, key, keyCode, which, bubbles}
-//           —— 与 main.js 旧虚拟方向键完全一致的形态
-//   canvas: MouseEvent 'mousedown'/'mouseup' {button:0|2, clientX/Y=画布中心}
-//           —— 挖掘(0)/使用(2) 按住即按下释放
-//   canvas: MouseEvent 'mousemove' {movementX/Y = 灵敏度缩放后的视角增量}
-//           —— 由触屏视角层(#look-layer)把拖动换算后派发
-//   window: CustomEvent 'sr-key'   detail {code:'Space', down:true}
-//   window: CustomEvent 'sr-mouse' detail {button:0, down:true}
-//   window: CustomEvent 'sr-move'  detail {x:-1..1, y:-1..1}（摇杆；y 前为正）
-//   window: CustomEvent 'sr-look'  detail {dx, dy}（视角增量，已乘灵敏度）
-//   window: CustomEvent 'sr-start' detail {}（点击“开始游戏”且引擎未就绪时派发）
-//   window: CustomEvent 'sr-resolution'  detail {scale:0.5..1, percent:50..100}
-//   window: CustomEvent 'sr-sensitivity' detail {value:0.5..2}
-//   window: CustomEvent 'sr-shell-ready' detail {shell: SRShell}（ui.js 就绪后派发一次）
-//
-// ── 集成者 TODO（main.js 侧，详见文件末尾注释）─────────────────────────────
-//   1) 引擎就绪并进入游戏时调用 SRShell.showGame()；也可以什么都不做——
-//      main.js 显示 #hud 时壳层会自动识别并切换到主菜单/游戏态。
-//   2) 引导阶段调用 SRShell.setProgress(p, '初始化引擎') 等与 SRShell.log(...)。
-//      （当前 main.js 直接写 #pbar/#pmsg/#log，壳层通过 MutationObserver 兼容。）
-//   3) 接管引擎对象：window.SREngine = {...}（整体赋值触发缓存回放）。
-//   4) 如需由菜单触发引擎启动：监听 window 的 'sr-start' 事件。
+// Sunrise Web 壳层 UI（ui.js）— Quartz 风格多主题启动器 + 触屏输入层
+// 原生 ES 模块，无框架、无外部资源、界面文本简体中文。
+// 保留 100% 游戏内 HUD/触控/SRShell/SREngine 契约，并新增：
+//   · 默认展示 Home 页面，点击“启动 Sunrise 26.3”后再加载 WASM 引擎
+//   · 5 页导航（主页 / 下载中心 / 模组与资源 / 高级设置 / 运行日志）
+//   · 4 套 Quartz 风格主题（aurora / glass / liquid / midnight）
+//   · .smod + .hmod 双格式模组管理与启停（sunrise-mods.txt）
+//   · Sunrise 高级引擎配置（options.txt / sunrise-graphics.txt / sunrise-extras.txt）
 // ============================================================================
 'use strict';
+
+import {
+  DEFAULT_OPTIONS,
+  loadSunriseOptions,
+  saveSunriseOptions,
+  applyPresetToOptions,
+} from './sunrise-options.js?v=d8d3e6b5deaa694a';
 
 /* ───────────────────────────── 小工具与元素 ───────────────────────────── */
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
-const IS_COARSE = matchMedia('(pointer: coarse)').matches;
 
 const canvas = $('canvas');
 const bootScreen = $('boot-screen');
-const bootEl = $('boot');              // main.js 也引用（保留）
 const pbar = $('pbar');
 const pmsg = $('pmsg');
 const retryBtn = $('retryBtn');
@@ -71,9 +38,17 @@ const toastBox = $('toast-container');
 
 const show = (el, disp = 'flex') => { if (el) el.style.display = disp; };
 const hide = (el) => { if (el) el.style.display = 'none'; };
+function hideLayerPanel(el) { if (el) el.style.display = 'none'; }
 
-/* ───────────────────────────── 设置（localStorage）──────────────────────── */
+/* ───────────────────────────── 壳层设置（localStorage）──────────────────── */
 const SETTINGS_KEY = 'sr_shell_settings';
+const THEME_KEY = 'sr_theme';
+const THEME_COLORS = {
+  aurora: '#0e1026',
+  glass: '#dbeafe',
+  liquid: '#0b1628',
+  midnight: '#06070a',
+};
 const DEFAULTS = { sens: 1, scale: 1, fs: false, ctrl: 'auto' };
 
 function loadSettings() {
@@ -90,38 +65,73 @@ function loadSettings() {
   } catch { return { ...DEFAULTS }; }
 }
 let settings = loadSettings();
-function saveSettings() { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* 隐私模式等 */ } }
+function saveSettings() {
+  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* 隐私模式等 */ }
+}
+
+function loadTheme() {
+  try {
+    const t = localStorage.getItem(THEME_KEY);
+    if (t && THEME_COLORS[t]) return t;
+  } catch {}
+  return 'aurora';
+}
+let currentTheme = loadTheme();
+
+function applyTheme(theme) {
+  if (!THEME_COLORS[theme]) theme = 'aurora';
+  currentTheme = theme;
+  document.documentElement.dataset.theme = theme;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', THEME_COLORS[theme]);
+  document.querySelectorAll('[data-qz-theme]').forEach((el) => {
+    el.classList.toggle('active', el.dataset.qzTheme === theme);
+  });
+  try { localStorage.setItem(THEME_KEY, theme); } catch {}
+}
 
 /* ───────────────────────────── 运行时状态 ───────────────────────────── */
 const state = {
-  prog: 0,            // 0..1（main.js/集成者写入，经 Observer 归一）
-  stage: '正在启动 Sunrise…',
-  version: '',        // SRShell.setVersion 写入
-  gameRunning: false, // 引擎已就绪（HUD 显示 / SREngine.ready()=true）
-  bootFailed: false,  // main.js 显示了重试按钮
-  pendingStart: false,// 用户点过“开始游戏”，等待引擎就绪
-  inGame: false,      // 当前处于游戏态（而非菜单）
-  keysDown: new Set(),// 当前按住的合成键（防重复/防卡键）
-  joyId: null,        // 摇杆 pointerId
-  lookId: null,       // 视角层 pointerId
-  startTimer: 0,      // “开始游戏”3 秒兜底
+  prog: 0,
+  stage: '等待启动…',
+  version: '',
+  gameRunning: false,
+  bootStarted: false,
+  bootFailed: false,
+  pendingStart: false,
+  inGame: false,
+  keysDown: new Set(),
+  joyId: null,
+  lookId: null,
+  activePage: 'home',
+  resTab: 'mods',
+  optTab: 'video',
 };
-let realEngine = null;                    // 集成者接管后的引擎对象
-const progressCbs = new Set();            // SREngine.onProgress 登记
-const queuedFiles = [];                   // 引擎未就绪时缓存的资源文件
-let queuedScale = null;                   // 引擎未就绪时记录的分辨率缩放
+let realEngine = null;
+const progressCbs = new Set();
+const queuedFiles = [];
+let queuedScale = null;
+
+let engineOpts = { ...DEFAULT_OPTIONS };
+let optsDirty = false;
+const modIdCache = new Map();
 
 /* ───────────────────────────── 日志控制台 ───────────────────────────── */
-// 与 main.js 的 logLine 同语义：追加 + 截断 + 滚动到底。
+function syncLogMirror() {
+  const mirror = $('qz-log-mirror');
+  if (!mirror || !logEl) return;
+  mirror.textContent = logEl.textContent || '暂无日志输出。点击主页“启动 Sunrise 26.3”后将在此实时显示引擎日志。';
+  mirror.scrollTop = mirror.scrollHeight;
+}
 function appendLog(line) {
   if (!logEl) return;
   logEl.textContent += String(line) + '\n';
   while (logEl.textContent.length > 60000) logEl.textContent = logEl.textContent.slice(-40000);
-  logEl.scrollTop = logEl.scrollHeight; // 滚动到底
+  logEl.scrollTop = logEl.scrollHeight;
+  if (state.activePage === 'logs') syncLogMirror();
 }
 function toggleLog() {
   if (!logEl) return;
-  // 与 main.js logBtn 的切换逻辑一致（读内联 display）
   logEl.style.display = logEl.style.display === 'block' ? 'none' : 'block';
 }
 
@@ -139,20 +149,36 @@ function toastImpl(msg) {
 /* ───────────────────────────── 菜单状态角标 ───────────────────────────── */
 function setMenuStatus(text) { if (menuStatus) menuStatus.textContent = text; }
 
+function syncLaunchButton() {
+  const lbl = $('btn-start-label');
+  const hint = $('home-launch-hint');
+  if (!lbl) return;
+  if (state.gameRunning) {
+    lbl.textContent = '返回游戏';
+    if (hint) hint.textContent = '引擎运行中，点击立即回到游戏画面';
+  } else if (state.bootFailed) {
+    lbl.textContent = '重新加载页面';
+    if (hint) hint.textContent = '启动遇到错误，点击刷新或查看运行日志';
+  } else if (state.bootStarted) {
+    lbl.textContent = '查看启动进度';
+    if (hint) hint.textContent = 'WASM 引擎正在后台加载，可随时切回进度页';
+  } else {
+    lbl.textContent = '启动 Sunrise 26.3';
+    if (hint) hint.textContent = '点击后加载 WASM 引擎并进入游戏';
+  }
+}
+
 /* ───────────────────────────── SRShell 契约对象 ───────────────────────────── */
 const SRShell = {
-  /** p∈[0,1]（>1 视为百分数自动折算）；text 为阶段词（初始化引擎/导入资源/启动线程/完成） */
   setProgress(p, text) {
     let frac = Number(p) || 0;
-    if (frac > 1) frac /= 100;             // 兼容传百分数的调用方
+    if (frac > 1) frac /= 100;
     frac = clamp(frac, 0, 1);
     if (pbar) pbar.style.width = `${(frac * 100).toFixed(1)}%`;
     if (pmsg) {
       pmsg.textContent = String(text ?? state.stage);
-      pmsg.className = 'msg';              // 清除错误态着色（若曾被置红）
+      pmsg.className = 'msg';
     }
-    // 进度回调统一由 MutationObserver 汇出（见 observeEngineSignals），
-    // 这里直接写 DOM 即可，避免双重通知。
   },
   log(line) { appendLog(line); },
   showMenu() {
@@ -160,7 +186,9 @@ const SRShell = {
     hide(settingsPanel); hideLayerPanel(aboutLayer); hide(dialogLayer);
     show(mainMenu);
     state.inGame = false;
-    releaseCtrl();                         // 回菜单时释放所有按住的键
+    releaseCtrl();
+    syncLaunchButton();
+    refreshHomeStats();
   },
   showGame() {
     hide(bootScreen); hide(mainMenu);
@@ -170,7 +198,7 @@ const SRShell = {
     state.gameRunning = true;
     state.inGame = true;
     state.pendingStart = false;
-    clearTimeout(state.startTimer);
+    syncLaunchButton();
   },
   showError(title, detail) {
     const t = $('err-title'), d = $('err-detail');
@@ -183,22 +211,18 @@ const SRShell = {
   setVersion(v) {
     state.version = String(v ?? '');
     document.querySelectorAll('.sr-version').forEach((el) => {
-      el.textContent = state.version ? `Sunrise Web 移植版 ${state.version}` : 'Sunrise Web 移植版';
+      el.textContent = state.version ? `Rust 26.3 · ${state.version}` : 'Rust 26.3 · WASM';
     });
   },
 };
-function hideLayerPanel(el) { if (el) el.style.display = 'none'; }
 
-/* ───────────────────────────── SREngine 排队桩 ─────────────────────────────
-   main.js 当前没有定义 window.SREngine。这里安装一个可被整体接管的桩：
-   集成者在 main.js 中执行 window.SREngine = {...} 即触发 adoptEngine()，
-   桩缓存的内容（资源文件/缩放/进度回调）自动回放给真实引擎。 */
+/* ───────────────────────────── SREngine 排队桩 ───────────────────────────── */
 const engineStub = {
   seedFiles(files) { queuedFiles.push(...Array.from(files || [])); return { queued: queuedFiles.length }; },
   setResolutionScale(x) { queuedScale = clamp(Number(x) || 1, 0.5, 1); },
   onProgress(cb) { if (typeof cb === 'function') progressCbs.add(cb); },
   ready() { return false; },
-  __isShellStub: true, // 标记：便于集成者识别尚未接管
+  __isShellStub: true,
 };
 
 function adoptEngine(e) {
@@ -220,15 +244,12 @@ function adoptEngine(e) {
   } catch (err) {
     appendLog(`[壳] 引擎接管时回放缓存失败：${err && err.message ? err.message : err}`);
   }
-  toastImpl(flushed ? `引擎已接入，已自动导入缓存的 ${flushed} 个资源文件` : '引擎已接入');
-  setMenuStatus('引擎：已就绪');
-  appendLog('[壳] 检测到 window.SREngine 已被集成者接管，缓存调用已回放');
-  try { if (typeof e.ready === 'function' && e.ready()) onEngineReady('SREngine.ready()'); } catch { /* 引擎自行决定 */ }
-  if (state.pendingStart) { state.pendingStart = false; SRShell.showGame(); }
+  if (flushed) toastImpl(`已导入缓存的 ${flushed} 个资源文件`);
+  try { if (typeof e.ready === 'function' && e.ready()) onEngineReady('SREngine.ready()'); } catch {}
+  if (state.pendingStart && state.gameRunning) { state.pendingStart = false; SRShell.showGame(); }
 }
 
-// 用访问器属性包装 window.SREngine：读→桩或真实引擎；写→自动接管+回放。
-const __preExisting = window.SREngine; // 集成者可能在 ui.js 之前已定义
+const __preExisting = window.SREngine;
 Object.defineProperty(window, 'SREngine', {
   configurable: true,
   get() { return realEngine || engineStub; },
@@ -236,12 +257,7 @@ Object.defineProperty(window, 'SREngine', {
 });
 if (__preExisting) adoptEngine(__preExisting);
 
-/* ───────────────────────────── 引擎就绪 / 进度信号 ─────────────────────────────
-   main.js 目前没有对外的就绪回调，但它在引导到“启动游戏”阶段会：
-     · setProgress(...) → 写 #pbar/#pmsg
-     · initHud()        → 写 #hud.style.display='block'
-     · 失败时           → 写 #retryBtn.style.display='block'
-   壳层用 MutationObserver 监听这三处 + main.js 的日志输出，实现零改动兼容。 */
+/* ───────────────────────────── 引擎就绪 / 进度信号 ───────────────────────────── */
 let progScheduled = false;
 function scheduleProgDom() {
   if (progScheduled) return;
@@ -251,8 +267,8 @@ function scheduleProgDom() {
     const w = pbar ? (parseFloat(pbar.style.width) || 0) : 0;
     state.prog = clamp(w / 100, 0, 1);
     if (pmsg) state.stage = pmsg.textContent;
-    for (const cb of progressCbs) { try { cb(state.prog, state.stage); } catch { /* 回调自负 */ } }
-    if (!state.gameRunning && !state.bootFailed) {
+    for (const cb of progressCbs) { try { cb(state.prog, state.stage); } catch {} }
+    if (state.bootStarted && !state.gameRunning && !state.bootFailed) {
       if (state.stage.includes('已退出')) setMenuStatus('引擎：已退出');
       else setMenuStatus(`引擎：启动中 ${Math.round(state.prog * 100)}%`);
     }
@@ -262,12 +278,12 @@ function scheduleProgDom() {
 function onEngineReady(source) {
   if (state.gameRunning) return;
   state.gameRunning = true;
-  clearTimeout(state.startTimer);
-  setMenuStatus('引擎：已就绪');
+  setMenuStatus('引擎：运行中');
+  syncLaunchButton();
   appendLog(`[壳] 引擎就绪（来源：${source}）`);
-  hide(dialogLayer); // 关闭可能自动弹出的“引擎未就绪”兜底对话框
+  hide(dialogLayer);
   if (state.pendingStart) { state.pendingStart = false; SRShell.showGame(); return; }
-  if (!state.inGame) { SRShell.showMenu(); toastImpl('引擎已就绪'); }
+  if (!state.inGame) toastImpl('引擎已就绪');
 }
 
 function observeEngineSignals() {
@@ -278,12 +294,15 @@ function observeEngineSignals() {
       else if (t === retryBtn && retryBtn.style.display === 'block' && !state.bootFailed) {
         state.bootFailed = true;
         setMenuStatus('引擎：启动失败');
+        syncLaunchButton();
         SRShell.showError(
           '启动失败',
-          (pmsg ? pmsg.textContent : '') + '\n\n可点击“重试”刷新页面，或展开日志查看详情。'
+          (pmsg ? pmsg.textContent : '') + '\n\n可点击“刷新重试”，或切到“运行日志”查看详情。'
         );
       } else if (t === hud && hud.style.display === 'block') {
         onEngineReady('main.js initHud()');
+      } else if (t === logEl && state.activePage === 'logs') {
+        syncLogMirror();
       }
     }
   });
@@ -291,9 +310,10 @@ function observeEngineSignals() {
   if (pmsg) mo.observe(pmsg, { childList: true, characterData: true, subtree: true });
   if (retryBtn) mo.observe(retryBtn, { attributes: true, attributeFilter: ['style'] });
   if (hud) mo.observe(hud, { attributes: true, attributeFilter: ['style'] });
+  if (logEl) mo.observe(logEl, { childList: true, characterData: true, subtree: true });
 }
 
-/* ───────────────────────────── 合成输入事件 ───────────────────────────── */
+/* ───────────────────────────── 合成输入事件（100% 保留）────────────────────── */
 const KEY_META = {
   Space: { key: ' ', keyCode: 32 }, KeyW: { key: 'w', keyCode: 87 },
   KeyA: { key: 'a', keyCode: 65 }, KeyS: { key: 's', keyCode: 83 },
@@ -310,11 +330,9 @@ function canvasCenter() {
   return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
 }
 
-/** 派发合成键盘事件到 canvas（winit 的 keydown/keyup 监听在画布上）+ window 'sr-key' */
 function emitKey(code, down) {
   if (!canvas) return;
   const meta = KEY_META[code] || { key: '', keyCode: 0 };
-  // sr-input.sendKey：先抢焦点（winit 设备事件/键盘需要画布持有焦点），再派发。
   if (window.SRInput) window.SRInput.sendKey(code, meta.key, down, meta.keyCode);
   else canvas.dispatchEvent(new KeyboardEvent(down ? 'keydown' : 'keyup', { code, key: meta.key, bubbles: true }));
   window.dispatchEvent(new CustomEvent('sr-key', { detail: { code, down } }));
@@ -322,10 +340,6 @@ function emitKey(code, down) {
 function keyDown(code) { if (!state.keysDown.has(code)) { state.keysDown.add(code); emitKey(code, true); } }
 function keyUp(code) { if (state.keysDown.has(code)) { state.keysDown.delete(code); emitKey(code, false); } }
 
-/** 派发合成鼠标键到 canvas（挖掘=0 / 使用=2，落点画布中心）+ window 'sr-mouse'。
- *  必须是 PointerEvent(pointerType=mouse)：winit 只注册 pointerdown/pointerup，
- *  真实 touch 指针又被转成引擎不消费的 WindowEvent::Touch —— 旧版
- *  MouseEvent('mousedown') 两头都不沾，这就是“挖掘/使用按不动”的根源。 */
 function emitMouse(button, down) {
   if (!canvas) return;
   const c = canvasCenter();
@@ -341,7 +355,6 @@ function emitMouse(button, down) {
   window.dispatchEvent(new CustomEvent('sr-mouse', { detail: { button, down } }));
 }
 
-/** 释放所有由壳层按住的键 + 复位摇杆/视角指针（回菜单、页面隐藏时调用） */
 function releaseCtrl() {
   for (const code of [...state.keysDown]) keyUp(code);
   if (state.joyId !== null) { state.joyId = null; joyResetKnob(); }
@@ -353,7 +366,7 @@ function releaseCtrl() {
   state.lookId = null;
 }
 
-/* ── 摇杆：pointerId 跟踪 + touch-action:none，多指安全 ── */
+/* ── 摇杆 ── */
 const joy = $('joy');
 const joyBase = $('joy-base');
 const joyKnob = $('joy-knob');
@@ -361,7 +374,6 @@ let joyCx = 0, joyCy = 0, joyR = 44;
 
 function joyResetKnob() { if (joyKnob) joyKnob.style.transform = 'translate(0, 0)'; }
 
-/** 把摇杆向量转成 WASD + 疾跑(ControlLeft) 键盘态（基岩版新触控上推疾跑）+ window 'sr-move' */
 function joyApply(vec) {
   const dz = clamp(0.30 / settings.sens, 0.12, 0.55);
   const want = new Set();
@@ -370,7 +382,6 @@ function joyApply(vec) {
   if (vec.x < -dz) want.add('KeyA');
   if (vec.x > dz) want.add('KeyD');
   for (const code of JOY_KEYS) (want.has(code) ? keyDown : keyUp)(code);
-  // 基岩版新触控：摇杆前推超过 85% 自动触发疾跑，或开启了独立疾跑切换键时前推即疾跑
   const sprintBtnOn = !!document.querySelector('[data-sr-toggle="ControlLeft"].toggled');
   const autoSprint = vec.y > 0.85 && Math.abs(vec.x) < 0.65;
   const sprint = autoSprint || (sprintBtnOn && vec.y > dz);
@@ -389,7 +400,7 @@ function bindJoystick() {
     const dist = Math.hypot(dx, dy);
     if (dist > joyR) { dx = (dx / dist) * joyR; dy = (dy / dist) * joyR; }
     joyKnob.style.transform = `translate(${dx}px, ${dy}px)`;
-    joyApply({ x: round2(dx / joyR), y: round2(-dy / joyR) }); // y 取反：推上=前进
+    joyApply({ x: round2(dx / joyR), y: round2(-dy / joyR) });
   };
   const end = (e) => {
     if (e.pointerId !== state.joyId) return;
@@ -402,9 +413,9 @@ function bindJoystick() {
   joy.addEventListener('pointerdown', (e) => {
     e.stopPropagation();
     e.preventDefault();
-    if (state.joyId !== null) return;            // 已有手指在控 → 忽略后续手指
+    if (state.joyId !== null) return;
     state.joyId = e.pointerId;
-    try { joy.setPointerCapture(e.pointerId); } catch { /* 忽略 */ }
+    try { joy.setPointerCapture(e.pointerId); } catch {}
     const r = joyBase.getBoundingClientRect();
     joyCx = r.left + r.width / 2;
     joyCy = r.top + r.height / 2;
@@ -418,14 +429,14 @@ function bindJoystick() {
   joy.addEventListener('contextmenu', (e) => e.preventDefault());
 }
 
-/* ── 按住型按键：data-sr-key（Space 跳跃）── */
+/* ── 按住型/切换型按键 ── */
 function bindHoldKeyButtons() {
   document.querySelectorAll('[data-sr-key]').forEach((el) => {
     const code = el.dataset.srKey;
     const down = (e) => {
-      if (el.__srPid !== undefined) return;      // 多指安全：只认第一个
+      if (el.__srPid !== undefined) return;
       el.__srPid = e.pointerId;
-      try { el.setPointerCapture(e.pointerId); } catch { /* 忽略 */ }
+      try { el.setPointerCapture(e.pointerId); } catch {}
       el.classList.add('active');
       keyDown(code);
       e.preventDefault();
@@ -443,7 +454,6 @@ function bindHoldKeyButtons() {
     el.addEventListener('contextmenu', (e) => e.preventDefault());
   });
 
-  // 基岩版新触控：切换型按键（data-sr-toggle，如 ShiftLeft 潜行点按切换）
   document.querySelectorAll('[data-sr-toggle]').forEach((el) => {
     const code = el.dataset.srToggle;
     el.addEventListener('pointerdown', (e) => {
@@ -457,7 +467,7 @@ function bindHoldKeyButtons() {
   });
 }
 
-/* ── 点按型按键：data-sr-tap（KeyE 背包：down→约 130ms→up）── */
+/* ── 点按型按键 ── */
 function bindTapKeyButtons() {
   document.querySelectorAll('[data-sr-tap]').forEach((el) => {
     const code = el.dataset.srTap;
@@ -465,7 +475,7 @@ function bindTapKeyButtons() {
     const down = (e) => {
       if (el.__srPid !== undefined) return;
       el.__srPid = e.pointerId;
-      try { el.setPointerCapture(e.pointerId); } catch { /* 忽略 */ }
+      try { el.setPointerCapture(e.pointerId); } catch {}
       keyDown(code);
       timer = setTimeout(() => keyUp(code), 130);
       e.preventDefault();
@@ -483,14 +493,14 @@ function bindTapKeyButtons() {
   });
 }
 
-/* ── 鼠标键按住型：data-sr-mouse（0=挖掘 / 2=使用）── */
+/* ── 鼠标键按住型 ── */
 function bindMouseButtons() {
   document.querySelectorAll('[data-sr-mouse]').forEach((el) => {
     const button = Number(el.dataset.srMouse) || 0;
     const down = (e) => {
       if (el.__srPid !== undefined) return;
       el.__srPid = e.pointerId;
-      try { el.setPointerCapture(e.pointerId); } catch { /* 忽略 */ }
+      try { el.setPointerCapture(e.pointerId); } catch {}
       emitMouse(button, true);
       e.preventDefault();
     };
@@ -506,25 +516,13 @@ function bindMouseButtons() {
   });
 }
 
-/* ── 触屏视角层：手势 → winit 认的鼠标语义事件 ──
- *  按下 = 落点 pointerdown(button0)（菜单=点选按钮；游戏内=挖掘/攻击开始）
- *  拖动 = 游戏内：pointermove + movementX/Y（灵敏度缩放）转视角；
- *         菜单里：光标跟随（pointermove 落点）+ 纵向增量折算行滚轮（列表滚动）
- *  抬起 = pointerup（游戏内=挖掘停止；菜单=点击完成）
- *  游戏/菜单的判定读虚拟锁（SRInput.isLocked）：引擎 capture(true) →
- *  requestPointerLock（虚拟锁置位）；开菜单 capture(false) → exitPointerLock。 */
-/* ── PojavLauncher + 基岩版新触控视角手势 ──
- *  游戏内（locked() == true）：
- *    - 单指滑动（位移 > 10px）：纯旋转视角（绝不误触挖掘/放置）
- *    - 短按轻点（< 240ms 且位移 <= 10px）：右键使用/放置方块（Pojav 习惯）
- *    - 长按不滑动（>= 240ms 且位移 <= 10px）：左键持续挖掘/攻击，松手释放
- *  菜单内（locked() == false）：直接点击 + 单指列表滚动。 */
+/* ── 触屏视角层 ── */
 function bindLookLayer() {
   const look = $('look-layer');
   if (!look) return;
   const IN = window.SRInput;
   const send = IN ? IN.sendPointer.bind(IN)
-    : (t, x, y, o) => canvas.dispatchEvent(new MouseEvent(t, { bubbles: true, clientX: x, clientY: y }));
+    : (t, x, y) => canvas.dispatchEvent(new MouseEvent(t, { bubbles: true, clientX: x, clientY: y }));
   const wheel = IN ? IN.sendWheel.bind(IN) : () => {};
   const locked = () => (IN ? IN.isLocked() : !!document.pointerLockElement);
 
@@ -544,10 +542,9 @@ function bindLookLayer() {
   };
 
   look.addEventListener('pointerdown', (e) => {
-    if (e.target !== look) return;               // 仅响应直接点在空白视角层的触点
+    if (e.target !== look) return;
     if (e.pointerId === state.joyId || inJoyZone(e.clientX, e.clientY)) return;
     if (id !== null) {
-      // 防御 Safari 偶发丢 pointerup/lostpointercapture 导致单指锁死：先释放旧状态再接管新触点
       clearPressTimer();
       if (mining) { mining = false; emitMouse(0, false); }
       if (!downLocked) send('pointerup', lx, ly, { button: 0, buttons: 0 });
@@ -559,10 +556,9 @@ function bindLookLayer() {
     moved = false;
     mining = false;
     clearPressTimer();
-    try { look.setPointerCapture(e.pointerId); } catch { /* 忽略 */ }
+    try { look.setPointerCapture(e.pointerId); } catch {}
 
     if (downLocked) {
-      // 游戏内：延迟 240ms 未滑动则进入 Pojav 长按挖掘模式
       pressTimer = setTimeout(() => {
         pressTimer = 0;
         if (id !== null && !moved && locked()) {
@@ -571,7 +567,6 @@ function bindLookLayer() {
         }
       }, LONG_PRESS_MS);
     } else {
-      // 菜单内：立即按下左键选中控件
       send('pointerdown', e.clientX, e.clientY, { button: 0, buttons: 1 });
     }
     e.preventDefault();
@@ -587,16 +582,14 @@ function bindLookLayer() {
     }
     if (downLocked && locked()) {
       if (!dx && !dy) return;
-      // 视角旋转：长按挖掘期间允许边挖边微调，普通滑屏纯转视角（buttons=0）
       send('pointermove', e.clientX, e.clientY, {
         button: -1, buttons: mining ? 1 : 0,
         movementX: dx * settings.sens * 1.15, movementY: dy * settings.sens * 1.15,
       });
     } else if (!downLocked) {
-      // 菜单：光标跟随 + 单指滚动列表
       send('pointermove', e.clientX, e.clientY, { button: -1, buttons: 0 });
       accY += dy;
-      const rows = Math.trunc(accY / 34);        // 34px ≈ 一行（deltaMode=1）
+      const rows = Math.trunc(accY / 34);
       if (rows) { accY -= rows * 34; wheel(e.clientX, e.clientY, rows); }
     }
   });
@@ -610,7 +603,6 @@ function bindLookLayer() {
         mining = false;
         emitMouse(0, false);
       } else if (!moved && locked() && e.type === 'pointerup') {
-        // Pojav 短按轻点：右键使用/放置方块
         emitMouse(2, true);
         setTimeout(() => emitMouse(2, false), 45);
       }
@@ -620,11 +612,11 @@ function bindLookLayer() {
   };
   look.addEventListener('pointerup', end);
   look.addEventListener('pointercancel', end);
-  look.addEventListener('lostpointercapture', end); // 指针捕获丢失时复位，避免“卡住”
+  look.addEventListener('lostpointercapture', end);
   look.addEventListener('contextmenu', (e) => e.preventDefault());
 }
 
-/* ───────────────────────────── 全屏 ───────────────────────────── */
+/* ───────────────────────────── 全屏与触控设置 ───────────────────────────── */
 function syncFullscreenUi() {
   const isFs = !!document.fullscreenElement;
   const sw = $('set-fs');
@@ -646,45 +638,24 @@ function toggleFullscreen() {
   }
 }
 
-/* ───────────────────────────── 设置面板 ───────────────────────────── */
 function applyCtrlVisibility() { document.body.dataset.ctrl = settings.ctrl; }
-
-function applyResolutionScale() {
-  // 契约路径 1：window.SREngine.setResolutionScale(x)（桩→缓存，真实引擎→实时应用）
-  try { window.SREngine.setResolutionScale(settings.scale); } catch { /* 忽略 */ }
-  // 契约路径 2：window 'sr-resolution' CustomEvent
-  window.dispatchEvent(new CustomEvent('sr-resolution', {
-    detail: { scale: settings.scale, percent: Math.round(settings.scale * 100) },
-  }));
-  const note = $('scale-note');
-  if (note) {
-    note.textContent = realEngine
-      ? '已实时应用到引擎'
-      : '已保存；引擎接入后自动应用（走 SREngine.setResolutionScale / sr-resolution）';
-  }
-}
-
 function applySensitivity() {
   window.dispatchEvent(new CustomEvent('sr-sensitivity', { detail: { value: settings.sens } }));
 }
 
 function syncSettingsUi() {
   const sens = $('set-sens'), sensOut = $('set-sens-out');
-  const scale = $('set-scale'), scaleOut = $('set-scale-out');
   const ctrl = $('set-ctrl');
   if (sens) sens.value = String(settings.sens);
   if (sensOut) sensOut.textContent = settings.sens.toFixed(2);
-  if (scale) scale.value = String(Math.round(settings.scale * 100));
-  if (scaleOut) scaleOut.textContent = `${Math.round(settings.scale * 100)}%`;
   if (ctrl) ctrl.value = settings.ctrl;
   syncFullscreenUi();
   applyCtrlVisibility();
-  applyResolutionScale();
 }
 
-function bindSettings() {
-  const sens = $('set-sens'), scale = $('set-scale'), ctrl = $('set-ctrl');
-  const fsSwitch = $('set-fs'), reset = $('set-reset'), close = $('set-close');
+function bindShellSettings() {
+  const sens = $('set-sens'), ctrl = $('set-ctrl');
+  const fsSwitch = $('set-fs'), reset = $('set-reset');
 
   sens?.addEventListener('input', () => {
     settings.sens = clamp(parseFloat(sens.value) || 1, 0.5, 2);
@@ -693,21 +664,7 @@ function bindSettings() {
     saveSettings();
     applySensitivity();
   });
-  scale?.addEventListener('input', () => {
-    const pct = clamp(parseFloat(scale.value) || 100, 50, 100);
-    settings.scale = pct / 100;
-    const out = $('set-scale-out');
-    if (out) out.textContent = `${Math.round(pct)}%`;
-    saveSettings();
-    applyResolutionScale();
-  });
-  fsSwitch?.addEventListener('click', () => {
-    // 设置里的开关 = 立即切换全屏；实际状态由 fullscreenchange 事件回写
-    if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
-    else if (document.documentElement.requestFullscreen) {
-      document.documentElement.requestFullscreen().catch(() => toastImpl('进入全屏失败'));
-    } else toastImpl('当前浏览器不支持全屏');
-  });
+  fsSwitch?.addEventListener('click', toggleFullscreen);
   ctrl?.addEventListener('change', () => {
     settings.ctrl = ['auto', 'on', 'off'].includes(ctrl.value) ? ctrl.value : 'auto';
     saveSettings();
@@ -717,17 +674,129 @@ function bindSettings() {
   reset?.addEventListener('click', () => {
     settings = { ...DEFAULTS };
     saveSettings();
+    applyTheme('aurora');
     if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
     syncSettingsUi();
     applySensitivity();
-    toastImpl('已恢复默认设置');
+    toastImpl('已恢复壳层默认设置');
   });
-  close?.addEventListener('click', () => hide(settingsPanel));
-  // 点面板外空白关闭
-  settingsPanel?.addEventListener('click', (e) => { if (e.target === settingsPanel) hide(settingsPanel); });
+
+  document.querySelectorAll('[data-qz-theme]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      applyTheme(btn.dataset.qzTheme);
+    });
+  });
 }
 
-/* ───────────────────────────── 资源上传 ───────────────────────────── */
+/* ───────────────────────────── Quartz 5 页导航 ───────────────────────────── */
+function switchPage(page) {
+  if (!['home', 'download', 'resources', 'settings', 'logs'].includes(page)) page = 'home';
+  state.activePage = page;
+  document.querySelectorAll('[data-qz-page]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.qzPage === page);
+  });
+  document.querySelectorAll('.qz-page').forEach((sec) => {
+    sec.classList.toggle('active', sec.id === `qz-page-${page}`);
+  });
+  if (page === 'download') {
+    window.SRMarket?.mountEmbedded?.();
+    window.SRMarket?.refreshInstalled?.();
+  } else if (page === 'resources') {
+    refreshResources();
+  } else if (page === 'settings') {
+    if (!optsDirty) refreshEngineOptions();
+    else renderEngineSettingsPane();
+  } else if (page === 'logs') {
+    syncLogMirror();
+  } else if (page === 'home') {
+    refreshHomeStats();
+  }
+}
+
+/* ───────────────────────────── Home 状态遥测 ───────────────────────────── */
+function updateEnvironmentBadges() {
+  const gpuBadge = $('home-gpu-badge');
+  if (gpuBadge) {
+    if (navigator.gpu) {
+      gpuBadge.textContent = 'WebGPU 可用';
+      gpuBadge.className = 'qz-badge ok';
+    } else {
+      gpuBadge.textContent = 'WebGL2 回退';
+      gpuBadge.className = 'qz-badge warn';
+    }
+  }
+  const coiBadge = $('home-coi-badge');
+  if (coiBadge) {
+    if (window.crossOriginIsolated) {
+      coiBadge.textContent = '多线程共享内存已就绪';
+      coiBadge.className = 'qz-badge info';
+    } else {
+      coiBadge.textContent = '正在准备隔离环境…';
+      coiBadge.className = 'qz-badge dim';
+    }
+  }
+}
+
+function updateHomeOptionSummary() {
+  const el = $('home-opt-summary');
+  if (!el) return;
+  const shaderPart = engineOpts.pickedShaderPack ? ` · 光影` : '';
+  el.textContent = `视距 ${engineOpts.renderDistance} · ${engineOpts.resolutionScale}%${shaderPart}`;
+  document.querySelectorAll('[data-qz-preset]').forEach((btn) => {
+    const m = btn.dataset.qzPreset;
+    const active = (m === 'mobile_smooth' && engineOpts.preset === 'performance')
+      || (m === 'balanced' && engineOpts.preset === 'balanced')
+      || (m === 'quality' && engineOpts.preset === 'quality');
+    btn.classList.toggle('active', active);
+  });
+}
+
+function groupTopLevel(files) {
+  const seen = new Set();
+  for (const name of files) {
+    if (!name) continue;
+    const top = name.includes('/') ? name.slice(0, name.indexOf('/')) : name;
+    if (top) seen.add(top);
+  }
+  return Array.from(seen).sort();
+}
+
+function groupModFiles(files) {
+  const map = new Map();
+  for (const f of files) {
+    if (!f || f.includes('/')) continue;
+    const low = f.toLowerCase();
+    if (!low.endsWith('.smod') && !low.endsWith('.hmod')) continue;
+    const ext = low.endsWith('.smod') ? 'smod' : 'hmod';
+    const stem = f.slice(0, -5);
+    if (!map.has(stem)) map.set(stem, { stem, smod: null, hmod: null });
+    map.get(stem)[ext] = f;
+  }
+  return Array.from(map.values()).sort((a, b) => a.stem.localeCompare(b.stem));
+}
+
+async function refreshHomeStats() {
+  const F = globalThis.SRFiles;
+  if (!F) return;
+  try {
+    const [modFiles, packFiles, shaderFiles] = await Promise.all([
+      F.list(F.dirs.mods).catch(() => []),
+      F.list(F.dirs.packs).catch(() => []),
+      F.list(F.dirs.shaders).catch(() => []),
+    ]);
+    const mods = groupModFiles(modFiles);
+    const packs = groupTopLevel(packFiles);
+    const shaders = groupTopLevel(shaderFiles);
+    const modEl = $('home-mod-count');
+    const packEl = $('home-pack-count');
+    const navBadge = $('nav-res-count');
+    if (modEl) modEl.textContent = `${mods.length} 个已装`;
+    if (packEl) packEl.textContent = `${packs.length} 资源 / ${shaders.length} 光影`;
+    if (navBadge) navBadge.textContent = String(mods.length + packs.length + shaders.length);
+  } catch {}
+}
+
+/* ───────────────────────────── 本地文件导入 ───────────────────────────── */
 function fmtSize(n) {
   if (n >= 1073741824) return `${(n / 1073741824).toFixed(2)} GB`;
   if (n >= 1048576) return `${(n / 1048576).toFixed(1)} MB`;
@@ -735,22 +804,41 @@ function fmtSize(n) {
   return `${n} B`;
 }
 
-function handleFiles(fileList) {
+async function handleFiles(fileList, targetKind) {
   const files = Array.from(fileList || []);
   if (!files.length) return;
   const total = files.reduce((s, f) => s + f.size, 0);
   const info = $('upload-info');
-  if (info) info.textContent = `已选择 ${files.length} 个文件 · 共 ${fmtSize(total)}`;
-  appendLog(`[壳] 已选择资源：${files.map((f) => f.name).join('、')}（共 ${fmtSize(total)}）`);
+  if (info) info.textContent = `正在导入 ${files.length} 个文件（共 ${fmtSize(total)}）…`;
+  appendLog(`[壳] 本地导入：${files.map((f) => f.name).join('、')}（共 ${fmtSize(total)}）`);
 
-  // 契约：window.SREngine.seedFiles(files)。桩在位时入队缓存并提示；
-  // 真实引擎接入后由 adoptEngine 自动回放。
+  const F = globalThis.SRFiles;
+  if (F && typeof F.importFile === 'function') {
+    let ok = 0;
+    const errs = [];
+    for (const f of files) {
+      try {
+        await F.importFile(f, targetKind);
+        ok++;
+      } catch (err) {
+        errs.push(`${f.name}: ${err?.message || err}`);
+      }
+    }
+    if (info) {
+      info.textContent = errs.length
+        ? `成功导入 ${ok}/${files.length} 个文件（${errs[0]}）`
+        : `已导入并持久化 ${ok} 个文件 · 共 ${fmtSize(total)}`;
+    }
+    toastImpl(errs.length ? `导入完成（${ok} 成功，${errs.length} 失败）` : `已导入 ${ok} 个文件，下次启动生效`);
+    window.dispatchEvent(new CustomEvent('sr-files-changed'));
+    return;
+  }
+
   try { window.SREngine.seedFiles(files); } catch (err) {
     toastImpl(`资源提交失败：${err && err.message ? err.message : err}`);
     return;
   }
-  if (realEngine) toastImpl(`已向引擎提交 ${files.length} 个资源文件`);
-  else toastImpl('引擎未就绪，资源已缓存，就绪后自动导入');
+  toastImpl(`已缓存 ${files.length} 个文件，启动后自动导入`);
 }
 
 function bindUpload() {
@@ -773,62 +861,556 @@ function bindUpload() {
   });
 }
 
-/* ───────────────────────────── 主菜单 / 引导按钮 ───────────────────────────── */
-function onBtnStart() {
-  if (state.gameRunning) { SRShell.showGame(); return; }
-  if (state.bootFailed) {
-    SRShell.showError('引擎未就绪',
-      `引擎启动失败：\n${pmsg ? pmsg.textContent : '详见日志'}\n\n可点击“重试”刷新页面。`);
+/* ───────────────────────────── 模组与资源管理页 ───────────────────────────── */
+async function parseModsEnabledMap() {
+  const F = globalThis.SRFiles;
+  const map = new Map();
+  if (!F) return map;
+  try {
+    const bytes = await F.read(F.dirs.modsList);
+    if (!bytes) return map;
+    const text = new TextDecoder().decode(bytes);
+    for (const raw of text.split('\n')) {
+      const line = raw.trim();
+      if (!line || line.startsWith('#')) continue;
+      const idx = line.indexOf(':');
+      if (idx > 0) {
+        const k = line.slice(0, idx).trim();
+        const v = line.slice(idx + 1).trim().toLowerCase();
+        if (k.startsWith('mod.')) map.set(k.slice(4), v !== 'false' && v !== '0' && v !== 'off');
+      }
+    }
+  } catch {}
+  return map;
+}
+
+async function resolveModId(group) {
+  const primary = group.smod || group.hmod;
+  if (!primary) return group.stem;
+  if (modIdCache.has(primary)) return modIdCache.get(primary);
+  const F = globalThis.SRFiles;
+  try {
+    const bytes = await F.read(F.dirs.mods + primary);
+    if (bytes && typeof F.readZipEntries === 'function' && typeof F.readTomlId === 'function') {
+      const entries = await F.readZipEntries(bytes);
+      const manifest = entries.find((e) => e.name === 'sunrise-mod.toml' || e.name === 'horizon-mod.toml');
+      if (manifest) {
+        const id = F.readTomlId(manifest.data);
+        if (id) { modIdCache.set(primary, id); return id; }
+      }
+    }
+  } catch {}
+  modIdCache.set(primary, group.stem);
+  return group.stem;
+}
+
+async function refreshResources() {
+  const listEl = $('res-list');
+  const hintEl = $('res-hint');
+  const F = globalThis.SRFiles;
+  if (!listEl || !F) return;
+
+  const tab = state.resTab;
+  if (hintEl) {
+    if (tab === 'mods') hintEl.textContent = '已装模组持久化于 sunrise-mods/ 与 sunrise-mods.txt，支持 .smod 与 .hmod 同时加载与单独启停；修改后下次启动生效。';
+    else if (tab === 'resourcepacks') hintEl.textContent = '已装资源包持久化于 resourcepacks/，进入游戏后可在「选项 → 资源包」中调整加载顺序。';
+    else hintEl.textContent = '已装光影包持久化于 shaderpacks/，点击「设为当前光影」将直接写入 sunrise-graphics.txt。';
+  }
+
+  listEl.innerHTML = '<div class="qz-muted" style="padding:18px;text-align:center">正在读取本地文件…</div>';
+
+  try {
+    if (tab === 'mods') {
+      const [modFiles, enabledMap] = await Promise.all([
+        F.list(F.dirs.mods).catch(() => []),
+        parseModsEnabledMap(),
+      ]);
+      const groups = groupModFiles(modFiles);
+      if (!groups.length) {
+        listEl.innerHTML = '<div class="qz-muted" style="padding:26px;text-align:center">尚未安装任何模组，可前往「下载中心」一键安装或点击右上角导入本地 .smod / .hmod 文件。</div>';
+        return;
+      }
+      listEl.innerHTML = '';
+      for (const g of groups) {
+        const modId = await resolveModId(g);
+        const enabled = enabledMap.has(modId) ? enabledMap.get(modId) : true;
+
+        const row = document.createElement('div');
+        row.className = 'qz-res-row';
+
+        const info = document.createElement('div');
+        info.className = 'qz-res-info';
+        const nameEl = document.createElement('div');
+        nameEl.className = 'qz-res-name';
+        nameEl.textContent = g.stem;
+        const badges = document.createElement('div');
+        badges.className = 'qz-badges';
+        badges.style.marginTop = '4px';
+        if (g.smod) {
+          const b = document.createElement('span');
+          b.className = 'qz-badge ok';
+          b.textContent = '.smod';
+          badges.appendChild(b);
+        }
+        if (g.hmod) {
+          const b = document.createElement('span');
+          b.className = 'qz-badge purple';
+          b.textContent = '.hmod';
+          badges.appendChild(b);
+        }
+        const idTag = document.createElement('span');
+        idTag.className = 'qz-badge dim';
+        idTag.textContent = `ID: ${modId}`;
+        badges.appendChild(idTag);
+        info.append(nameEl, badges);
+
+        const ops = document.createElement('div');
+        ops.className = 'qz-res-ops';
+
+        const sw = document.createElement('button');
+        sw.className = 'switch';
+        sw.type = 'button';
+        sw.role = 'switch';
+        sw.setAttribute('aria-checked', String(enabled));
+        sw.setAttribute('aria-label', enabled ? '停用模组' : '启用模组');
+        sw.innerHTML = '<i></i>';
+        sw.addEventListener('click', async () => {
+          const next = sw.getAttribute('aria-checked') !== 'true';
+          sw.setAttribute('aria-checked', String(next));
+          await F.setModEnabled(modId, next);
+          toastImpl(`${g.stem} 已${next ? '启用' : '停用'}（下次启动生效）`);
+        });
+
+        const del = document.createElement('button');
+        del.className = 'qz-btn';
+        del.type = 'button';
+        del.textContent = '删除';
+        del.addEventListener('click', async () => {
+          if (g.smod) await F.remove(F.dirs.mods + g.smod);
+          if (g.hmod) await F.remove(F.dirs.mods + g.hmod);
+          await F.disable(modId);
+          toastImpl(`已删除模组 ${g.stem}`);
+          window.dispatchEvent(new CustomEvent('sr-files-changed'));
+        });
+
+        ops.append(sw, del);
+        row.append(info, ops);
+        listEl.appendChild(row);
+      }
+      return;
+    }
+
+    const dir = tab === 'resourcepacks' ? F.dirs.packs : F.dirs.shaders;
+    const rawFiles = await F.list(dir).catch(() => []);
+    const entries = groupTopLevel(rawFiles);
+    if (!entries.length) {
+      const label = tab === 'resourcepacks' ? '资源包' : '光影包';
+      listEl.innerHTML = `<div class="qz-muted" style="padding:26px;text-align:center">尚未安装任何${label}，可前往「下载中心」浏览 Modrinth ${label}，或点击右上角导入本地 .zip。</div>`;
+      return;
+    }
+
+    listEl.innerHTML = '';
+    for (const name of entries) {
+      const isDir = rawFiles.some((f) => f.startsWith(name + '/'));
+      const row = document.createElement('div');
+      row.className = 'qz-res-row';
+
+      const info = document.createElement('div');
+      info.className = 'qz-res-info';
+      const nameEl = document.createElement('div');
+      nameEl.className = 'qz-res-name';
+      nameEl.textContent = name;
+      const badges = document.createElement('div');
+      badges.className = 'qz-badges';
+      badges.style.marginTop = '4px';
+      const typeB = document.createElement('span');
+      typeB.className = 'qz-badge info';
+      typeB.textContent = isDir ? '文件夹包' : '.zip';
+      badges.appendChild(typeB);
+
+      const isPicked = tab === 'shaderpacks' && engineOpts.pickedShaderPack === name;
+      if (isPicked) {
+        const actB = document.createElement('span');
+        actB.className = 'qz-badge ok';
+        actB.textContent = '当前光影';
+        badges.appendChild(actB);
+      }
+      info.append(nameEl, badges);
+
+      const ops = document.createElement('div');
+      ops.className = 'qz-res-ops';
+
+      if (tab === 'shaderpacks') {
+        const pickBtn = document.createElement('button');
+        pickBtn.className = isPicked ? 'qz-btn' : 'qz-btn primary';
+        pickBtn.type = 'button';
+        pickBtn.textContent = isPicked ? '取消光影' : '设为当前光影';
+        pickBtn.addEventListener('click', async () => {
+          engineOpts.pickedShaderPack = isPicked ? '' : name;
+          engineOpts = await saveSunriseOptions(engineOpts);
+          updateHomeOptionSummary();
+          toastImpl(isPicked ? '已关闭光影包' : `已启用光影：${name}`);
+          refreshResources();
+        });
+        ops.appendChild(pickBtn);
+      }
+
+      const del = document.createElement('button');
+      del.className = 'qz-btn';
+      del.type = 'button';
+      del.textContent = '删除';
+      del.addEventListener('click', async () => {
+        if (isDir) await F.removePrefix(dir + name + '/');
+        else await F.remove(dir + name);
+        if (tab === 'shaderpacks' && engineOpts.pickedShaderPack === name) {
+          engineOpts.pickedShaderPack = '';
+          engineOpts = await saveSunriseOptions(engineOpts);
+          updateHomeOptionSummary();
+        }
+        toastImpl(`已删除 ${name}`);
+        window.dispatchEvent(new CustomEvent('sr-files-changed'));
+      });
+      ops.appendChild(del);
+
+      row.append(info, ops);
+      listEl.appendChild(row);
+    }
+  } catch (err) {
+    listEl.innerHTML = `<div class="qz-muted" style="padding:18px;text-align:center">读取失败：${err?.message || err}</div>`;
+  }
+}
+
+/* ───────────────────────────── 高级设置页（Sunrise Options）────────────────── */
+const OPT_SCHEMAS = {
+  video: [
+    { key: 'renderDistance', type: 'range', label: '渲染视距', min: 2, max: 64, step: 1, fmt: (v) => `${v} 区块` },
+    { key: 'simulationDistance', type: 'range', label: '模拟距离', min: 5, max: 32, step: 1, fmt: (v) => `${v} 区块` },
+    { key: 'maxFps', type: 'range', label: '最大帧率', min: 10, max: 260, step: 10, fmt: (v) => (v >= 260 ? '不限制' : `${v} FPS`) },
+    { key: 'vsync', type: 'switch', label: '垂直同步 (VSync)', desc: '与显示器刷新率同步，减少画面撕裂' },
+    { key: 'fov', type: 'range', label: '视野角度 (FOV)', min: 30, max: 110, step: 1, fmt: (v) => `${v}°` },
+    { key: 'guiScale', type: 'select', label: '界面缩放', options: [
+      ['0', '自动'], ['1', '1x'], ['2', '2x'], ['3', '3x'], ['4', '4x'], ['5', '5x'], ['6', '6x'],
+    ], numeric: true },
+    { key: 'graphicsPreset', type: 'select', label: '图像品质', options: [
+      ['fast', '流畅 (Fast)'], ['fancy', '高品质 (Fancy)'], ['fabulous', '极佳 (Fabulous)'], ['custom', '自定义'],
+    ] },
+    { key: 'clouds', type: 'select', label: '云层渲染', options: [
+      ['false', '关闭'], ['fast', '流畅'], ['true', '高品质'],
+    ] },
+    { key: 'particles', type: 'select', label: '粒子效果', options: [
+      ['0', '全部'], ['1', '较少'], ['2', '最少'],
+    ], numeric: true },
+    { key: 'smoothLighting', type: 'switch', label: '平滑光照 (AO)', desc: '方块拐角环境光遮蔽' },
+    { key: 'entityShadows', type: 'switch', label: '实体阴影', desc: '生物与掉落物脚底阴影' },
+    { key: 'mipmapLevels', type: 'range', label: 'Mipmap 级别', min: 0, max: 4, step: 1, fmt: (v) => (v === 0 ? '关闭' : `${v} 级`) },
+    { key: 'gamma', type: 'range', label: '画面亮度', min: 0, max: 100, step: 5, toUi: (v) => Math.round(v * 100), fromUi: (v) => v / 100, fmt: (v) => `${v}%` },
+    { key: 'lang', type: 'select', label: '游戏语言', options: [
+      ['zh_cn', '简体中文 (zh_cn)'], ['zh_tw', '繁體中文 (zh_tw)'], ['en_us', 'English (en_us)'], ['ja_jp', '日本語 (ja_jp)'],
+    ] },
+  ],
+  perf: [
+    { key: 'preset', type: 'select', label: '图形预设档位', options: [
+      ['full_performance', '极致性能'], ['performance', '性能优先'], ['balanced', '均衡'], ['quality', '画质优先'], ['ultra', '极致画质'], ['custom', '自定义'],
+    ] },
+    { key: 'resolutionScale', type: 'range', label: '渲染分辨率缩放', min: 50, max: 200, step: 5, fmt: (v) => `${v}%` },
+    { key: 'dynamicResolution', type: 'switch', label: '动态分辨率', desc: '帧率下降时自动降低内部分辨率' },
+    { key: 'targetFps', type: 'range', label: '动态分辨率目标帧率', min: 30, max: 240, step: 5, fmt: (v) => `${v} FPS` },
+    { key: 'lodDistance', type: 'range', label: '远景 LOD 距离', min: 0, max: 512, step: 16, fmt: (v) => (v === 0 ? '关闭' : `${v} 区块`) },
+    { key: 'farDetail', type: 'select', label: '远景细节级别', options: [
+      ['full', '完整'], ['reduced', '精简'],
+    ] },
+    { key: 'caveCulling', type: 'switch', label: '洞穴遮挡剔除', desc: '跳过不可见的地下洞穴区块渲染' },
+    { key: 'gpuCulling', type: 'select', label: 'GPU 视锥/遮挡剔除', options: [
+      ['off', '关闭'], ['auto', '自动'], ['on', '强制开启'],
+    ] },
+    { key: 'entityCulling', type: 'select', label: '实体剔除', options: [
+      ['off', '关闭'], ['sync', '同步'], ['async', '异步（推荐）'],
+    ] },
+    { key: 'particleCulling', type: 'select', label: '粒子剔除', options: [
+      ['off', '关闭'], ['sync', '同步'], ['async', '异步（推荐）'],
+    ] },
+    { key: 'leafCulling', type: 'select', label: '树叶面剔除', options: [
+      ['off', '关闭'], ['hidden', '隐藏内部面'], ['solid', '实心优化'], ['solid_aggressive', '激进实心'], ['hollow', '空心优化'],
+    ] },
+    { key: 'workers', type: 'range', label: '区块构建工作线程数', min: 0, max: 32, step: 1, fmt: (v) => (v === 0 ? '自动' : `${v} 线程`) },
+    { key: 'parallelTick', type: 'select', label: '并行 Tick 调度', options: [
+      ['off', '关闭'], ['auto', '自动'], ['on', '开启'],
+    ] },
+    { key: 'batteryMode', type: 'switch', label: '省电模式', desc: '移动端降低功耗与发热' },
+    { key: 'batchTranslucent', type: 'switch', label: '半透明合批渲染', desc: '合并水面/玻璃等半透明绘制调用' },
+    { key: 'shadowCache', type: 'switch', label: '阴影贴图缓存', desc: '静态地形复用阴影结果提升帧率' },
+  ],
+  effects: [
+    { key: 'pickedShaderPack', type: 'shader_select', label: '当前光影包 (ShaderPack)' },
+    { key: 'fxaa', type: 'switch', label: 'FXAA 快速抗锯齿', desc: '低开销边缘平滑' },
+    { key: 'taa', type: 'switch', label: 'TAA 时域抗锯齿', desc: '更高画质的帧间抗锯齿' },
+    { key: 'upscaling', type: 'select', label: '超分辨率缩放 (Upscaling)', options: [
+      ['native', '原生关闭'], ['quality', '质量'], ['balanced', '均衡'], ['performance', '性能'], ['ultraPerformance', '超高性能'],
+    ] },
+    { key: 'frameGeneration', type: 'select', label: '帧生成', options: [
+      ['off', '关闭'], ['fsr3.1', 'FSR 3.1'],
+    ] },
+    { key: 'hdr', type: 'select', label: 'HDR 高动态范围输出', options: [
+      ['off', '关闭'], ['auto', '自动检测'], ['on', '强制开启'],
+    ] },
+    { key: 'sky', type: 'switch', label: '天空与星辰', desc: '渲染天空盒、太阳与月亮' },
+    { key: 'fog', type: 'switch', label: '距离雾效', desc: '平滑过渡远景区块边界' },
+    { key: 'weather', type: 'switch', label: '天气特效', desc: '渲染降雨与降雪粒子' },
+    { key: 'animatedTextures', type: 'switch', label: '动态材质动画', desc: '水面、岩浆、火焰等帧动画' },
+  ],
+  extras: [
+    { key: 'fullbright', type: 'switch', label: '夜视 / 全亮 (Fullbright)', desc: '无视环境光照，洞穴与夜间清晰可见' },
+    { key: 'dynamicLights', type: 'switch', label: '动态光源', desc: '手持火把或发光物品实时照亮周围' },
+    { key: 'hideBlockParticles', type: 'switch', label: '隐藏方块破坏粒子', desc: '挖掘时减少粒子遮挡与性能开销' },
+    { key: 'sort', type: 'switch', label: '背包与容器一键整理', desc: '启用 Sunrise 内置物品栏整理增强' },
+    { key: 'mouseTweaks', type: 'switch', label: '鼠标滚轮与拖拽增强', desc: '支持滚轮单格存取与拖拽快速分配' },
+    { key: 'pregen', type: 'switch', label: '区块后台预生成', desc: '提前生成出生点周围区块减少探索卡顿' },
+  ],
+};
+
+function setOptsDirty(dirty) {
+  optsDirty = dirty;
+  const tag = $('opt-dirty-tag');
+  if (tag) tag.style.display = dirty ? 'inline-flex' : 'none';
+}
+
+function renderEngineSettingsPane() {
+  const paneEngine = $('opt-pane-engine');
+  const paneShell = $('opt-pane-shell');
+  if (!paneEngine || !paneShell) return;
+
+  if (state.optTab === 'shell') {
+    paneEngine.style.display = 'none';
+    paneShell.style.display = 'grid';
+    syncSettingsUi();
     return;
   }
-  // 现有 main.js 没有引擎启动入口钩子（boot() 自启）→ 按约定派发 'sr-start'，
-  // 集成者可监听该事件；若引擎 3 秒内仍未就绪则给出明确错误。
-  state.pendingStart = true;
-  window.dispatchEvent(new CustomEvent('sr-start', { detail: {} }));
-  if (realEngine && typeof realEngine.start === 'function') {
-    try { realEngine.start(); } catch (err) { appendLog(`[壳] SREngine.start() 异常：${err && err.message}`); }
-  }
-  setMenuStatus('引擎：启动中…');
-  toastImpl('正在请求引擎启动…');
-  clearTimeout(state.startTimer);
-  state.startTimer = setTimeout(() => {
-    if (!state.gameRunning) {
-      state.pendingStart = false;
-      SRShell.showError('引擎未就绪',
-        '点击“开始游戏”后 3 秒内未检测到引擎响应。\n\n' +
-        '可能原因：\n' +
-        '· main.js 尚未接入 SRShell / SREngine 契约（未调用 showGame，也未监听 sr-start）\n' +
-        '· WASM 模块缺失或加载失败（web/shell/out/ 构建产物不存在）\n' +
-        '· boot.tar.gz 资源缺失导致引导中断\n\n' +
-        '详情可展开日志查看。');
+  paneShell.style.display = 'none';
+  paneEngine.style.display = 'grid';
+  paneEngine.innerHTML = '';
+
+  const schema = OPT_SCHEMAS[state.optTab] || [];
+  for (const item of schema) {
+    const box = document.createElement('div');
+    box.className = item.type === 'switch' ? 'qz-opt-item inline' : 'qz-opt-item';
+
+    if (item.type === 'range') {
+      const uiVal = item.toUi ? item.toUi(engineOpts[item.key]) : engineOpts[item.key];
+      const lbl = document.createElement('div');
+      lbl.className = 'qz-opt-label';
+      const title = document.createElement('span');
+      title.textContent = item.label;
+      const out = document.createElement('output');
+      out.textContent = item.fmt ? item.fmt(uiVal) : String(uiVal);
+      lbl.append(title, out);
+
+      const input = document.createElement('input');
+      input.type = 'range';
+      input.min = String(item.min);
+      input.max = String(item.max);
+      input.step = String(item.step);
+      input.value = String(uiVal);
+      input.addEventListener('input', () => {
+        const v = Number(input.value);
+        out.textContent = item.fmt ? item.fmt(v) : String(v);
+        engineOpts[item.key] = item.fromUi ? item.fromUi(v) : v;
+        setOptsDirty(true);
+        updateHomeOptionSummary();
+      });
+      box.append(lbl, input);
+    } else if (item.type === 'select' || item.type === 'shader_select') {
+      const lbl = document.createElement('div');
+      lbl.className = 'qz-opt-label';
+      const title = document.createElement('span');
+      title.textContent = item.label;
+      lbl.appendChild(title);
+
+      const sel = document.createElement('select');
+      const opts = item.type === 'shader_select'
+        ? [['', '关闭（不使用光影）'], ...(engineOpts.availableShaderPacks || []).map((s) => [s, s])]
+        : item.options;
+      for (const [val, text] of opts) {
+        const o = document.createElement('option');
+        o.value = val;
+        o.textContent = text;
+        sel.appendChild(o);
+      }
+      sel.value = String(engineOpts[item.key] ?? '');
+      sel.addEventListener('change', () => {
+        engineOpts[item.key] = item.numeric ? Number(sel.value) : sel.value;
+        setOptsDirty(true);
+        updateHomeOptionSummary();
+      });
+      box.append(lbl, sel);
+    } else if (item.type === 'switch') {
+      const lbl = document.createElement('div');
+      lbl.className = 'qz-opt-label';
+      const title = document.createElement('span');
+      title.textContent = item.label;
+      lbl.appendChild(title);
+      if (item.desc) {
+        const d = document.createElement('span');
+        d.className = 'qz-muted';
+        d.textContent = item.desc;
+        lbl.appendChild(d);
+      }
+      const sw = document.createElement('button');
+      sw.className = 'switch';
+      sw.type = 'button';
+      sw.role = 'switch';
+      sw.setAttribute('aria-checked', String(!!engineOpts[item.key]));
+      sw.setAttribute('aria-label', item.label);
+      sw.innerHTML = '<i></i>';
+      sw.addEventListener('click', () => {
+        const next = sw.getAttribute('aria-checked') !== 'true';
+        sw.setAttribute('aria-checked', String(next));
+        engineOpts[item.key] = next;
+        setOptsDirty(true);
+        updateHomeOptionSummary();
+      });
+      box.append(lbl, sw);
     }
-  }, 3000);
+
+    paneEngine.appendChild(box);
+  }
+}
+
+async function refreshEngineOptions() {
+  try {
+    engineOpts = await loadSunriseOptions();
+    setOptsDirty(false);
+    updateHomeOptionSummary();
+    if (state.activePage === 'settings') renderEngineSettingsPane();
+  } catch (err) {
+    appendLog(`[壳] 读取高级选项失败：${err?.message || err}`);
+  }
+}
+
+async function handlePresetClick(mode) {
+  const names = { mobile_smooth: '移动端流畅', balanced: '均衡', quality: '高画质' };
+  engineOpts = applyPresetToOptions(engineOpts, mode);
+  try {
+    engineOpts = await saveSunriseOptions(engineOpts);
+    setOptsDirty(false);
+    updateHomeOptionSummary();
+    if (state.activePage === 'settings') renderEngineSettingsPane();
+    toastImpl(`已应用并保存「${names[mode] || mode}」预设`);
+  } catch (err) {
+    toastImpl(`保存预设失败：${err?.message || err}`);
+  }
+}
+
+/* ───────────────────────────── 启动引擎 / 菜单按钮 ─────────────────────────── */
+function onBtnStart() {
+  if (state.gameRunning) { SRShell.showGame(); return; }
+  if (state.bootFailed) { location.reload(); return; }
+
+  state.pendingStart = true;
+  hide(mainMenu);
+  show(bootScreen);
+
+  if (!state.bootStarted) {
+    state.bootStarted = true;
+    setMenuStatus('引擎：启动中…');
+    syncLaunchButton();
+    if (typeof window.SRLaunch === 'function') {
+      window.SRLaunch();
+    } else {
+      window.dispatchEvent(new CustomEvent('sr-start', { detail: {} }));
+    }
+  }
 }
 
 function bindMenus() {
   $('btn-start')?.addEventListener('click', onBtnStart);
-  $('btn-settings')?.addEventListener('click', () => { syncSettingsUi(); show(settingsPanel); });
   $('btn-about')?.addEventListener('click', () => show(aboutLayer));
   $('about-close')?.addEventListener('click', () => hideLayerPanel(aboutLayer));
   aboutLayer?.addEventListener('click', (e) => { if (e.target === aboutLayer) hideLayerPanel(aboutLayer); });
 
   $('bootLogBtn')?.addEventListener('click', toggleLog);
-  $('menuLogBtn')?.addEventListener('click', toggleLog);
   $('bootSkipBtn')?.addEventListener('click', () => {
     hide(bootScreen);
     SRShell.showMenu();
     if (state.bootFailed) setMenuStatus('引擎：启动失败');
-    else if (!state.gameRunning) setMenuStatus('引擎：后台启动中…');
+    else if (!state.gameRunning && state.bootStarted) setMenuStatus('引擎：后台启动中…');
+  });
+
+  // 导航与快捷跳转
+  document.querySelectorAll('[data-qz-page]').forEach((btn) => {
+    btn.addEventListener('click', () => switchPage(btn.dataset.qzPage));
+  });
+  document.querySelectorAll('[data-qz-jump]').forEach((btn) => {
+    btn.addEventListener('click', () => switchPage(btn.dataset.qzJump));
+  });
+
+  // 性能预设
+  document.querySelectorAll('[data-qz-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => handlePresetClick(btn.dataset.qzPreset));
+  });
+
+  // 模组与资源子标签
+  document.querySelectorAll('[data-res-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.resTab = btn.dataset.resTab;
+      document.querySelectorAll('[data-res-tab]').forEach((b) => b.classList.toggle('active', b === btn));
+      refreshResources();
+    });
+  });
+  $('res-import-btn')?.addEventListener('click', () => $('res-file-input')?.click());
+  $('res-file-input')?.addEventListener('change', (e) => {
+    const input = e.target;
+    const kind = state.resTab === 'shaderpacks' ? 'shaderpacks' : undefined;
+    handleFiles(input.files, kind);
+    input.value = '';
+  });
+  $('res-go-dl-btn')?.addEventListener('click', () => switchPage('download'));
+
+  // 高级设置子标签与保存/读取
+  document.querySelectorAll('[data-opt-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.optTab = btn.dataset.optTab;
+      document.querySelectorAll('[data-opt-tab]').forEach((b) => b.classList.toggle('active', b === btn));
+      renderEngineSettingsPane();
+    });
+  });
+  $('opt-save-btn')?.addEventListener('click', async () => {
+    try {
+      engineOpts = await saveSunriseOptions(engineOpts);
+      setOptsDirty(false);
+      updateHomeOptionSummary();
+      toastImpl('高级配置已保存（下次启动引擎生效）');
+    } catch (err) {
+      toastImpl(`保存配置失败：${err?.message || err}`);
+    }
+  });
+  $('opt-reload-btn')?.addEventListener('click', async () => {
+    await refreshEngineOptions();
+    toastImpl('已重新读取本地配置文件');
+  });
+
+  // 日志页按钮
+  $('logs-copy-btn')?.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(logEl?.textContent || '');
+      toastImpl('已复制日志到剪贴板');
+    } catch { toastImpl('复制失败，请手动选中复制'); }
+  });
+  $('logs-clear-btn')?.addEventListener('click', () => {
+    if (logEl) logEl.textContent = '';
+    syncLogMirror();
+    toastImpl('日志已清空');
   });
 
   // 错误对话框
   $('err-retry')?.addEventListener('click', () => location.reload());
   $('err-close')?.addEventListener('click', () => hide(dialogLayer));
 
-  // HUD 顶栏：全屏 / 返回菜单
+  // HUD 顶栏
   $('fsBtn')?.addEventListener('click', toggleFullscreen);
-  $('menuBtn')?.addEventListener('click', () => { try { window.SRPersistSave?.(); } catch {} SRShell.showMenu(); });
-  // 注意：#logBtn 由 main.js 绑定（旧逻辑保持不动），壳层不重复绑定。
+  $('menuBtn')?.addEventListener('click', () => {
+    try { window.SRPersistSave?.(); } catch {}
+    SRShell.showMenu();
+  });
 
   document.addEventListener('fullscreenchange', () => {
     settings.fs = !!document.fullscreenElement;
@@ -836,37 +1418,36 @@ function bindMenus() {
     syncFullscreenUi();
   });
 
-  // 页面隐藏时释放按键，防止切后台卡键
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') releaseCtrl();
   });
 
-  // Escape 关闭叠加面板（不向引擎派发 Escape）
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
-    if (settingsPanel && settingsPanel.style.display === 'flex') { hide(settingsPanel); return; }
     if (aboutLayer && aboutLayer.style.display === 'flex') { hideLayerPanel(aboutLayer); return; }
     if (dialogLayer && dialogLayer.style.display === 'flex') hide(dialogLayer);
   });
+
+  window.addEventListener('sr-files-changed', () => {
+    refreshHomeStats();
+    refreshEngineOptions();
+    if (state.activePage === 'resources') refreshResources();
+  });
+  window.addEventListener('sr-isolated-ready', updateEnvironmentBadges);
 }
 
-/* ───────────────────────────── 初始化 ───────────────────────────── */
-/* ── iOS / iPadOS Safari 防双击放大 & 防双指捏合缩放 ──
-   Safari 忽略 viewport user-scalable=no，且 pointerdown.preventDefault() 无法阻止
-   双击放大；必须在 touchstart/touchend/gesture* 上以 passive:false 拦截。 */
+/* ───────────────────────────── Safari 防缩放（100% 保留）─────────────────── */
 function preventSafariZoom() {
   const block = (e) => { e.preventDefault(); };
   document.addEventListener('gesturestart', block, { passive: false });
   document.addEventListener('gesturechange', block, { passive: false });
   document.addEventListener('gestureend', block, { passive: false });
 
-  // 游戏触控区全部由 pointer 事件驱动，直接在 touchstart 阻止默认缩放/选字行为
   for (const id of ['look-layer', 'joy', 'actions', 'inv-btn']) {
     const el = $(id);
     if (el) el.addEventListener('touchstart', block, { passive: false });
   }
 
-  // 全局拦截 350ms 内快速双击触发的 Safari 双击放大（保留输入框正常交互）
   let lastTouchEnd = 0;
   document.addEventListener('touchend', (e) => {
     const t = e.target;
@@ -878,53 +1459,37 @@ function preventSafariZoom() {
 
   document.addEventListener('dblclick', (e) => {
     const t = e.target;
-    if (t && t.closest && t.closest('#log, input, textarea')) return;
+    if (t && t.closest && t.closest('#log, #qz-log-mirror, input, textarea')) return;
     e.preventDefault();
   }, { passive: false });
 }
 
+/* ───────────────────────────── 初始化 ───────────────────────────── */
 function init() {
+  applyTheme(currentTheme);
   preventSafariZoom();
-  // main.js 直接写 #pbar/#pmsg/#retryBtn/#hud → Observer 全部接管为壳层信号
   observeEngineSignals();
   bindJoystick();
   bindHoldKeyButtons();
   bindTapKeyButtons();
   bindMouseButtons();
   bindLookLayer();
-  bindSettings();
+  bindShellSettings();
   bindUpload();
   bindMenus();
   syncSettingsUi();
   applySensitivity();
+  updateEnvironmentBadges();
+  syncLaunchButton();
 
-  // 兜底提示：10 秒仍无任何引导进度 → main.js 大概率没有跑起来（out/ 缺失等）
-  setTimeout(() => {
-    if (state.prog === 0 && !state.gameRunning && !state.bootFailed) {
-      setMenuStatus('引擎：未响应（检查 main.js 集成与 out/ 构建产物）');
-      appendLog('[壳] 10 秒内未检测到 main.js 引导进度（检查 web/shell/out/ 是否已构建）');
-    }
-  }, 10000);
+  // 启动器主页默认显示，加载本地模组/资源与 Sunrise 引擎配置
+  show(mainMenu);
+  hide(bootScreen);
+  refreshHomeStats();
+  refreshEngineOptions();
 
-  // 契约对象挂载 + 就绪广播
   window.SRShell = SRShell;
   window.dispatchEvent(new CustomEvent('sr-shell-ready', { detail: { shell: SRShell } }));
 }
 
 init();
-
-/* ============================================================================
-   集成者 TODO（main.js 侧）——本壳层已就绪，等待以下接入点：
-   1) 引导进度（可选）：SRShell.setProgress(0.2, '初始化引擎')、
-      SRShell.setProgress(0.6, '导入资源')、SRShell.setProgress(0.8, '启动线程')、
-      SRShell.setProgress(1, '完成')；SRShell.log('引擎日志行')。
-      （当前 main.js 直写 #pbar/#pmsg/#log，壳层已通过 Observer 兼容，不改也能用。）
-   2) 进入游戏：引擎就绪后调用 SRShell.showGame()（显示 HUD、隐藏菜单）。
-      若不调用，main.js 的 initHud() 显示 #hud 时壳层会自动切换。
-   3) 引擎对象接管：window.SREngine = { seedFiles, setResolutionScale, onProgress, ready }
-      整体赋值即可，壳层自动回放缓存的资源文件与分辨率设置。
-   4) 菜单触发启动（可选）：监听 window 'sr-start'（现有 main.js 为自动引导，
-      与“菜单先行”的设计存在冲突——见交付报告；壳层已用 sr-start + 3s 兜底兼容）。
-   5) 摇杆/按键若引擎不想走合成键盘事件，可改监听 window 的
-      'sr-key' / 'sr-move' / 'sr-look' / 'sr-mouse' CustomEvent。
-   ============================================================================ */

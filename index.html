@@ -1,23 +1,20 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="aurora">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<meta name="theme-color" content="#0b0e14">
-<title>Sunrise Web（WASM 版）</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%230b0e14'/%3E%3Crect x='3' y='3' width='10' height='10' fill='%23f4c95d'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="./style.css?v=3fd8b4dee62773a4">
+<meta name="theme-color" content="#0e1026">
+<title>Sunrise Web · 26.3 WASM</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%230e1026'/%3E%3Crect x='3' y='3' width='10' height='10' rx='2' fill='%238b8cff'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="./style.css?v=376ea95930995b6e">
 </head>
 <body data-ctrl="auto">
 
 <!-- 游戏画布：main.js / wasm 引擎的渲染目标（id 必须保持为 canvas） -->
 <canvas id="canvas"></canvas>
 
-<!-- ══ 第 1 层：HUD（游戏内触屏控制；main.js initHud 会置 #hud display:block）══
-     说明：控件统一携带 data-sr-* 属性，由 ui.js 统一绑定与派发事件；
-     main.js 旧的 [data-key]/[data-mouse] 选择器将匹配到 0 个元素（无副作用）。 -->
+<!-- ══ 第 1 层：HUD（游戏内触屏控制；main.js initHud 会置 #hud display:block）══ -->
 <div id="hud">
-  <!-- 触屏视角层：覆盖画布，Pojav 手势（单指滑屏转视角 / 轻点放置 / 长按挖掘） -->
   <div id="look-layer" class="ctrl"></div>
 
   <div id="topbar">
@@ -26,33 +23,29 @@
       <div class="tag" id="memTag">-- MB</div>
       <button class="tag tag-btn" id="logBtn" type="button">日志</button>
     </div>
-    <!-- TouchController / 基岩版顶部居中像素方块栏 -->
     <div class="tag-group topbar-center">
       <button class="top-ico top-ico-chat ctrl-inline" data-sr-tap="KeyT" type="button" title="聊天" aria-label="聊天"></button>
       <button class="top-ico top-ico-cam ctrl-inline" data-sr-tap="F5" type="button" title="切换视角" aria-label="切换视角">
         <svg viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><path d="M5 4h6l1 2h2v7H2V6h2l1-2zm3 3a2.5 2.5 0 100 5 2.5 2.5 0 000-5z"/></svg>
       </button>
-      <button class="top-ico top-ico-pause" id="menuBtn" type="button" title="暂停 / 菜单" aria-label="暂停 / 菜单"></button>
+      <button class="top-ico top-ico-pause" id="menuBtn" type="button" title="返回主页 / 菜单" aria-label="返回主页 / 菜单"></button>
       <button class="top-ico top-ico-fs" id="fsBtn" type="button" title="全屏" aria-label="全屏">
         <svg viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><path d="M2 2h4v2H4v2H2V2zm8 0h4v4h-2V4h-2V2zM2 10h2v2h2v2H2v-4zm10 2v-2h2v4h-4v-2h2z"/></svg>
       </button>
-      <button class="top-ico top-ico-shop" id="marketBtn" type="button" title="资源包 / 模组商店" aria-label="资源包 / 模组商店">
+      <button class="top-ico top-ico-shop" id="marketBtn" type="button" title="下载中心" aria-label="下载中心">
         <svg viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><path d="M2 5h12v9H2V5zm2-3h8v2H4V2zm3 5v2h2V7H7z"/></svg>
       </button>
     </div>
   </div>
 
-  <!-- 左下：TouchController 官方 control/new 像素摇杆（带外扩防误触热区，绝不带动视角） -->
   <div id="joy" class="ctrl">
     <div id="joy-base">
       <div id="joy-knob"></div>
     </div>
   </div>
 
-  <!-- 底部快捷栏旁：TouchController 官方 ··· 背包方键 -->
   <button id="inv-btn" class="ctrl act-inv-dots" data-sr-tap="KeyE" type="button" title="背包" aria-label="背包"></button>
 
-  <!-- 右下：TouchController 官方 control/new 像素方键贴图 + BuiltinLayers 错位双列布局 -->
   <div id="actions" class="ctrl">
     <button class="act act-jump" data-sr-key="Space" type="button" aria-label="跳跃"></button>
     <button class="act act-sprint" data-sr-toggle="ControlLeft" type="button" aria-pressed="false" aria-label="切换疾跑"></button>
@@ -62,119 +55,297 @@
   </div>
 </div>
 
-<!-- ══ 全局日志控制台：main.js logLine 写入 #log；多个按钮均可折叠展开 ══ -->
+<!-- ══ 全局日志控制台（游戏内浮层；#log 必须保留供 main.js logLine 写入）══ -->
 <div id="log"></div>
 
-<!-- ══ 第 2 层：主菜单 ══ -->
-<div id="main-menu">
-  <div class="menu-inner">
-    <div class="menu-logo">
-      <div class="pixel-cube" aria-hidden="true"></div>
-      <h1 class="pixel-title">Sunrise Web</h1>
-    </div>
-    <div class="menu-version sr-version">Sunrise Web 移植版</div>
-    <div class="tag" id="menu-status">引擎：启动中…</div>
+<!-- ══ 第 2 层：Quartz 风格启动器 Home 壳层（打开网页默认显示，不自动启动引擎）══ -->
+<div id="main-menu" class="qz-shell">
+  <div class="qz-backdrop" aria-hidden="true"></div>
 
-    <nav class="menu-buttons">
-      <button class="mc-btn primary" id="btn-start" type="button">开 始 游 戏</button>
-      <button class="mc-btn" id="btn-market" type="button">资 源 包 · 模 组 中 心</button>
-      <button class="mc-btn" id="btn-settings" type="button">设 置</button>
-      <button class="mc-btn" id="btn-about" type="button">关 于</button>
-    </nav>
-
-    <section class="upload-box">
-      <div class="upload-title">资源包导入</div>
-      <div id="drop-zone" tabindex="0" role="button" aria-label="选择或拖入资源包">
-        拖入 .tar.gz / .tar 资源包（可多文件），或点击 <span class="file-label">选择文件</span>
-        <input type="file" id="file-input" multiple accept=".tar,.tar.gz,.tgz,.gz,application/gzip,application/x-tar">
+  <div class="qz-frame">
+    <!-- 左侧导航栏（窄屏自动折叠为顶部胶囊导航） -->
+    <aside class="qz-rail">
+      <div class="qz-brand">
+        <div class="qz-logo" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none"><path d="M12 2L21 7V17L12 22L3 17V7L12 2Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M12 22V12M21 7L12 12L3 7" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+        </div>
+        <div class="qz-brand-text">
+          <div class="qz-brand-name">Sunrise Web</div>
+          <div class="qz-brand-sub sr-version">Rust 26.3 · WASM</div>
+        </div>
       </div>
-      <div id="upload-info">尚未选择资源</div>
-    </section>
 
-    <div class="menu-foot">
-      <div class="menu-credit">基于开源项目 Sunrise（Rust 版 Minecraft 客户端）移植 · 仅供学习交流</div>
-      <button class="link-btn" id="menuLogBtn" type="button">日志 ▾</button>
-    </div>
+      <nav class="qz-nav" aria-label="主导航">
+        <button class="qz-nav-item active" data-qz-page="home" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1v-9.5z"/></svg>
+          <span>主页</span>
+        </button>
+        <button class="qz-nav-item" data-qz-page="download" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+          <span>下载中心</span>
+        </button>
+        <button class="qz-nav-item" data-qz-page="resources" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
+          <span>模组与资源</span>
+          <span class="qz-nav-badge" id="nav-res-count">0</span>
+        </button>
+        <button class="qz-nav-item" data-qz-page="settings" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/></svg>
+          <span>高级设置</span>
+        </button>
+        <button class="qz-nav-item" data-qz-page="logs" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+          <span>运行日志</span>
+        </button>
+      </nav>
+
+      <div class="qz-rail-foot">
+        <div class="qz-theme-dots" aria-label="主题快速切换">
+          <button class="qz-dot active" data-qz-theme="aurora" title="极光 Aurora" type="button"></button>
+          <button class="qz-dot" data-qz-theme="glass" title="玻璃拟态 Glass" type="button"></button>
+          <button class="qz-dot" data-qz-theme="liquid" title="液态光学 Liquid" type="button"></button>
+          <button class="qz-dot" data-qz-theme="midnight" title="暗夜 Midnight" type="button"></button>
+        </div>
+        <button class="qz-ghost-btn" id="btn-about" type="button">关于</button>
+      </div>
+    </aside>
+
+    <!-- 右侧主内容区 -->
+    <main class="qz-main">
+      <!-- ── 1. 主页 ── -->
+      <section class="qz-page active" id="qz-page-home">
+        <div class="qz-hero qz-card">
+          <div class="qz-hero-left">
+            <div class="qz-badges">
+              <span class="qz-badge ok" id="menu-status">引擎：待启动</span>
+              <span class="qz-badge info" id="home-gpu-badge">检测 GPU…</span>
+              <span class="qz-badge dim" id="home-coi-badge">隔离检测中</span>
+            </div>
+            <h1 class="qz-hero-title">Sunrise 26.3 Web</h1>
+            <p class="qz-hero-sub">Rust 原生 Minecraft 客户端 WebAssembly 移植版 · 支持 WebGPU 硬件渲染、.smod / .hmod 双格式模组与 Quartz 风格高级引擎配置。</p>
+            <div class="qz-preset-row">
+              <span class="qz-preset-label">一键性能预设</span>
+              <button class="qz-chip" data-qz-preset="mobile_smooth" type="button">移动端流畅</button>
+              <button class="qz-chip active" data-qz-preset="balanced" type="button">均衡</button>
+              <button class="qz-chip" data-qz-preset="quality" type="button">高画质</button>
+            </div>
+          </div>
+          <div class="qz-hero-right">
+            <button class="qz-launch-btn" id="btn-start" type="button">
+              <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v14l11-7-11-7z"/></svg>
+              <span id="btn-start-label">启动 Sunrise 26.3</span>
+            </button>
+            <div class="qz-launch-hint" id="home-launch-hint">点击后加载 WASM 引擎并进入游戏</div>
+          </div>
+        </div>
+
+        <div class="qz-grid-3">
+          <button class="qz-card qz-stat-card" data-qz-jump="resources" type="button">
+            <div class="qz-stat-head">
+              <span class="qz-stat-title">模组系统 (.smod + .hmod)</span>
+              <span class="qz-badge purple" id="home-mod-count">0 个已装</span>
+            </div>
+            <div class="qz-stat-desc">支持 Sunrise .smod 与 Horizon / NCLR .hmod 同时加载与单独启停</div>
+          </button>
+
+          <button class="qz-card qz-stat-card" data-qz-jump="download" type="button">
+            <div class="qz-stat-head">
+              <span class="qz-stat-title">下载中心</span>
+              <span class="qz-badge info" id="home-pack-count">0 资源 / 光影</span>
+            </div>
+            <div class="qz-stat-desc">聚合 Sunrise、Horizon、NCLR 模组源与 Modrinth 资源包 / 光影包</div>
+          </button>
+
+          <button class="qz-card qz-stat-card" data-qz-jump="settings" type="button">
+            <div class="qz-stat-head">
+              <span class="qz-stat-title">引擎高级配置</span>
+              <span class="qz-badge ok" id="home-opt-summary">视距 10 · 100%</span>
+            </div>
+            <div class="qz-stat-desc">直接读写 options.txt / sunrise-graphics.txt / sunrise-extras.txt</div>
+          </button>
+        </div>
+
+        <div class="qz-card qz-drop-card">
+          <div class="qz-card-head">
+            <span>本地快速导入</span>
+            <span class="qz-muted">支持 .smod / .hmod / .zip / .tar.gz（自动识别并持久化）</span>
+          </div>
+          <div id="drop-zone" class="qz-dropzone" tabindex="0" role="button" aria-label="选择或拖入模组或资源包">
+            <span>拖入模组或资源包文件到此处，或点击 <b class="qz-link">选择文件</b></span>
+            <input type="file" id="file-input" multiple accept=".smod,.hmod,.zip,.tar,.tar.gz,.tgz,.gz,application/gzip,application/x-tar,application/zip">
+          </div>
+          <div id="upload-info" class="qz-muted">尚未导入本地文件</div>
+        </div>
+      </section>
+
+      <!-- ── 2. 下载中心（market.js 内嵌挂载点） ── -->
+      <section class="qz-page" id="qz-page-download">
+        <div id="qz-market-mount" class="qz-market-host"></div>
+      </section>
+
+      <!-- ── 3. 模组与资源管理 ── -->
+      <section class="qz-page" id="qz-page-resources">
+        <div class="qz-card">
+          <div class="qz-page-bar">
+            <div class="qz-seg" id="res-tabs">
+              <button class="qz-seg-btn active" data-res-tab="mods" type="button">模组 (.smod / .hmod)</button>
+              <button class="qz-seg-btn" data-res-tab="resourcepacks" type="button">资源包</button>
+              <button class="qz-seg-btn" data-res-tab="shaderpacks" type="button">光影包</button>
+            </div>
+            <div class="qz-bar-actions">
+              <button class="qz-btn" id="res-import-btn" type="button">导入本地文件</button>
+              <button class="qz-btn primary" id="res-go-dl-btn" type="button">前往下载中心</button>
+              <input type="file" id="res-file-input" hidden multiple accept=".smod,.hmod,.zip,.tar,.tar.gz,.tgz">
+            </div>
+          </div>
+          <div class="qz-muted" id="res-hint" style="margin:8px 0 12px">已装模组写入 /tmp/sunrise/sunrise-mods/ 与 sunrise-mods.txt，支持 .smod 与 .hmod 同时加载；修改后下次启动生效。</div>
+          <div id="res-list" class="qz-res-list"></div>
+        </div>
+      </section>
+
+      <!-- ── 4. 高级设置（对齐 Quartz RustMcPage + 壳层设置） ── -->
+      <section class="qz-page" id="qz-page-settings">
+        <div class="qz-card qz-settings-card">
+          <div class="qz-page-bar">
+            <div class="qz-seg" id="opt-tabs">
+              <button class="qz-seg-btn active" data-opt-tab="video" type="button">画面</button>
+              <button class="qz-seg-btn" data-opt-tab="perf" type="button">性能</button>
+              <button class="qz-seg-btn" data-opt-tab="effects" type="button">特效与光影</button>
+              <button class="qz-seg-btn" data-opt-tab="extras" type="button">增强功能</button>
+              <button class="qz-seg-btn" data-opt-tab="shell" type="button">外观与触控</button>
+            </div>
+            <div class="qz-bar-actions">
+              <button class="qz-btn" id="opt-reload-btn" type="button">重新读取</button>
+              <button class="qz-btn primary" id="opt-save-btn" type="button">保存配置</button>
+            </div>
+          </div>
+
+          <div class="qz-preset-strip">
+            <span class="qz-muted">快捷预设：</span>
+            <button class="qz-chip" data-qz-preset="mobile_smooth" type="button">移动端流畅</button>
+            <button class="qz-chip" data-qz-preset="balanced" type="button">均衡</button>
+            <button class="qz-chip" data-qz-preset="quality" type="button">高画质</button>
+            <span class="qz-dirty-tag" id="opt-dirty-tag" style="display:none">未保存更改</span>
+          </div>
+
+          <!-- 动态渲染 4 个引擎配置分组 + 外观与触控分组 -->
+          <div id="opt-pane-engine" class="qz-opt-grid"></div>
+
+          <div id="opt-pane-shell" class="qz-opt-grid" style="display:none">
+            <div class="qz-opt-item full">
+              <div class="qz-opt-label">
+                <span>界面主题</span>
+                <span class="qz-muted">即时切换，灵感源自 Quartz Launcher</span>
+              </div>
+              <div class="qz-theme-cards">
+                <button class="qz-theme-card" data-qz-theme="aurora" type="button"><b>极光 Aurora</b><span>深蓝紫霓虹玻璃</span></button>
+                <button class="qz-theme-card" data-qz-theme="glass" type="button"><b>玻璃拟态 Glass</b><span>柔和浅色磨砂</span></button>
+                <button class="qz-theme-card" data-qz-theme="liquid" type="button"><b>液态光学 Liquid</b><span>冰蓝透光质感</span></button>
+                <button class="qz-theme-card" data-qz-theme="midnight" type="button"><b>暗夜 Midnight</b><span>高对比纯黑极简</span></button>
+              </div>
+            </div>
+
+            <div class="qz-opt-item">
+              <label class="qz-opt-label" for="set-sens">
+                <span>触屏视角灵敏度</span>
+                <output id="set-sens-out">1.00</output>
+              </label>
+              <input type="range" id="set-sens" min="0.5" max="2" step="0.05" value="1">
+            </div>
+
+            <div class="qz-opt-item">
+              <label class="qz-opt-label" for="set-ctrl">
+                <span>触屏虚拟控件</span>
+                <span class="qz-muted">摇杆与按键显示策略</span>
+              </label>
+              <select id="set-ctrl">
+                <option value="auto">自动（触屏设备显示）</option>
+                <option value="on">始终显示</option>
+                <option value="off">隐藏</option>
+              </select>
+            </div>
+
+            <div class="qz-opt-item inline">
+              <div class="qz-opt-label">
+                <span>全屏显示</span>
+                <span class="qz-muted">浏览器全屏模式</span>
+              </div>
+              <button class="switch" id="set-fs" type="button" role="switch" aria-checked="false" aria-label="全屏显示"><i></i></button>
+            </div>
+
+            <div class="qz-opt-item inline">
+              <div class="qz-opt-label">
+                <span>恢复壳层默认设置</span>
+                <span class="qz-muted">重置灵敏度、触控与主题</span>
+              </div>
+              <button class="qz-btn" id="set-reset" type="button">恢复默认</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ── 5. 运行日志 ── -->
+      <section class="qz-page" id="qz-page-logs">
+        <div class="qz-card qz-logs-card">
+          <div class="qz-page-bar">
+            <span style="font-weight:700">引擎与壳层实时日志</span>
+            <div class="qz-bar-actions">
+              <button class="qz-btn" id="logs-copy-btn" type="button">复制日志</button>
+              <button class="qz-btn" id="logs-clear-btn" type="button">清空</button>
+            </div>
+          </div>
+          <pre id="qz-log-mirror" class="qz-log-view"></pre>
+        </div>
+      </section>
+    </main>
   </div>
 </div>
 
-<!-- ══ 第 3 层：设置面板 ══ -->
-<div id="settings-panel">
-  <div class="panel">
-    <div class="panel-head">
-      <span>设 置</span>
-      <button class="link-btn" id="set-close" type="button">✕ 关闭</button>
-    </div>
-
-    <div class="set-row">
-      <label for="set-sens">触屏灵敏度 <output id="set-sens-out">1.00</output></label>
-      <input type="range" id="set-sens" min="0.5" max="2" step="0.05" value="1">
-    </div>
-
-    <div class="set-note">画面尺寸自动跟随屏幕（含工具栏收展/旋转/全屏）。</div>
-
-    <div class="set-row set-inline">
-      <label for="set-fs">全屏显示</label>
-      <button class="switch" id="set-fs" type="button" role="switch" aria-checked="false" aria-label="全屏显示"><i></i></button>
-    </div>
-
-    <div class="set-row set-inline">
-      <label for="set-ctrl">触屏控件</label>
-      <select id="set-ctrl">
-        <option value="auto">自动（触屏设备显示）</option>
-        <option value="on">始终显示</option>
-        <option value="off">隐藏</option>
-      </select>
-    </div>
-
-    <div class="panel-actions">
-      <button class="mc-btn small" id="set-reset" type="button">恢复默认</button>
-    </div>
-  </div>
-</div>
+<!-- 兼容保留（不再使用独立弹窗，重定向至高级设置页） -->
+<div id="settings-panel" style="display:none"></div>
 
 <!-- ══ 第 4 层：关于对话框 ══ -->
 <div id="about-layer">
-  <div class="panel">
-    <div class="panel-head">
-      <span>关 于</span>
-      <button class="link-btn" id="about-close" type="button">✕ 关闭</button>
+  <div class="qz-modal">
+    <div class="qz-modal-head">
+      <span>关于 Sunrise Web</span>
+      <button class="qz-btn" id="about-close" type="button">关闭</button>
     </div>
-    <div class="about-body">
-      <div class="pixel-cube" aria-hidden="true"></div>
-      <div class="pixel-title small">Sunrise Web</div>
-      <div class="menu-version sr-version">Sunrise Web 移植版</div>
-      <p>本页面是 Sunrise（Rust 编写的 Minecraft 客户端）的 WebAssembly 移植版壳层：引擎运行于共享内存多线程 WASM，渲染输出到画布；壳层负责启动画面、主菜单、触屏控制与设置。</p>
-      <p class="menu-credit">引擎：Sunrise Client（Rust）· 壳层：原生 JS ES 模块 · 界面语言：简体中文</p>
-      <p class="menu-credit">仅供学习交流使用，Minecraft 相关权利归 Mojang / Microsoft 所有。</p>
+    <div class="qz-about-body">
+      <div class="qz-about-title">Sunrise Web · 26.3 WASM</div>
+      <p>基于开源 Rust Minecraft 客户端 Sunrise 移植的浏览器 WebAssembly 版本，运行于共享内存多线程 WASM + WebGPU/WebGL2 渲染管线；壳层 UI 与高级选项参考 Quartz Launcher 设计。</p>
+      <p class="qz-muted">支持 .smod / .hmod 双格式模组、Modrinth 资源包与光影包、IndexedDB 本地持久化存档。</p>
+      <p class="qz-muted">仅供学习交流使用，Minecraft 相关权利归 Mojang / Microsoft 所有。</p>
     </div>
   </div>
 </div>
 
-<!-- ══ 第 5 层：引导画面（main.js 写入 #pbar / #pmsg / #retryBtn，三个 id 必须保留）══ -->
-<div id="boot-screen">
-  <div id="boot">
-    <div class="pixel-cube" aria-hidden="true"></div>
-    <h1 class="pixel-title">Sunrise Web</h1>
+<!-- ══ 第 5 层：引导画面（默认隐藏，点击“启动”后显示；#pbar/#pmsg/#retryBtn 保留）══ -->
+<div id="boot-screen" style="display:none">
+  <div id="boot" class="qz-boot-card">
+    <div class="qz-logo large" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none"><path d="M12 2L21 7V17L12 22L3 17V7L12 2Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M12 22V12M21 7L12 12L3 7" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+    </div>
+    <h2 class="qz-boot-title">正在启动 Sunrise 26.3</h2>
     <div class="bar"><i id="pbar"></i></div>
-    <div class="msg" id="pmsg">正在启动 Sunrise…</div>
-    <button id="retryBtn" type="button">重 试</button>
+    <div class="msg" id="pmsg">正在初始化 WASM 引擎…</div>
+    <button id="retryBtn" class="qz-btn primary" type="button">重试</button>
     <div class="boot-links">
-      <button id="bootLogBtn" class="link-btn" type="button">日志 ▾</button>
+      <button id="bootLogBtn" class="link-btn" type="button">查看日志 ▾</button>
       <span class="sep">·</span>
-      <button id="bootSkipBtn" class="link-btn" type="button">跳过，进入主菜单 →</button>
+      <button id="bootSkipBtn" class="link-btn" type="button">返回主页 →</button>
     </div>
   </div>
 </div>
 
-<!-- ══ 第 6 层：错误对话框（SRShell.showError 的载体）══ -->
+<!-- ══ 第 6 层：错误对话框 ══ -->
 <div id="dialog-layer">
-  <div class="panel" id="error-dialog">
-    <div class="panel-head err"><span id="err-title">错误</span></div>
+  <div class="qz-modal" id="error-dialog">
+    <div class="qz-modal-head err"><span id="err-title">错误</span></div>
     <pre id="err-detail"></pre>
-    <div class="panel-actions">
-      <button class="mc-btn small" id="err-retry" type="button">重试（刷新页面）</button>
-      <button class="mc-btn small" id="err-close" type="button">关 闭</button>
+    <div class="qz-modal-actions">
+      <button class="qz-btn primary" id="err-retry" type="button">刷新重试</button>
+      <button class="qz-btn" id="err-close" type="button">关闭</button>
     </div>
   </div>
 </div>
@@ -182,17 +353,13 @@
 <!-- ══ 第 7 层：浮动通知 ══ -->
 <div id="toast-container"></div>
 
-<!-- 音频桥（普通脚本，先于模块执行）：手势解锁 AudioContext + ScriptProcessor
-     从引擎混音器拉帧（wasm 导出 sr_audio_open/pull，十一轮构建起） -->
-<script src="./audio.js?v=6f0023c83e04dd7b"></script>
-<!-- 输入桥（普通脚本，先于模块执行）：把触屏手势变成 winit 认的
-     PointerEvent/键盘/滚轮，并装虚拟指针锁（iOS 无 requestPointerLock） -->
-<script src="./sr-input.js?v=40a1ead1df0cb88c"></script>
+<script src="./audio.js?v=3012e883e0f46468"></script>
+<script src="./sr-input.js?v=8fe748f53fbe22f9"></script>
 <script type="importmap">
-{ "imports": { "sr": "./sr-host.js?v=6f0023c83e04dd7b" } }
+{ "imports": { "sr": "./sr-host.js?v=b62488e659ecd8dc" } }
 </script>
-<script type="module" src="./main.js?v=9b02691addfc8df5"></script>
-<script type="module" src="./ui.js?v=5240ec28b5173a54"></script>
-<script type="module" src="./market.js?v=6f0023c83e04dd7b"></script>
+<script type="module" src="./main.js?v=53ac18a177712fcb"></script>
+<script type="module" src="./ui.js?v=5cf9ab99ee81a885"></script>
+<script type="module" src="./market.js?v=f22f72b75ec406cc"></script>
 </body>
 </html>
