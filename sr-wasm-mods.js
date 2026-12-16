@@ -678,19 +678,47 @@ class WasmModManager {
   }
 
   /**
-   * 引擎侧生命周期/Tick 钩子通知入口（供 sr-host.js 调用）。
+   * 引擎侧生命周期/Tick/游戏钩子通知入口（供 sr-host.js 调用）。
+   * 返回 1 表示请求取消该可取消事件，返回 0 表示继续执行。
    */
-  notifyEngineHook(hookId, arg0, arg1) {
-    let dispatched = 0;
+  notifyEngineHook(hookName, arg0, arg1) {
+    let cancel = 0;
     for (const mod of this._mods.values()) {
       if (mod.poisoned) continue;
-      // 仅向订阅了对应钩子名称或已链接活跃的模组计数/转发
-      if (this._engineBridge?.onNotify) {
-        this._engineBridge.onNotify(mod, hookId, arg0, arg1);
+      if (mod.declaredHooks && mod.declaredHooks.length > 0 && !mod.declaredHooks.includes(hookName)) {
+        continue;
       }
-      dispatched++;
+      mod.hookCalls = (mod.hookCalls || 0) + 1;
+      if (this._engineBridge?.onNotify) {
+        try {
+          if (this._engineBridge.onNotify(mod, hookName, arg0, arg1) === 1) cancel = 1;
+        } catch (e) {
+          mod.poisoned = true;
+          this._log(`[wasm-mods] ✗ 模组 ${mod.id} 在钩子 ${hookName} 中异常，已隔离：${e?.message || e}`);
+        }
+      }
     }
-    return dispatched;
+    return cancel;
+  }
+
+  /**
+   * 视口 FOV 计算钩子桥接（compute_fov）。
+   */
+  computeEngineFov(partial, currentDegrees) {
+    let deg = currentDegrees;
+    for (const mod of this._mods.values()) {
+      if (mod.poisoned) continue;
+      if (this._engineBridge?.onComputeFov) {
+        try {
+          const next = this._engineBridge.onComputeFov(mod, partial, deg);
+          if (Number.isFinite(next) && next >= 1 && next <= 179) deg = next;
+        } catch (e) {
+          mod.poisoned = true;
+          this._log(`[wasm-mods] ✗ 模组 ${mod.id} 在 compute_fov 中异常，已隔离：${e?.message || e}`);
+        }
+      }
+    }
+    return deg;
   }
 }
 

@@ -10,7 +10,7 @@
 // 完整的 wasm 调用栈（默认 10 帧不够定位引擎 panic）。
 Error.stackTraceLimit = 100;
 
-import { setSrContext, sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn } from './sr-host.js';
+import { setSrContext, sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn, sr_wasm_mods_count, sr_wasm_mods_notify_hook, sr_wasm_mods_compute_fov } from './sr-host.js';
 import { wasmModManager } from './sr-wasm-mods.js?v=c94d087cc248737c';
 import * as glue from './out/sunrise_client.js?v=53a9cef5c1ef23d4';
 
@@ -154,25 +154,115 @@ class ExitSignal extends Error {
 // 注意：必须在页面 cross-origin isolated 之后才能创建共享内存（Pages 上由
 // sw.js 注入隔离头 + cacheWorker() 刷新页面保证），因此延迟到 boot() 内创建。
 let memory = null;
+let memoryMaxPages = 32768;
 
-// 自适应创建共享内存：非触屏优先 1GB 初始堆（物理页按需提交，代价低，
-// 给引擎内容加载留足余量）；创建失败（设备内存受限）逐级降级。触屏从 512MB 起步。
-// 每次失败都写入可展开日志；全部失败时把真实报错与原因分析放进横幅。
-function createSharedMemory() {
-  // SR_R18E: initial = maximum 一次预留到位（4GB 虚拟地址空间，物理页按需
-  // 提交）——运行期不再有任何 memory.grow。r18d 遥测实锤：世界加载期主线程
-  // 与装载线程同时在 dlmalloc 内冻结 = 并发 grow 的宿主级死锁；grow 消灭后
-  // 分配器锁内只剩 memcpy 级操作，该死锁类根除。设备预留失败走降级链。
-  const attempts = IS_TOUCH
-    ? [[32768, 32768], [24576, 32768], [16384, 32768], [8193, 32768], [4096, 16384], [2048, 16384]]
-    : [[32768, 32768], [24576, 32768], [16384, 32768], [8193, 32768], [4096, 16384], [2048, 16384]];
+// 从已解压的 .wasm 字节码 Import Section (id=2) 读取模块实际声明的共享内存页范围
+// (minPages, maxPages)，确保后续动态分配严格满足 modMin <= initial <= maximum <= modMax。
+function parseWasmMemoryLimits(bytes) {
+  try {
+    let off = 8;
+    const readUleb = () => {
+      let res = 0, shift = 0;
+      while (off < bytes.length) {
+        const b = bytes[off++];
+        res |= (b & 0x7f) << shift;
+        if (!(b & 0x80)) return res >>> 0;
+        shift += 7;
+      }
+      return res >>> 0;
+    };
+    while (off < bytes.length) {
+      const sid = bytes[off++];
+      const size = readUleb();
+      const end = off + size;
+      if (sid === 2) {
+        const count = readUleb();
+        for (let i = 0; i < count && off < end; i++) {
+          const ml = readUleb(); off += ml;
+          const nl = readUleb(); off += nl;
+          const kind = bytes[off++];
+          if (kind === 0x02) {
+            const flags = bytes[off++];
+            const minP = readUleb();
+            const maxP = (flags & 1) ? readUleb() : 65536;
+            return { minPages: minP, maxPages: maxP };
+          } else if (kind === 0x00) {
+            readUleb();
+          } else if (kind === 0x01) {
+            off += 1;
+            const f = bytes[off++]; readUleb(); if (f & 1) readUleb();
+          } else if (kind === 0x03) {
+            off += 2;
+          } else if (kind === 0x04) {
+            off += 1; readUleb();
+          }
+        }
+        break;
+      }
+      off = end;
+    }
+  } catch (e) {
+    console.warn('[壳] 解析 WASM 内存声明失败，使用保守默认:', e);
+  }
+  return { minPages: 8193, maxPages: 65536 };
+}
+
+// 动态自适应创建共享内存：
+// 结合 WASM 模块实际声明的 [modMinPages, modMaxPages]、用户在高级设置中选择的上限、
+// 设备类型（Safari / 触屏 / navigator.deviceMemory）生成渐进式档位链：
+//   - 低配/Safari 默认从 512MB 起步，运行中按需 memory.grow 动态扩容至 2048MB；
+//   - 桌面浏览器默认从 1024MB 起步，最高按需动态扩容至 4096MB；
+//   - 若加载旧版固定 2048MB 引擎，自动收敛至精确页数无缝兼容。
+function createSharedMemory(modMinPages = 8193, modMaxPages = 65536) {
+  const isSafari = /Safari/i.test(navigator.userAgent) && !/Chrome|Chromium|Edg|CriOS|FxiOS/i.test(navigator.userAgent);
+  const devMemGb = Number(navigator.deviceMemory) || 0;
+  let pref = 'auto';
+  try { pref = localStorage.getItem('sr_wasm_mem_mode') || 'auto'; } catch {}
+
+  const clampPair = (initMb, maxMb) => {
+    let maxP = Math.round((maxMb * 1048576) / 65536);
+    let initP = Math.round((initMb * 1048576) / 65536);
+    maxP = Math.max(modMinPages, Math.min(modMaxPages, maxP));
+    initP = Math.max(modMinPages, Math.min(maxP, initP));
+    return [initP, maxP];
+  };
+
+  const rawTargets = [];
+  const prefMb = Number(pref);
+  if (Number.isFinite(prefMb) && prefMb >= 512) {
+    const initMb = prefMb >= 3072 ? 1024 : (prefMb >= 2048 ? 768 : 512);
+    rawTargets.push([initMb, prefMb]);
+  }
+  if (IS_TOUCH || isSafari || (devMemGb > 0 && devMemGb <= 4)) {
+    rawTargets.push([512, 2048], [512, 1536], [512, 1024], [512, 768]);
+  } else {
+    rawTargets.push([1024, 4096], [768, 3072], [512, 2048], [512, 1536], [512, 1024]);
+  }
+
+  const seen = new Set();
+  const attempts = [];
+  for (const [iMb, mMb] of rawTargets) {
+    const pair = clampPair(iMb, mMb);
+    const key = pair[0] + ':' + pair[1];
+    if (!seen.has(key)) {
+      seen.add(key);
+      attempts.push(pair);
+    }
+  }
+  const exactFloor = [modMinPages, modMinPages];
+  if (!seen.has(exactFloor[0] + ':' + exactFloor[1])) attempts.push(exactFloor);
+
   const failures = [];
   for (let i = 0; i < attempts.length; i++) {
     const [initial, maximum] = attempts[i];
     try {
       const m = new WebAssembly.Memory({ initial, maximum, shared: true });
-      console.log(`[壳] 共享内存就绪：初始 ${((initial * 65536) / 1048576) | 0} MB / 上限 ${((maximum * 65536) / 1073741824).toFixed(1)} GB` +
-        (i === 0 ? '' : '（已降级）'));
+      memoryMaxPages = maximum;
+      const initMb = ((initial * 65536) / 1048576) | 0;
+      const maxMb = ((maximum * 65536) / 1048576) | 0;
+      const msg = `[壳] 动态共享内存就绪：初始 ${initMb} MB / 上限 ${maxMb} MB（模式=${pref}，模块范围 ${((modMinPages * 65536) / 1048576) | 0}-${((modMaxPages * 65536) / 1048576) | 0} MB${i === 0 ? '' : '，已自动降级'}）`;
+      console.log(msg);
+      logLine(msg + '\n');
       return m;
     } catch (e) {
       const msg = String((e && e.message) || e);
@@ -185,8 +275,8 @@ function createSharedMemory() {
   const nonIso = /cross|isolat|SharedArrayBuffer|COOP|COEP/i.test(joined);
   const analysis = nonIso
     ? '[分析] 页面未处于跨源隔离上下文（共享内存在非隔离页面被禁用）。请强制刷新页面；若反复出现，请清除本站数据（或换 Chrome）后重开。'
-    : '[分析] 设备内存不足（所有规模均被拒绝）。请关闭其他标签页/后台应用后点“重试”。';
-  throw new Error(`无法创建任何规模的共享内存，无法运行游戏\n[逐次失败] ${joined}\n${analysis}`);
+    : '[分析] 设备可用内存不足（所有动态档位均被拒绝）。请在「高级设置 → WASM 内存分配」选择 1024 MB 或关闭其他标签页后重试。';
+  throw new Error(`无法创建共享内存\n[逐次失败] ${joined}\n${analysis}`);
 }
 
 const enc = new TextEncoder();
@@ -995,7 +1085,9 @@ function initHud(canvas) {
       const idg = window.__SRInputDiag;
       fpsTag.textContent = `${frames} FPS | G:${gFps}` + (idg ? ` | I:${idg.down}/${idg.up}(${idg.dp})@${idg.ox},${idg.oy}` : '');
       frames = 0; last = now;
-      memTag.textContent = `${(memory.buffer.byteLength / 1048576).toFixed(0)} MB`;
+      const curMb = (memory.buffer.byteLength / 1048576) | 0;
+      const maxMb = ((memoryMaxPages * 65536) / 1048576) | 0;
+      memTag.textContent = curMb === maxMb ? `${curMb} MB` : `${curMb}/${maxMb} MB`;
     }
     requestAnimationFrame(tick);
   };
@@ -1010,9 +1102,6 @@ const progressCallbacks = new Set();
 
 async function boot() {
   try {
-    if (!memory) {
-      memory = createSharedMemory();
-    }
     setProgress(8, '加载 WASM 模块…');
     // 交付形态为 gzip 压缩（部分托管平台单文件上限 100MB）；本地开发目录可放未压缩
     // .wasm，两种文件按魔数自适应（\0asm=wasm / 1f 8b=gzip），无需区分环境。
@@ -1034,6 +1123,10 @@ async function boot() {
     const isWasmMagic = raw.byteLength >= 4 && raw[0] === 0x00 && raw[1] === 0x61 && raw[2] === 0x73 && raw[3] === 0x6d;
     let bytes = isWasmMagic ? raw : new Uint8Array(await gunzipBuf(raw));
     raw = null; // 解压完成后立刻释放原始压缩包，降低编译期内存峰值
+    if (!memory) {
+      const limits = parseWasmMemoryLimits(bytes);
+      memory = createSharedMemory(limits.minPages, limits.maxPages);
+    }
     const module = await WebAssembly.compile(bytes.buffer);
     const totalBytes = bytes.byteLength;
     bytes = null; // 编译完成后立刻释放 wasm 字节码缓冲
@@ -1041,7 +1134,7 @@ async function boot() {
 
     // 注入 glue 的 imports 合并钩子（保留兼容旧胶水；新胶水由下方手动合并）
     globalThis.__sunriseImports = () => ({
-      sr: { sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn: (tid) => spawnFn(tid) },
+      sr: { sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn: (tid) => spawnFn(tid), sr_wasm_mods_count, sr_wasm_mods_notify_hook, sr_wasm_mods_compute_fov },
     });
 
     // 实例化（手动路径，不走 initSync——start 链必须等播种完成后再由我们调用）。
@@ -1054,7 +1147,7 @@ async function boot() {
       if (typeof getImports !== 'function') throw new Error('glue 无 getImports/__wbg_get_imports 导出（胶水形状不符）');
       const imports = getImports(memory);
       imports['./sunrise_client_bg.js'].memory = memory; // bindgen 从自身模块导入共享内存
-      imports.sr = { sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn: (tid) => spawnFn(tid) };
+      imports.sr = { sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn: (tid) => spawnFn(tid), sr_wasm_mods_count, sr_wasm_mods_notify_hook, sr_wasm_mods_compute_fov };
       try {
         // 主线程对 >8MB 共享内存禁止同步实例化，必须用异步 instantiate。
         // （传入 Module 时 Promise 直接解析为 Instance。）
@@ -2061,14 +2154,14 @@ default_enabled = false
     //   [hb] up=…ms | tid=13 sz=8388608 for=2310ms | mem=…KiB slow=… fail=…
     try {
       const hbPtr = g.sr_seed_alloc(1024);
-      const hbU8 = new Uint8Array(memory.buffer, hbPtr, 1024);
       const hbCopy = new Uint8Array(1024); // plain AB: TextDecoder rejects SAB views
       const hbDec = new TextDecoder();
       window.__hbTimer = setInterval(() => {
         try {
           const n = g.sr_alloc_snapshot(hbPtr, 1024);
           if (n > 0) {
-            hbCopy.set(hbU8.subarray(0, n));
+            const hbU8 = new Uint8Array(memory.buffer, hbPtr, n);
+            hbCopy.set(hbU8);
             logLine(hbDec.decode(hbCopy.subarray(0, n)));
           }
           window.__hbTick = (window.__hbTick || 0) + 1;
@@ -2100,7 +2193,7 @@ default_enabled = false
   } catch (e) {
     console.error(e);
     let heapLine = '';
-    try { if (memory) heapLine = `\n[wasm 堆 ${(memory.buffer.byteLength / 1048576) | 0} MB]`; } catch { /* buffer 已分离时忽略 */ }
+    try { if (memory) heapLine = `\n[wasm 堆 ${(memory.buffer.byteLength / 1048576) | 0} / ${((memoryMaxPages * 65536) / 1048576) | 0} MB]`; } catch { /* buffer 已分离时忽略 */ }
     const msg = String((e && e.message) || e);
     if (/out of memory|insufficient|memory allocation|allocation.*failed/i.test(msg)) {
       e.message = `${e.message}${heapLine}\n[提示] 设备内存不足：请关闭其他标签页/后台应用后点“重试”；\n若仍失败，请展开日志把全部内容（尤其 [wasm 堆 …] 一行）发回，以便进一步定位。`;

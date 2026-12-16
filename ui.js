@@ -1153,6 +1153,14 @@ const OPT_SCHEMAS = {
       ['off', '关闭'], ['hidden', '隐藏内部面'], ['solid', '实心优化'], ['solid_aggressive', '激进实心'], ['hollow', '空心优化'],
     ] },
     { key: 'workers', type: 'range', label: '区块构建工作线程数', min: 0, max: 32, step: 1, fmt: (v) => (v === 0 ? '自动' : `${v} 线程`) },
+    { key: 'wasmMemoryMode', type: 'select', label: 'WASM 内存分配（动态调节）', options: [
+      ['auto', '自动适配（推荐 · 按需动态扩容）'],
+      ['1024', '省内存上限 1024 MB（低配/Safari）'],
+      ['1536', '轻度上限 1536 MB'],
+      ['2048', '均衡上限 2048 MB'],
+      ['3072', '高配上限 3072 MB（大世界/多模组）'],
+      ['4096', '极限上限 4096 MB（桌面浏览器）'],
+    ] },
     { key: 'parallelTick', type: 'select', label: '并行 Tick 调度', options: [
       ['off', '关闭'], ['auto', '自动'], ['on', '开启'],
     ] },

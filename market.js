@@ -27,10 +27,15 @@
     'https://cdn.jsdelivr.net/gh/horizon-rust/horizon-mods@main/index.json',
     'https://raw.githubusercontent.com/horizon-rust/horizon-mods/main/index.json',
   ];
+  const NCLR_PRIMARY_ROOT = 'https://nclauncher.top/api/v1/registry/root.json';
   const NCLR_ROOT_URLS = [
-    'https://nclauncher.top/api/v1/registry/root.json',
+    NCLR_PRIMARY_ROOT,
+    'https://corsproxy.io/?url=' + encodeURIComponent(NCLR_PRIMARY_ROOT),
+    'https://api.allorigins.win/raw?url=' + encodeURIComponent(NCLR_PRIMARY_ROOT),
+    'https://api.codetabs.com/v1/proxy/?quest=' + encodeURIComponent(NCLR_PRIMARY_ROOT),
     'https://raw.githubusercontent.com/NativeCraftLauncherRust/NCLR-ModRegistry/index/index/root.json',
   ];
+  const NCLR_LOCAL_MIRROR = 'market/nclr-catalog.json';
 
   const VENDORED_SMODS = {
     mcwtrpdoors: {
@@ -48,8 +53,9 @@
     (u) => 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u),
   ];
   const PUBLIC_MIRRORS = [
-    (u) => 'https://api.codetabs.com/v1/proxy/?quest=' + encodeURIComponent(u),
+    (u) => 'https://corsproxy.io/?url=' + encodeURIComponent(u),
     (u) => 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u),
+    (u) => 'https://api.codetabs.com/v1/proxy/?quest=' + encodeURIComponent(u),
   ];
 
   function mirrorsFor(u) {
@@ -369,27 +375,61 @@
     }).filter((x) => x && x.id);
   }
 
-  // ── 解析 NCLR (.hmod WASM) 注册表 ──
+  // ── 解析 NCLR (.hmod WASM) 注册表（支持直连 + CORS 代理回退，兼容对象/数组 root.json）──
+  function extractNclrPayload(rootJson) {
+    if (!rootJson) return null;
+    if (typeof rootJson.payload === 'string') return rootJson.payload;
+    if (Array.isArray(rootJson)) {
+      const hit = rootJson.find((pair) => Array.isArray(pair) && pair[0] === 'payload' && typeof pair[1] === 'string');
+      if (hit) return hit[1];
+    }
+    return null;
+  }
+
+  function unwrapProxyUrl(u) {
+    try {
+      const parsed = new URL(u);
+      const q = parsed.searchParams.get('quest') || parsed.searchParams.get('url');
+      if (q && /^https?:\/\//.test(q)) return q;
+    } catch {}
+    return u;
+  }
+
   async function loadNclrRegistry() {
     if (cache.nclr.loaded || cache.nclr.loading) return;
     cache.nclr.loading = true;
     try {
-      const rootRes = await fetchJsonTry(NCLR_ROOT_URLS, 12000);
-      if (!rootRes || !rootRes.json?.payload) return;
-      const payload = JSON.parse(decodeBase64Url(rootRes.json.payload));
-      const base = rootRes.url.replace(/root\.json.*$/, '');
-      const catPath = payload?.catalogJson?.path || payload?.catalog_json?.path || 'catalog.json';
-      const catUrl = catPath.startsWith('http') ? catPath : base + catPath.replace(/^\.?\//, '');
-      const catRes = await fetchJsonTry([catUrl], 15000);
-      if (!catRes || !Array.isArray(catRes.json?.mods)) return;
-      cache.nclr.items = catRes.json.mods
-        .filter((p) => !p.status || p.status === 'published')
+      let catRes = null;
+      const rootRes = await fetchJsonTry(NCLR_ROOT_URLS, 10000);
+      const rawPayload = extractNclrPayload(rootRes?.json);
+      if (rootRes && rawPayload) {
+        const payload = JSON.parse(decodeBase64Url(rawPayload));
+        const realRootUrl = unwrapProxyUrl(rootRes.url);
+        const base = realRootUrl.replace(/root\.json.*$/, '');
+        const catPath = payload?.catalogJson?.path || payload?.catalog_json?.path || 'catalog.json';
+        const catUrl = catPath.startsWith('http') ? catPath : base + catPath.replace(/^\.?\//, '');
+        const catUrls = [
+          catUrl,
+          ...PUBLIC_MIRRORS.map((fn) => fn(catUrl)),
+          NCLR_LOCAL_MIRROR,
+        ];
+        catRes = await fetchJsonTry(catUrls, 14000);
+      } else {
+        catRes = await fetchJsonTry([NCLR_LOCAL_MIRROR], 8000);
+      }
+      const rawMods = Array.isArray(catRes?.json?.mods)
+        ? catRes.json.mods
+        : (catRes?.json?.mods && typeof catRes.json.mods === 'object' ? Object.values(catRes.json.mods) : null);
+      if (!rawMods || !rawMods.length) return;
+      cache.nclr.items = rawMods
+        .filter((p) => p && (!p.status || p.status === 'published'))
         .map((p) => {
+          const modId = p.internalId || p.slug || p.id;
           const versions = (p.versions || [])
             .filter((v) => !v.revoked && v.file && v.file.url)
             .map((v) => ({
               version: v.version || 'latest',
-              filename: v.file.name || `${p.id}-${v.version}.hmod`,
+              filename: v.file.name || `${modId}-${v.version}.hmod`,
               urls: [v.file.url, ...(Array.isArray(v.file.mirrors) ? v.file.mirrors : [])],
               size: Number(v.file.size) || 0,
               sha256: v.file.sha256 || '',
@@ -397,15 +437,15 @@
               gameVersions: v.gameVersions || v.game_versions || ['26.3'],
             }));
           return {
-            uid: `nclr:${p.id}`,
-            id: p.id,
+            uid: `nclr:${modId}`,
+            id: modId,
             source: 'nclr',
             sourceLabel: 'NCLR',
             format: '.hmod WASM',
             installable: versions.length > 0,
             isAot: false,
             rawKind: p.modType || p.mod_type || 'mod',
-            title: p.name || p.id,
+            title: p.name || modId,
             description: p.summary || p.description || '',
             author: Array.isArray(p.authors) ? p.authors.join(', ') : (p.author || ''),
             icon: p.iconUrl || p.icon_url || '',
@@ -416,7 +456,9 @@
           };
         });
       cache.nclr.loaded = true;
-    } catch {} finally {
+    } catch (err) {
+      console.warn('[market] NCLR 源加载失败:', err);
+    } finally {
       cache.nclr.loading = false;
     }
   }

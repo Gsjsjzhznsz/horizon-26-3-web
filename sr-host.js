@@ -8,6 +8,8 @@ const ctx = {
   spawn: () => -1,
 };
 
+const hookDec = new TextDecoder('utf-8', { fatal: false });
+
 export function setSrContext(next) {
   Object.assign(ctx, next);
 }
@@ -37,8 +39,24 @@ export function sr_wasm_mods_count() {
   return globalThis.SunriseWasmMods ? globalThis.SunriseWasmMods.count() : 0;
 }
 
-export function sr_wasm_mods_notify_hook(hookId, arg0, arg1) {
-  return globalThis.SunriseWasmMods
-    ? globalThis.SunriseWasmMods.notifyEngineHook(hookId | 0, arg0 | 0, arg1 | 0)
-    : 0;
+export function sr_wasm_mods_notify_hook(hookPtr, hookLen, arg0, arg1) {
+  const mgr = globalThis.SunriseWasmMods;
+  if (!mgr || !ctx.memory || !(hookLen > 0) || hookLen > 128) return 0;
+  try {
+    const raw = new Uint8Array(ctx.memory.buffer, hookPtr >>> 0, hookLen >>> 0).slice();
+    const hookName = hookDec.decode(raw);
+    return mgr.notifyEngineHook(hookName, arg0 | 0, arg1 | 0) | 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function sr_wasm_mods_compute_fov(partial, currentDegrees) {
+  const mgr = globalThis.SunriseWasmMods;
+  if (!mgr) return currentDegrees;
+  try {
+    return mgr.computeEngineFov(partial, currentDegrees);
+  } catch {
+    return currentDegrees;
+  }
 }

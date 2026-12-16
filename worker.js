@@ -2,7 +2,7 @@
 // wbg 导入以 Proxy 兜底（Worker 上不应触发 JS 互操作）；"env.memory" 与主实例共享。
 'use strict';
 
-import { sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn } from './sr-host.js';
+import { sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn, sr_wasm_mods_count, sr_wasm_mods_notify_hook, sr_wasm_mods_compute_fov } from './sr-host.js';
 
 // 线程生成控制块（main.js 随启动消息传入的 SharedArrayBuffer）：
 //   tid*2   = 请求位（请求方置 1，仲裁方应答后清 0）
@@ -104,7 +104,7 @@ self.onmessage = async (e) => {
 
   try {
     const instance = new WebAssembly.Instance(module, {
-      sr: { sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn },
+      sr: { sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn, sr_wasm_mods_count, sr_wasm_mods_notify_hook, sr_wasm_mods_compute_fov },
       './sunrise_client_bg.js': wbgStub,
     });
     const g = instance.exports;
