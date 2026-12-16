@@ -26,6 +26,7 @@
     "use strict";
     if (window.__SRInputReady) return;
     window.__SRInputReady = true;
+    var diag = window.__SRInputDiag = { down: 0, up: 0, move: 0 };
 
     var IS_TOUCH = false;
     try {
@@ -128,6 +129,9 @@
             Object.defineProperty(ev, "movementY", { get: function () { return mvy; } });
         } catch (e) {}
         try { ev.getCoalescedEvents = function () { return [ev]; }; } catch (e) {}
+        if (type === 'pointerdown') diag.down++;
+        else if (type === 'pointerup') diag.up++;
+        else if (type === 'pointermove') diag.move++;
         focusCanvas();
         c.dispatchEvent(ev);
     }

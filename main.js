@@ -919,7 +919,8 @@ function initHud(canvas) {
       const curSub = (gpuDiag && gpuDiag.sub) || 0;
       const gFps = curSub - lastSub;
       lastSub = curSub;
-      fpsTag.textContent = `${frames} FPS | G:${gFps}`;
+      const idg = window.__SRInputDiag;
+      fpsTag.textContent = `${frames} FPS | G:${gFps}` + (idg ? ` | I:${idg.down}/${idg.up}` : '');
       frames = 0; last = now;
       memTag.textContent = `${(memory.buffer.byteLength / 1048576).toFixed(0)} MB`;
     }
@@ -949,7 +950,7 @@ async function boot() {
       }
       return await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
     }
-    const gzUrl = new URL(`./out/sunrise_client_bg.wasm.gz?v=f48ef59123d0ecc9`, import.meta.url).href;
+    const gzUrl = new URL(`./out/sunrise_client_bg.wasm.gz?v=3c9b495c0efa9bc0`, import.meta.url).href;
     let wasmResp = await fetch(gzUrl);
     if (!wasmResp.ok) {
       console.log('[壳] 无 .wasm.gz（HTTP ' + wasmResp.status + '），回退未压缩 .wasm（本地开发模式）');
