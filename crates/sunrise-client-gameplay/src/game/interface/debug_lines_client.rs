@@ -196,10 +196,19 @@ impl ClientGame<'_> {
                     }
                 }
                 "fps" => self.debug_fps_line(d),
-                "game_version" => d.priority(format!(
-                    "Minecraft {v} ({v}/sunrise)",
-                    v = sunrise_sim::save::VERSION_NAME
-                )),
+                "game_version" => {
+                    #[cfg(target_arch = "wasm32")]
+                    let label = format!(
+                        "Quartz Sunrise {v} Web ({v}/wasm)",
+                        v = sunrise_sim::save::VERSION_NAME
+                    );
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let label = format!(
+                        "Minecraft {v} ({v}/sunrise)",
+                        v = sunrise_sim::save::VERSION_NAME
+                    );
+                    d.priority(label);
+                }
                 "gpu_utilization" => d.line(overlay::gpu_line(self.client.gpu_utilization)),
                 "heightmap" => self.debug_heightmap_lines(d, server.as_ref()),
                 "light_levels" => {

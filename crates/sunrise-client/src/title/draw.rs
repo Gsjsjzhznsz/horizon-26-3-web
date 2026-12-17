@@ -123,6 +123,9 @@ impl Title {
                         ];
                     }
                 }
+                #[cfg(target_arch = "wasm32")]
+                let version = format!("Quartz Sunrise {} Web (WASM)", sunrise_core::VANILLA_VERSION);
+                #[cfg(not(target_arch = "wasm32"))]
                 let version = format!("Sunrise {} (Rust)", sunrise_core::VANILLA_VERSION);
                 batch.text(atlas, &version, 2.0, h - 10.0, u32::MAX, true);
                 // A nightly names its build in the top-left corner, the one spot no button reaches at any GUI

@@ -87,7 +87,7 @@ jobs:
         run: |
           cargo build -j 4 --release --target wasm32-unknown-unknown \
             -p sunrise-game --bin sunrise-client \
-            --no-default-features --features audio \
+            --no-default-features --features "client,audio,sunrise-extras,friends" \
             -Z build-std=std,panic_abort
           ls -la target/wasm32-unknown-unknown/release/*.wasm
 

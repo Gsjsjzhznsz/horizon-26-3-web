@@ -3,7 +3,14 @@ use super::Screen;
 
 /// `Minecraft* 26.3`: `ModCheck` reports a client that isn't Mojang's signed jar as modified.
 pub(in crate::game) fn base() -> String {
-    format!("Minecraft* {}", sunrise_core::VANILLA_VERSION)
+    #[cfg(target_arch = "wasm32")]
+    {
+        format!("Quartz Sunrise {} Web", sunrise_core::VANILLA_VERSION)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        format!("Minecraft* {}", sunrise_core::VANILLA_VERSION)
+    }
 }
 
 /// The full title for a session part (`title.singleplayer`...), none while not connected.
