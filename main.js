@@ -368,19 +368,16 @@ function createSharedMemory(modMinPages = 8193, modMaxPages = 65536) {
     return [initP, maxP];
   };
 
-  // SR_R18E / Safari WebKit 关键约束：
-  // SharedArrayBuffer 共享内存必须按 initial == maximum 一次预留虚拟地址空间（物理页由 OS/浏览器
-  // 按需惰性提交，不额外占实存），彻底消除运行期 memory.grow()。实测 Safari/iPadOS 在 initial < max
-  // 触发首次 memory.grow (512→704 MB) 后会令 WebKit 线程与 winit 渲染初始化停摆黑屏。
   const rawTargets = [];
   const prefMb = Number(pref);
   if (Number.isFinite(prefMb) && prefMb >= 512) {
-    rawTargets.push([prefMb, prefMb]);
+    const initMb = prefMb >= 3072 ? 1024 : (prefMb >= 2048 ? 768 : 512);
+    rawTargets.push([initMb, prefMb]);
   }
   if (IS_TOUCH || isSafari || (devMemGb > 0 && devMemGb <= 4)) {
-    rawTargets.push([2048, 2048], [1536, 1536], [1024, 1024], [768, 768], [512, 512]);
+    rawTargets.push([512, 2048], [512, 1536], [512, 1024], [512, 768]);
   } else {
-    rawTargets.push([3072, 3072], [2048, 2048], [1536, 1536], [1024, 1024], [768, 768], [512, 512]);
+    rawTargets.push([1024, 4096], [768, 3072], [512, 2048], [512, 1536], [512, 1024]);
   }
 
   const seen = new Set();
@@ -1282,7 +1279,7 @@ async function boot() {
       }
       return await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
     }
-    const gzUrl = new URL(`./out/sunrise_client_bg.wasm.gz?v=3f879b7004eabe42`, import.meta.url).href;
+    const gzUrl = new URL(`./out/sunrise_client_bg.wasm.gz?v=2332221a29a19ae7`, import.meta.url).href;
     let wasmResp = await fetch(gzUrl);
     if (!wasmResp.ok) {
       console.log('[壳] 无 .wasm.gz（HTTP ' + wasmResp.status + '），回退未压缩 .wasm（本地开发模式）');
