@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#0e1026">
 <title>Quartz Sunrise 26.3 Web</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%230e1026'/%3E%3Crect x='3' y='3' width='10' height='10' rx='2' fill='%238b8cff'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="./style.css?v=376ea95930995b6e">
+<link rel="stylesheet" href="./style.css?v=d5a441fcdaae885d">
 </head>
 <body data-ctrl="auto">
 
@@ -21,18 +21,18 @@
     <div class="tag-group">
       <div class="tag" id="fpsTag">-- FPS</div>
       <div class="tag" id="memTag">-- MB</div>
-      <button class="tag tag-btn" id="logBtn" type="button">日志</button>
+      <button class="tag tag-btn" id="logBtn" type="button" data-i18n="hud.log">日志</button>
     </div>
     <div class="tag-group topbar-center">
-      <button class="top-ico top-ico-chat ctrl-inline" data-sr-tap="KeyT" type="button" title="聊天" aria-label="聊天"></button>
-      <button class="top-ico top-ico-cam ctrl-inline" data-sr-tap="F5" type="button" title="切换视角" aria-label="切换视角">
+      <button class="top-ico top-ico-chat ctrl-inline" data-sr-tap="KeyT" type="button" title="聊天" aria-label="聊天" data-i18n-title="hud.chat"></button>
+      <button class="top-ico top-ico-cam ctrl-inline" data-sr-tap="F5" type="button" title="切换视角" aria-label="切换视角" data-i18n-title="hud.cam">
         <svg viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><path d="M5 4h6l1 2h2v7H2V6h2l1-2zm3 3a2.5 2.5 0 100 5 2.5 2.5 0 000-5z"/></svg>
       </button>
-      <button class="top-ico top-ico-pause" id="menuBtn" type="button" title="返回主页 / 菜单" aria-label="返回主页 / 菜单"></button>
-      <button class="top-ico top-ico-fs" id="fsBtn" type="button" title="全屏" aria-label="全屏">
+      <button class="top-ico top-ico-pause" id="menuBtn" type="button" title="返回主页 / 菜单" aria-label="返回主页 / 菜单" data-i18n-title="hud.menu"></button>
+      <button class="top-ico top-ico-fs" id="fsBtn" type="button" title="全屏" aria-label="全屏" data-i18n-title="hud.fs">
         <svg viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><path d="M2 2h4v2H4v2H2V2zm8 0h4v4h-2V4h-2V2zM2 10h2v2h2v2H2v-4zm10 2v-2h2v4h-4v-2h2z"/></svg>
       </button>
-      <button class="top-ico top-ico-shop" id="marketBtn" type="button" title="下载中心" aria-label="下载中心">
+      <button class="top-ico top-ico-shop" id="marketBtn" type="button" title="下载中心" aria-label="下载中心" data-i18n-title="hud.market">
         <svg viewBox="0 0 16 16" shape-rendering="crispEdges" aria-hidden="true"><path d="M2 5h12v9H2V5zm2-3h8v2H4V2zm3 5v2h2V7H7z"/></svg>
       </button>
     </div>
@@ -44,7 +44,7 @@
     </div>
   </div>
 
-  <button id="inv-btn" class="ctrl act-inv-dots" data-sr-tap="KeyE" type="button" title="背包" aria-label="背包"></button>
+  <button id="inv-btn" class="ctrl act-inv-dots" data-sr-tap="KeyE" type="button" title="背包" aria-label="背包" data-i18n-title="hud.inv"></button>
 
   <div id="actions" class="ctrl">
     <button class="act act-jump" data-sr-key="Space" type="button" aria-label="跳跃"></button>
@@ -78,28 +78,28 @@
       <nav class="qz-nav" aria-label="主导航">
         <button class="qz-nav-item active" data-qz-page="home" type="button">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1v-9.5z"/></svg>
-          <span>主页</span>
+          <span data-i18n="nav.home">主页</span>
         </button>
         <button class="qz-nav-item" data-qz-page="download" type="button">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
-          <span>下载中心</span>
+          <span data-i18n="nav.download">下载中心</span>
         </button>
         <button class="qz-nav-item" data-qz-page="resources" type="button">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
-          <span>模组与资源</span>
+          <span data-i18n="nav.resources">模组与资源</span>
           <span class="qz-nav-badge" id="nav-res-count">0</span>
         </button>
         <button class="qz-nav-item" data-qz-page="settings" type="button">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/></svg>
-          <span>高级设置</span>
+          <span data-i18n="nav.settings">高级设置</span>
         </button>
         <button class="qz-nav-item" data-qz-page="logs" type="button">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
-          <span>运行日志</span>
+          <span data-i18n="nav.logs">运行日志</span>
         </button>
         <button class="qz-nav-item" data-qz-page="about" type="button">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
-          <span>关于</span>
+          <span data-i18n="nav.about">关于</span>
         </button>
       </nav>
 
@@ -110,7 +110,15 @@
           <button class="qz-dot" data-qz-theme="liquid" title="液态光学 Liquid" type="button"></button>
           <button class="qz-dot" data-qz-theme="midnight" title="暗夜 Midnight" type="button"></button>
         </div>
-        <button class="qz-ghost-btn" id="btn-about" type="button">关于</button>
+        <select class="qz-lang-select" id="rail-lang-select" aria-label="Language" title="Language">
+          <option value="auto" data-i18n="lang.auto">自动（跟随浏览器）</option>
+          <option value="zh_cn">简体中文</option>
+          <option value="zh_tw">繁體中文</option>
+          <option value="en_us">English</option>
+          <option value="ja_jp">日本語</option>
+          <option value="ko_kr">한국어</option>
+        </select>
+        <button class="qz-ghost-btn" id="btn-about" type="button" data-i18n="nav.about">关于</button>
       </div>
     </aside>
 
@@ -126,59 +134,59 @@
               <span class="qz-badge dim" id="home-coi-badge">隔离检测中</span>
             </div>
             <h1 class="qz-hero-title">Quartz Sunrise 26.3 Web</h1>
-            <p class="qz-hero-sub">Rust 原生 Minecraft 客户端 WebAssembly 移植版 · 支持 WebGPU 硬件渲染、.smod / .hmod 双格式模组与 Quartz 风格高级引擎配置。</p>
+            <p class="qz-hero-sub" data-i18n="home.sub">Rust 原生 Minecraft 客户端 WebAssembly 移植版 · 支持 WebGPU 硬件渲染、.smod / .hmod 双格式模组与 Quartz 风格高级引擎配置。</p>
             <div class="qz-preset-row">
-              <span class="qz-preset-label">一键性能预设</span>
-              <button class="qz-chip" data-qz-preset="mobile_smooth" type="button">移动端流畅</button>
-              <button class="qz-chip active" data-qz-preset="balanced" type="button">均衡</button>
-              <button class="qz-chip" data-qz-preset="quality" type="button">高画质</button>
+              <span class="qz-preset-label" data-i18n="home.preset_label">一键性能预设</span>
+              <button class="qz-chip" data-qz-preset="mobile_smooth" type="button" data-i18n="preset.mobile_smooth">移动端流畅</button>
+              <button class="qz-chip active" data-qz-preset="balanced" type="button" data-i18n="preset.balanced">均衡</button>
+              <button class="qz-chip" data-qz-preset="quality" type="button" data-i18n="preset.quality">高画质</button>
             </div>
           </div>
           <div class="qz-hero-right">
             <button class="qz-launch-btn" id="btn-start" type="button">
               <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v14l11-7-11-7z"/></svg>
-              <span id="btn-start-label">启动 Sunrise 26.3</span>
+              <span id="btn-start-label" data-i18n="home.launch">启动 Sunrise 26.3</span>
             </button>
-            <div class="qz-launch-hint" id="home-launch-hint">点击后加载 WASM 引擎并进入游戏</div>
+            <div class="qz-launch-hint" id="home-launch-hint" data-i18n="home.launch_hint">点击后加载 WASM 引擎并进入游戏</div>
           </div>
         </div>
 
         <div class="qz-grid-3">
           <button class="qz-card qz-stat-card" data-qz-jump="resources" type="button">
             <div class="qz-stat-head">
-              <span class="qz-stat-title">模组系统 (.smod + .hmod)</span>
+              <span class="qz-stat-title" data-i18n="home.stat_mods_title">模组系统 (.smod + .hmod)</span>
               <span class="qz-badge purple" id="home-mod-count">0 个已装</span>
             </div>
-            <div class="qz-stat-desc">支持 Sunrise .smod 与 Horizon / NCLR .hmod 同时加载与单独启停</div>
+            <div class="qz-stat-desc" data-i18n="home.stat_mods_desc">支持 Sunrise .smod 与 Horizon / NCLR .hmod 同时加载与单独启停</div>
           </button>
 
           <button class="qz-card qz-stat-card" data-qz-jump="download" type="button">
             <div class="qz-stat-head">
-              <span class="qz-stat-title">下载中心</span>
+              <span class="qz-stat-title" data-i18n="home.stat_dl_title">下载中心</span>
               <span class="qz-badge info" id="home-pack-count">0 资源 / 光影</span>
             </div>
-            <div class="qz-stat-desc">聚合 Sunrise、Horizon、NCLR 模组源与 Modrinth 资源包 / 光影包</div>
+            <div class="qz-stat-desc" data-i18n="home.stat_dl_desc">聚合 Sunrise、Horizon、NCLR 模组源与 Modrinth 资源包 / 光影包</div>
           </button>
 
           <button class="qz-card qz-stat-card" data-qz-jump="settings" type="button">
             <div class="qz-stat-head">
-              <span class="qz-stat-title">引擎高级配置</span>
+              <span class="qz-stat-title" data-i18n="home.stat_opt_title">引擎高级配置</span>
               <span class="qz-badge ok" id="home-opt-summary">视距 10 · 100%</span>
             </div>
-            <div class="qz-stat-desc">直接读写 options.txt / sunrise-graphics.txt / sunrise-extras.txt</div>
+            <div class="qz-stat-desc" data-i18n="home.stat_opt_desc">直接读写 options.txt / sunrise-graphics.txt / sunrise-extras.txt</div>
           </button>
         </div>
 
         <div class="qz-card qz-drop-card">
           <div class="qz-card-head">
-            <span>本地快速导入</span>
-            <span class="qz-muted">支持 .smod / .hmod / .zip / .tar.gz（自动识别并持久化）</span>
+            <span data-i18n="home.drop_title">本地快速导入</span>
+            <span class="qz-muted" data-i18n="home.drop_sub">支持 .smod / .hmod / .zip / .tar.gz（自动识别并持久化）</span>
           </div>
           <div id="drop-zone" class="qz-dropzone" tabindex="0" role="button" aria-label="选择或拖入模组或资源包">
-            <span>拖入模组或资源包文件到此处，或点击 <b class="qz-link">选择文件</b></span>
+            <span><span data-i18n="home.drop_cta">拖入模组或资源包文件到此处，或点击</span> <b class="qz-link" data-i18n="home.drop_pick">选择文件</b></span>
             <input type="file" id="file-input" multiple accept=".smod,.hmod,.zip,.tar,.tar.gz,.tgz,.gz,application/gzip,application/x-tar,application/zip">
           </div>
-          <div id="upload-info" class="qz-muted">尚未导入本地文件</div>
+          <div id="upload-info" class="qz-muted" data-i18n="home.upload_none">尚未导入本地文件</div>
         </div>
       </section>
 
@@ -192,13 +200,13 @@
         <div class="qz-card">
           <div class="qz-page-bar">
             <div class="qz-seg" id="res-tabs">
-              <button class="qz-seg-btn active" data-res-tab="mods" type="button">模组 (.smod / .hmod)</button>
-              <button class="qz-seg-btn" data-res-tab="resourcepacks" type="button">资源包</button>
-              <button class="qz-seg-btn" data-res-tab="shaderpacks" type="button">光影包</button>
+              <button class="qz-seg-btn active" data-res-tab="mods" type="button" data-i18n="res.tab_mods">模组 (.smod / .hmod)</button>
+              <button class="qz-seg-btn" data-res-tab="resourcepacks" type="button" data-i18n="res.tab_packs">资源包</button>
+              <button class="qz-seg-btn" data-res-tab="shaderpacks" type="button" data-i18n="res.tab_shaders">光影包</button>
             </div>
             <div class="qz-bar-actions">
-              <button class="qz-btn" id="res-import-btn" type="button">导入本地文件</button>
-              <button class="qz-btn primary" id="res-go-dl-btn" type="button">前往下载中心</button>
+              <button class="qz-btn" id="res-import-btn" type="button" data-i18n="res.import_btn">导入本地文件</button>
+              <button class="qz-btn primary" id="res-go-dl-btn" type="button" data-i18n="res.go_dl_btn">前往下载中心</button>
               <input type="file" id="res-file-input" hidden multiple accept=".smod,.hmod,.zip,.tar,.tar.gz,.tgz">
             </div>
           </div>
@@ -212,25 +220,25 @@
         <div class="qz-card qz-settings-card">
           <div class="qz-page-bar">
             <div class="qz-seg" id="opt-tabs">
-              <button class="qz-seg-btn active" data-opt-tab="video" type="button">画面</button>
-              <button class="qz-seg-btn" data-opt-tab="perf" type="button">性能</button>
-              <button class="qz-seg-btn" data-opt-tab="effects" type="button">特效与光影</button>
-              <button class="qz-seg-btn" data-opt-tab="extras" type="button">增强功能</button>
-              <button class="qz-seg-btn" data-opt-tab="shell" type="button">外观与触控</button>
+              <button class="qz-seg-btn active" data-opt-tab="video" type="button" data-i18n="opt.tab_video">画面</button>
+              <button class="qz-seg-btn" data-opt-tab="perf" type="button" data-i18n="opt.tab_perf">性能</button>
+              <button class="qz-seg-btn" data-opt-tab="effects" type="button" data-i18n="opt.tab_effects">特效与光影</button>
+              <button class="qz-seg-btn" data-opt-tab="extras" type="button" data-i18n="opt.tab_extras">增强功能</button>
+              <button class="qz-seg-btn" data-opt-tab="shell" type="button" data-i18n="opt.tab_shell">外观与语言</button>
             </div>
             <div class="qz-bar-actions">
-              <button class="qz-btn" id="opt-reload-btn" type="button">重新读取</button>
-              <button class="qz-btn primary" id="opt-save-btn" type="button">保存配置</button>
-              <button class="qz-btn danger" id="opt-wipe-all-btn" type="button">重置所有数据</button>
+              <button class="qz-btn" id="opt-reload-btn" type="button" data-i18n="opt.reload">重新读取</button>
+              <button class="qz-btn primary" id="opt-save-btn" type="button" data-i18n="opt.save">保存配置</button>
+              <button class="qz-btn danger" id="opt-wipe-all-btn" type="button" data-i18n="opt.wipe_all">重置所有数据</button>
             </div>
           </div>
 
           <div class="qz-preset-strip">
-            <span class="qz-muted">快捷预设：</span>
-            <button class="qz-chip" data-qz-preset="mobile_smooth" type="button">移动端流畅</button>
-            <button class="qz-chip" data-qz-preset="balanced" type="button">均衡</button>
-            <button class="qz-chip" data-qz-preset="quality" type="button">高画质</button>
-            <span class="qz-dirty-tag" id="opt-dirty-tag" style="display:none">未保存更改</span>
+            <span class="qz-muted" data-i18n="opt.preset_strip">快捷预设：</span>
+            <button class="qz-chip" data-qz-preset="mobile_smooth" type="button" data-i18n="preset.mobile_smooth">移动端流畅</button>
+            <button class="qz-chip" data-qz-preset="balanced" type="button" data-i18n="preset.balanced">均衡</button>
+            <button class="qz-chip" data-qz-preset="quality" type="button" data-i18n="preset.quality">高画质</button>
+            <span class="qz-dirty-tag" id="opt-dirty-tag" style="display:none" data-i18n="opt.dirty">未保存更改</span>
           </div>
 
           <!-- 动态渲染 4 个引擎配置分组 + 外观与触控分组 -->
@@ -239,8 +247,8 @@
           <div id="opt-pane-shell" class="qz-opt-grid" style="display:none">
             <div class="qz-opt-item full">
               <div class="qz-opt-label">
-                <span>界面主题</span>
-                <span class="qz-muted">即时切换，灵感源自 Quartz Launcher</span>
+                <span data-i18n="opt.theme_title">界面主题</span>
+                <span class="qz-muted" data-i18n="opt.theme_desc">即时切换，灵感源自 Quartz Launcher</span>
               </div>
               <div class="qz-theme-cards">
                 <button class="qz-theme-card" data-qz-theme="aurora" type="button"><b>极光 Aurora</b><span>深蓝紫霓虹玻璃</span></button>
@@ -251,8 +259,31 @@
             </div>
 
             <div class="qz-opt-item">
+              <label class="qz-opt-label" for="set-lang">
+                <span data-i18n="lang.label">界面与游戏语言</span>
+                <span class="qz-muted" data-i18n="lang.desc">实时切换启动器语言，并在启动时自动同步游戏内语言</span>
+              </label>
+              <select id="set-lang">
+                <option value="auto" data-i18n="lang.auto">自动（跟随浏览器）</option>
+                <option value="zh_cn">简体中文 (zh_cn)</option>
+                <option value="zh_tw">繁體中文 (zh_tw)</option>
+                <option value="en_us">English (en_us)</option>
+                <option value="ja_jp">日本語 (ja_jp)</option>
+                <option value="ko_kr">한국어 (ko_kr)</option>
+              </select>
+            </div>
+
+            <div class="qz-opt-item inline">
+              <div class="qz-opt-label">
+                <span data-i18n="lang.sync_label">自动同步游戏内语言</span>
+                <span class="qz-muted" data-i18n="lang.sync_desc">开启后，切换网页语言将同步写入 options.txt 的 lang 配置</span>
+              </div>
+              <button class="switch" id="set-sync-game-lang" type="button" role="switch" aria-checked="true" aria-label="自动同步游戏内语言"><i></i></button>
+            </div>
+
+            <div class="qz-opt-item">
               <label class="qz-opt-label" for="set-sens">
-                <span>触屏视角灵敏度</span>
+                <span data-i18n="opt.sens_title">触屏视角灵敏度</span>
                 <output id="set-sens-out">1.00</output>
               </label>
               <input type="range" id="set-sens" min="0.5" max="2" step="0.05" value="1">
@@ -260,38 +291,38 @@
 
             <div class="qz-opt-item">
               <label class="qz-opt-label" for="set-ctrl">
-                <span>触屏虚拟控件</span>
-                <span class="qz-muted">摇杆与按键显示策略</span>
+                <span data-i18n="opt.ctrl_title">触屏虚拟控件</span>
+                <span class="qz-muted" data-i18n="opt.ctrl_desc">摇杆与按键显示策略</span>
               </label>
               <select id="set-ctrl">
-                <option value="auto">自动（触屏设备显示）</option>
-                <option value="on">始终显示</option>
-                <option value="off">隐藏</option>
+                <option value="auto" data-i18n="opt.ctrl_auto">自动（触屏设备显示）</option>
+                <option value="on" data-i18n="opt.ctrl_on">始终显示</option>
+                <option value="off" data-i18n="opt.ctrl_off">隐藏</option>
               </select>
             </div>
 
             <div class="qz-opt-item inline">
               <div class="qz-opt-label">
-                <span>全屏显示</span>
-                <span class="qz-muted">浏览器全屏模式</span>
+                <span data-i18n="opt.fs_title">全屏显示</span>
+                <span class="qz-muted" data-i18n="opt.fs_desc">浏览器全屏模式</span>
               </div>
               <button class="switch" id="set-fs" type="button" role="switch" aria-checked="false" aria-label="全屏显示"><i></i></button>
             </div>
 
             <div class="qz-opt-item inline">
               <div class="qz-opt-label">
-                <span>恢复壳层默认设置</span>
-                <span class="qz-muted">重置灵敏度、触控与主题</span>
+                <span data-i18n="opt.reset_shell_title">恢复壳层默认设置</span>
+                <span class="qz-muted" data-i18n="opt.reset_shell_desc">重置灵敏度、触控、主题与语言</span>
               </div>
-              <button class="qz-btn" id="set-reset" type="button">恢复默认</button>
+              <button class="qz-btn" id="set-reset" type="button" data-i18n="opt.reset_shell_btn">恢复默认</button>
             </div>
 
             <div class="qz-opt-item inline">
               <div class="qz-opt-label">
-                <span style="color:#ff7b7b">重置所有本地数据</span>
-                <span class="qz-muted">彻底清空存档、已装模组/资源包、设置、缓存与 Service Worker 并刷新</span>
+                <span style="color:#ff7b7b" data-i18n="opt.wipe_title">重置所有本地数据</span>
+                <span class="qz-muted" data-i18n="opt.wipe_desc">彻底清空存档、已装模组/资源包、设置、缓存与 Service Worker 并刷新</span>
               </div>
-              <button class="qz-btn danger" id="set-wipe-all" type="button">重置所有数据</button>
+              <button class="qz-btn danger" id="set-wipe-all" type="button" data-i18n="opt.wipe_all">重置所有数据</button>
             </div>
           </div>
         </div>
@@ -301,10 +332,10 @@
       <section class="qz-page" id="qz-page-logs">
         <div class="qz-card qz-logs-card">
           <div class="qz-page-bar">
-            <span style="font-weight:700">引擎与壳层实时日志</span>
+            <span style="font-weight:700" data-i18n="logs.title">引擎与壳层实时日志</span>
             <div class="qz-bar-actions">
-              <button class="qz-btn" id="logs-copy-btn" type="button">复制日志</button>
-              <button class="qz-btn" id="logs-clear-btn" type="button">清空</button>
+              <button class="qz-btn" id="logs-copy-btn" type="button" data-i18n="logs.copy">复制日志</button>
+              <button class="qz-btn" id="logs-clear-btn" type="button" data-i18n="logs.clear">清空</button>
             </div>
           </div>
           <pre id="qz-log-mirror" class="qz-log-view"></pre>
@@ -317,7 +348,7 @@
           <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px">
             <div>
               <div style="font-size:20px;font-weight:800;letter-spacing:.2px">Quartz Sunrise 26.3 Web</div>
-              <div class="qz-muted" style="margin-top:4px">基于 Sunrise 26.3 (Rust) 引擎深度移植的浏览器原生 WebAssembly 版本 · 非 Mojang / Microsoft 官方产品</div>
+              <div class="qz-muted" style="margin-top:4px" data-i18n="about.sub">基于 Sunrise 26.3 (Rust) 引擎深度移植的浏览器原生 WebAssembly 版本 · 非 Mojang / Microsoft 官方产品</div>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap">
               <span class="qz-badge info">WebAssembly (WASM)</span>
@@ -347,17 +378,17 @@
 
           <div class="qz-opt-item" style="flex-direction:column;align-items:stretch;gap:10px">
             <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
-              <span style="font-weight:700">当前运行环境实时体检</span>
+              <span style="font-weight:700" data-i18n="about.env_title">当前运行环境实时体检</span>
               <div style="display:flex;gap:8px">
-                <button class="qz-btn sm" id="about-copy-env-btn" type="button">复制环境信息</button>
-                <button class="qz-btn sm danger" id="about-wipe-btn" type="button">重置所有数据（含 VFS）</button>
+                <button class="qz-btn sm" id="about-copy-env-btn" type="button" data-i18n="about.copy_env">复制环境信息</button>
+                <button class="qz-btn sm danger" id="about-wipe-btn" type="button" data-i18n="about.wipe_vfs">重置所有数据（含 VFS）</button>
               </div>
             </div>
             <div id="about-env-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:8px;font-size:12px"></div>
           </div>
 
           <div class="qz-opt-item" style="flex-direction:column;align-items:flex-start;gap:8px">
-            <div style="font-weight:700">已聚合模组与资源源</div>
+            <div style="font-weight:700" data-i18n="about.sources_title">已聚合模组与资源源</div>
             <div class="qz-muted" style="line-height:1.65">
               • <b>Sunrise 官方 v2 + AOT 叠加源</b>：合并上游 <code>sunrise-org/sunrise-mods</code> 与 <code>Gsjsjzhznsz/sunrise-aot-mods</code> 内置 AOT 模组。<br>
               • <b>Horizon 模组源</b>：<code>horizon-rust/horizon-mods</code>（支持 <code>.hmod</code> 资产与数据）。<br>
@@ -367,7 +398,7 @@
           </div>
 
           <div class="qz-opt-item" style="flex-direction:column;align-items:flex-start;gap:8px">
-            <div style="font-weight:700">项目仓库与开源致谢</div>
+            <div style="font-weight:700" data-i18n="about.repo_title">项目仓库与开源致谢</div>
             <div style="display:flex;flex-wrap:wrap;gap:8px">
               <a class="qz-btn sm" href="https://github.com/Gsjsjzhznsz/quartz-sunrise-26-3-web" target="_blank" rel="noopener">GitHub：quartz-sunrise-26-3-web</a>
               <a class="qz-btn sm" href="https://github.com/Gsjsjzhznsz/Rust-Minecraft-Launcher" target="_blank" rel="noopener">Quartz Launcher (Rust-Minecraft-Launcher)</a>
@@ -408,14 +439,14 @@
     <div class="qz-logo large" aria-hidden="true">
       <svg viewBox="0 0 24 24" fill="none"><path d="M12 2L21 7V17L12 22L3 17V7L12 2Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M12 22V12M21 7L12 12L3 7" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
     </div>
-    <h2 class="qz-boot-title">正在启动 Sunrise 26.3</h2>
+    <h2 class="qz-boot-title" data-i18n="boot.title">正在启动 Sunrise 26.3</h2>
     <div class="bar"><i id="pbar"></i></div>
-    <div class="msg" id="pmsg">正在初始化 WASM 引擎…</div>
-    <button id="retryBtn" class="qz-btn primary" type="button">重试</button>
+    <div class="msg" id="pmsg" data-i18n="boot.init">正在初始化 WASM 引擎…</div>
+    <button id="retryBtn" class="qz-btn primary" type="button" data-i18n="boot.retry">重试</button>
     <div class="boot-links">
-      <button id="bootLogBtn" class="link-btn" type="button">查看日志 ▾</button>
+      <button id="bootLogBtn" class="link-btn" type="button" data-i18n="boot.view_log">查看日志 ▾</button>
       <span class="sep">·</span>
-      <button id="bootSkipBtn" class="link-btn" type="button">返回主页 →</button>
+      <button id="bootSkipBtn" class="link-btn" type="button" data-i18n="boot.back_home">返回主页 →</button>
     </div>
   </div>
 </div>
@@ -423,11 +454,11 @@
 <!-- ══ 第 6 层：错误对话框 ══ -->
 <div id="dialog-layer">
   <div class="qz-modal" id="error-dialog">
-    <div class="qz-modal-head err"><span id="err-title">错误</span></div>
+    <div class="qz-modal-head err"><span id="err-title" data-i18n="err.title">错误</span></div>
     <pre id="err-detail"></pre>
     <div class="qz-modal-actions">
-      <button class="qz-btn primary" id="err-retry" type="button">刷新重试</button>
-      <button class="qz-btn" id="err-close" type="button">关闭</button>
+      <button class="qz-btn primary" id="err-retry" type="button" data-i18n="err.retry">刷新重试</button>
+      <button class="qz-btn" id="err-close" type="button" data-i18n="err.close">关闭</button>
     </div>
   </div>
 </div>
@@ -435,13 +466,14 @@
 <!-- ══ 第 7 层：浮动通知 ══ -->
 <div id="toast-container"></div>
 
+<script src="./i18n.js?v=bc31702f3e8c35af"></script>
 <script src="./audio.js?v=3012e883e0f46468"></script>
 <script src="./sr-input.js?v=8fe748f53fbe22f9"></script>
 <script type="importmap">
 { "imports": { "sr": "./sr-host.js?v=0d3c022d7a253e7d" } }
 </script>
-<script type="module" src="./main.js?v=207f72e32002b0e9"></script>
-<script type="module" src="./ui.js?v=77437d2ebd7ba234"></script>
-<script type="module" src="./market.js?v=3669dd583ff838d0"></script>
+<script type="module" src="./main.js?v=10840a2c912cd5c1"></script>
+<script type="module" src="./ui.js?v=f51aaaa445985789"></script>
+<script type="module" src="./market.js?v=48b739060b5d39a3"></script>
 </body>
 </html>

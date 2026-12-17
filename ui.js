@@ -643,12 +643,29 @@ function applySensitivity() {
   window.dispatchEvent(new CustomEvent('sr-sensitivity', { detail: { value: settings.sens } }));
 }
 
+const T = (k, vars) => (globalThis.SRI18n && typeof globalThis.SRI18n.t === 'function')
+  ? globalThis.SRI18n.t(k, vars)
+  : k;
+
+function syncLangUi() {
+  const I = globalThis.SRI18n;
+  if (!I) return;
+  const setting = I.getSetting();
+  const railSel = $('rail-lang-select');
+  const setSel = $('set-lang');
+  const syncSw = $('set-sync-game-lang');
+  if (railSel) railSel.value = setting;
+  if (setSel) setSel.value = setting;
+  if (syncSw) syncSw.setAttribute('aria-checked', String(I.getSyncGameLang()));
+}
+
 function syncSettingsUi() {
   const sens = $('set-sens'), sensOut = $('set-sens-out');
   const ctrl = $('set-ctrl');
   if (sens) sens.value = String(settings.sens);
   if (sensOut) sensOut.textContent = settings.sens.toFixed(2);
   if (ctrl) ctrl.value = settings.ctrl;
+  syncLangUi();
   syncFullscreenUi();
   applyCtrlVisibility();
 }
@@ -696,10 +713,35 @@ function bindShellSettings() {
     settings = { ...DEFAULTS };
     saveSettings();
     applyTheme('aurora');
+    if (globalThis.SRI18n) {
+      globalThis.SRI18n.setSyncGameLang(true);
+      globalThis.SRI18n.setLang('auto');
+    }
     if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
     syncSettingsUi();
     applySensitivity();
     toastImpl('已恢复壳层默认设置');
+  });
+
+  const onLangSelect = (val) => {
+    const I = globalThis.SRI18n;
+    if (!I) return;
+    const resolved = I.setLang(val);
+    const label = I.getLocaleMeta(resolved).label;
+    syncLangUi();
+    toastImpl(I.getSyncGameLang()
+      ? T('lang.synced_hint', { lang: label })
+      : T('lang.switched', { lang: label }));
+  };
+  $('rail-lang-select')?.addEventListener('change', (e) => onLangSelect(e.target.value));
+  $('set-lang')?.addEventListener('change', (e) => onLangSelect(e.target.value));
+  $('set-sync-game-lang')?.addEventListener('click', () => {
+    const I = globalThis.SRI18n;
+    if (!I) return;
+    const next = !I.getSyncGameLang();
+    I.setSyncGameLang(next);
+    syncLangUi();
+    toastImpl(next ? T('lang.sync_label') + ': ON' : T('lang.sync_label') + ': OFF');
   });
 
   document.querySelectorAll('[data-qz-theme]').forEach((btn) => {
@@ -928,24 +970,89 @@ async function parseModsEnabledMap() {
   return map;
 }
 
-async function resolveModId(group) {
+const modMetaCache = new Map();
+
+function readTomlField(bytes, key) {
+  try {
+    const text = new TextDecoder().decode(bytes);
+    const re = new RegExp('^\\s*' + key + '\\s*=\\s*["\']([^"\'\\r\\n]+)["\']', 'm');
+    const m = text.match(re);
+    return m ? m[1].trim() : '';
+  } catch { return ''; }
+}
+
+async function resolveModMeta(group) {
   const primary = group.smod || group.hmod;
-  if (!primary) return group.stem;
-  if (modIdCache.has(primary)) return modIdCache.get(primary);
+  if (!primary) return { id: group.stem, name: group.stem, description: '', hasWasm: false };
+  if (modMetaCache.has(primary)) return modMetaCache.get(primary);
   const F = globalThis.SRFiles;
+  const meta = { id: group.stem, name: group.stem, description: '', hasWasm: false };
   try {
     const bytes = await F.read(F.dirs.mods + primary);
-    if (bytes && typeof F.readZipEntries === 'function' && typeof F.readTomlId === 'function') {
+    if (bytes && typeof F.readZipEntries === 'function') {
       const entries = await F.readZipEntries(bytes);
+      meta.hasWasm = entries.some((e) => e.name && e.name.toLowerCase().endsWith('.wasm'));
       const manifest = entries.find((e) => e.name === 'sunrise-mod.toml' || e.name === 'horizon-mod.toml');
       if (manifest) {
-        const id = F.readTomlId(manifest.data);
-        if (id) { modIdCache.set(primary, id); return id; }
+        const id = typeof F.readTomlId === 'function' ? F.readTomlId(manifest.data) : readTomlField(manifest.data, 'id');
+        const name = readTomlField(manifest.data, 'name');
+        const desc = readTomlField(manifest.data, 'description');
+        if (id) meta.id = id;
+        if (name) meta.name = name;
+        if (desc) meta.description = desc;
       }
     }
   } catch {}
-  modIdCache.set(primary, group.stem);
-  return group.stem;
+  modIdCache.set(primary, meta.id);
+  modMetaCache.set(primary, meta);
+  return meta;
+}
+
+async function resolveModId(group) {
+  const m = await resolveModMeta(group);
+  return m.id;
+}
+
+function createResTranslateBtn(nameEl, descEl, origName, origDesc) {
+  const btn = document.createElement('button');
+  btn.className = 'qz-btn sm';
+  btn.type = 'button';
+  btn.textContent = T('tr.btn');
+  let translated = false;
+  btn.addEventListener('click', async () => {
+    const I = globalThis.SRI18n;
+    if (!I || typeof I.translateText !== 'function') return;
+    if (translated) {
+      nameEl.textContent = origName;
+      if (descEl) descEl.textContent = origDesc;
+      translated = false;
+      btn.textContent = T('tr.btn');
+      btn.classList.remove('active');
+      return;
+    }
+    btn.disabled = true;
+    btn.textContent = T('tr.loading');
+    try {
+      const cleanName = origName.replace(/\.(zip|smod|hmod)$/i, '').replace(/[_-]+/g, ' ');
+      const [tName, tDesc] = await Promise.all([
+        I.translateText(cleanName),
+        origDesc ? I.translateText(origDesc) : Promise.resolve(''),
+      ]);
+      if (tName || tDesc) {
+        if (tName) nameEl.textContent = tName;
+        if (descEl && tDesc) descEl.textContent = tDesc;
+        translated = true;
+        btn.textContent = T('tr.orig');
+        btn.classList.add('active');
+      } else {
+        toastImpl(T('tr.failed'));
+        btn.textContent = T('tr.btn');
+      }
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  return btn;
 }
 
 async function refreshResources() {
@@ -956,12 +1063,12 @@ async function refreshResources() {
 
   const tab = state.resTab;
   if (hintEl) {
-    if (tab === 'mods') hintEl.textContent = '已装模组持久化于 sunrise-mods/ 与 sunrise-mods.txt，支持 .smod 与 .hmod 同时加载与单独启停；修改后下次启动生效。';
-    else if (tab === 'resourcepacks') hintEl.textContent = '已装资源包持久化于 resourcepacks/，进入游戏后可在「选项 → 资源包」中调整加载顺序。';
-    else hintEl.textContent = '已装光影包持久化于 shaderpacks/，点击「设为当前光影」将直接写入 sunrise-graphics.txt。';
+    if (tab === 'mods') hintEl.textContent = T('res.hint_mods');
+    else if (tab === 'resourcepacks') hintEl.textContent = T('res.hint_packs');
+    else hintEl.textContent = T('res.hint_shaders');
   }
 
-  listEl.innerHTML = '<div class="qz-muted" style="padding:18px;text-align:center">正在读取本地文件…</div>';
+  listEl.innerHTML = `<div class="qz-muted" style="padding:18px;text-align:center">${T('res.loading')}</div>`;
 
   try {
     if (tab === 'mods') {
@@ -971,22 +1078,37 @@ async function refreshResources() {
       ]);
       const groups = groupModFiles(modFiles);
       if (!groups.length) {
-        listEl.innerHTML = '<div class="qz-muted" style="padding:26px;text-align:center">尚未安装任何模组，可前往「下载中心」一键安装或点击右上角导入本地 .smod / .hmod 文件。</div>';
+        listEl.innerHTML = `<div class="qz-muted" style="padding:26px;text-align:center">${T('res.empty_mods')}</div>`;
         return;
       }
       listEl.innerHTML = '';
       for (const g of groups) {
-        const modId = await resolveModId(g);
+        const meta = await resolveModMeta(g);
+        const modId = meta.id;
         const enabled = enabledMap.has(modId) ? enabledMap.get(modId) : true;
+        const hp = globalThis.SRI18n && globalThis.SRI18n.detectHalfPack
+          ? globalThis.SRI18n.detectHalfPack(meta)
+          : null;
 
         const row = document.createElement('div');
-        row.className = 'qz-res-row';
+        row.className = 'qz-res-row' + (hp ? ' mk-card-warn' : '');
 
         const info = document.createElement('div');
         info.className = 'qz-res-info';
+        const displayName = meta.name && meta.name !== g.stem ? `${meta.name} (${g.stem})` : g.stem;
         const nameEl = document.createElement('div');
         nameEl.className = 'qz-res-name';
-        nameEl.textContent = g.stem;
+        nameEl.textContent = displayName;
+
+        let descEl = null;
+        if (meta.description) {
+          descEl = document.createElement('div');
+          descEl.className = 'qz-muted';
+          descEl.style.fontSize = '12px';
+          descEl.style.marginTop = '2px';
+          descEl.textContent = meta.description;
+        }
+
         const badges = document.createElement('div');
         badges.className = 'qz-badges';
         badges.style.marginTop = '4px';
@@ -1006,6 +1128,13 @@ async function refreshResources() {
         idTag.className = 'qz-badge dim';
         idTag.textContent = `ID: ${modId}`;
         badges.appendChild(idTag);
+        if (hp) {
+          const hb = document.createElement('span');
+          hb.className = 'qz-badge warn';
+          hb.textContent = T('hp.res_warn');
+          hb.title = T('hp.detail_body');
+          badges.appendChild(hb);
+        }
         const wm = globalThis.SunriseWasmMods;
         const linked = wm && wm.get ? wm.get(modId) : null;
         const wmErrs = wm && wm.errors ? wm.errors() : {};
@@ -1013,8 +1142,8 @@ async function refreshResources() {
           const wb = document.createElement('span');
           wb.className = linked.poisoned ? 'qz-badge warn' : 'qz-badge ok';
           wb.textContent = linked.poisoned
-            ? 'WASM 已隔离'
-            : `WASM 已链接 (ABI v${linked.abiVersion || 1} · ${linked.hooks.length} 钩子)`;
+            ? T('res.wasm_isolated')
+            : T('res.wasm_linked', { abi: linked.abiVersion || 1, hooks: linked.hooks.length });
           wb.title = linked.poisoned
             ? (linked.lastError || '运行异常已隔离')
             : `格式: ${linked.abiKind} | 布局: ${linked.layoutHash || '-'} | 钩子: ${linked.hooks.join(', ') || '无'}`;
@@ -1022,14 +1151,18 @@ async function refreshResources() {
         } else if (wmErrs[modId]) {
           const wb = document.createElement('span');
           wb.className = 'qz-badge warn';
-          wb.textContent = 'WASM 链接失败';
+          wb.textContent = T('res.wasm_failed');
           wb.title = wmErrs[modId];
           badges.appendChild(wb);
         }
-        info.append(nameEl, badges);
+        info.append(nameEl);
+        if (descEl) info.append(descEl);
+        info.append(badges);
 
         const ops = document.createElement('div');
         ops.className = 'qz-res-ops';
+
+        const trBtn = createResTranslateBtn(nameEl, descEl, displayName, meta.description || '');
 
         const sw = document.createElement('button');
         sw.className = 'switch';
@@ -1042,22 +1175,22 @@ async function refreshResources() {
           const next = sw.getAttribute('aria-checked') !== 'true';
           sw.setAttribute('aria-checked', String(next));
           await F.setModEnabled(modId, next);
-          toastImpl(`${g.stem} 已${next ? '启用' : '停用'}（下次启动生效）`);
+          toastImpl(`${g.stem} ${next ? 'ON' : 'OFF'}`);
         });
 
         const del = document.createElement('button');
         del.className = 'qz-btn';
         del.type = 'button';
-        del.textContent = '删除';
+        del.textContent = T('res.delete');
         del.addEventListener('click', async () => {
           if (g.smod) await F.remove(F.dirs.mods + g.smod);
           if (g.hmod) await F.remove(F.dirs.mods + g.hmod);
           await F.disable(modId);
-          toastImpl(`已删除模组 ${g.stem}`);
+          toastImpl(`${T('res.delete')}: ${g.stem}`);
           window.dispatchEvent(new CustomEvent('sr-files-changed'));
         });
 
-        ops.append(sw, del);
+        ops.append(trBtn, sw, del);
         row.append(info, ops);
         listEl.appendChild(row);
       }
@@ -1068,8 +1201,8 @@ async function refreshResources() {
     const rawFiles = await F.list(dir).catch(() => []);
     const entries = groupTopLevel(rawFiles);
     if (!entries.length) {
-      const label = tab === 'resourcepacks' ? '资源包' : '光影包';
-      listEl.innerHTML = `<div class="qz-muted" style="padding:26px;text-align:center">尚未安装任何${label}，可前往「下载中心」浏览 Modrinth ${label}，或点击右上角导入本地 .zip。</div>`;
+      const msg = tab === 'resourcepacks' ? T('res.empty_packs') : T('res.empty_shaders');
+      listEl.innerHTML = `<div class="qz-muted" style="padding:26px;text-align:center">${msg}</div>`;
       return;
     }
 
@@ -1089,14 +1222,14 @@ async function refreshResources() {
       badges.style.marginTop = '4px';
       const typeB = document.createElement('span');
       typeB.className = 'qz-badge info';
-      typeB.textContent = isDir ? '文件夹包' : '.zip';
+      typeB.textContent = isDir ? T('res.folder_pack') : '.zip';
       badges.appendChild(typeB);
 
       const isPicked = tab === 'shaderpacks' && engineOpts.pickedShaderPack === name;
       if (isPicked) {
         const actB = document.createElement('span');
         actB.className = 'qz-badge ok';
-        actB.textContent = '当前光影';
+        actB.textContent = T('res.current_shader');
         badges.appendChild(actB);
       }
       info.append(nameEl, badges);
@@ -1104,16 +1237,19 @@ async function refreshResources() {
       const ops = document.createElement('div');
       ops.className = 'qz-res-ops';
 
+      const trBtn = createResTranslateBtn(nameEl, null, name, '');
+      ops.appendChild(trBtn);
+
       if (tab === 'shaderpacks') {
         const pickBtn = document.createElement('button');
         pickBtn.className = isPicked ? 'qz-btn' : 'qz-btn primary';
         pickBtn.type = 'button';
-        pickBtn.textContent = isPicked ? '取消光影' : '设为当前光影';
+        pickBtn.textContent = isPicked ? T('res.unset_shader') : T('res.set_shader');
         pickBtn.addEventListener('click', async () => {
           engineOpts.pickedShaderPack = isPicked ? '' : name;
           engineOpts = await saveSunriseOptions(engineOpts);
           updateHomeOptionSummary();
-          toastImpl(isPicked ? '已关闭光影包' : `已启用光影：${name}`);
+          toastImpl(isPicked ? T('res.unset_shader') : `${T('res.current_shader')}: ${name}`);
           refreshResources();
         });
         ops.appendChild(pickBtn);
@@ -1122,7 +1258,7 @@ async function refreshResources() {
       const del = document.createElement('button');
       del.className = 'qz-btn';
       del.type = 'button';
-      del.textContent = '删除';
+      del.textContent = T('res.delete');
       del.addEventListener('click', async () => {
         if (isDir) await F.removePrefix(dir + name + '/');
         else await F.remove(dir + name);
@@ -1572,6 +1708,12 @@ function init() {
 init();
 
 window.addEventListener('sr-wasm-mods-ready', () => { if (state.resTab === 'mods') refreshResources(); });
+window.addEventListener('sr-lang-change', () => {
+  syncLangUi();
+  syncLaunchButton();
+  if (state.activePage === 'resources') refreshResources();
+  if (state.activePage === 'about') renderAboutEnv();
+});
 
 
 function renderAboutEnv() {

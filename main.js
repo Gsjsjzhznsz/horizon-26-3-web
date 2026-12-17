@@ -1462,24 +1462,47 @@ async function boot() {
       g.sr_seed_free(tp, tar.length);
     }
 
-    // 中文默认：转储里没有 options.txt（用户从未在游戏里动过设置）时播种
-    // lang:zh_cn 默认语言——引擎内置的 sunrise.* 中文与 boot.tar 里的 vanilla
-    // zh_cn.json 随之生效（settings.rs 从 options.txt 的 lang 键读语言）。
-    // 用户在游戏里改过设置后 options.txt 会进转储：这里就不再播种，尊重选择。
+    // 多语言自动同步：优先遵循网页启动器语言设置（默认自动检测浏览器语言），
+    // 无 options.txt 时播种 lang:<code>；若已存在 options.txt 且开启“自动同步游戏语言”，
+    // 则自动同步更新其中的 lang: 行，确保切换网页语言后游戏内语言同步切换。
     {
-      let hasOptions = false;
+      const mcLang = (globalThis.SRI18n && typeof globalThis.SRI18n.getMcLang === 'function')
+        ? globalThis.SRI18n.getMcLang()
+        : 'zh_cn';
+      const syncGameLang = (globalThis.SRI18n && typeof globalThis.SRI18n.getSyncGameLang === 'function')
+        ? globalThis.SRI18n.getSyncGameLang()
+        : true;
+      let savedOpt = null;
       if (save && save.byteLength > 16) {
-        try { hasOptions = parseDump(save).some((f) => f.path.endsWith('options.txt')); }
-        catch { /* 转储异常按无处理 */ }
+        try {
+          const allFiles = parseDump(save);
+          savedOpt = allFiles.find((f) => f.path === '/tmp/sunrise/options.txt' || (f.path && f.path.endsWith('/options.txt'))) || null;
+        } catch { /* 转储异常按无处理 */ }
       }
-      if (!hasOptions) {
-        const b = enc.encode('lang:zh_cn\n');
+      if (!savedOpt) {
+        const b = enc.encode(`lang:${mcLang}\n`);
         const p = seedStr(g, '/tmp/sunrise/options.txt');
         const d = writeScratch(g, b);
         g.sr_vfs_seed_file(p.p, p.n, d, b.length);
         g.sr_seed_free(d, b.length);
         g.sr_seed_free(p.p, p.n);
-        logLine('[壳] 默认语言 zh_cn（options.txt 播种）');
+        logLine(`[壳] 默认语言 ${mcLang}（options.txt 播种）`);
+      } else if (syncGameLang && savedOpt.data) {
+        const dec = new TextDecoder();
+        const curText = dec.decode(savedOpt.data);
+        const curMatch = curText.match(/^lang:([^\r\n]*)/m);
+        if (!curMatch || curMatch[1].trim() !== mcLang) {
+          const nextText = curMatch
+            ? curText.replace(/^lang:[^\r\n]*/m, `lang:${mcLang}`)
+            : `${curText.replace(/\s*$/, '')}\nlang:${mcLang}\n`;
+          const b = enc.encode(nextText);
+          const p = seedStr(g, '/tmp/sunrise/options.txt');
+          const d = writeScratch(g, b);
+          g.sr_vfs_seed_file(p.p, p.n, d, b.length);
+          g.sr_seed_free(d, b.length);
+          g.sr_seed_free(p.p, p.n);
+          logLine(`[壳] 已自动同步游戏语言 → ${mcLang}（options.txt）`);
+        }
       }
     }
 
@@ -2262,7 +2285,7 @@ default_enabled = false
         // 崩溃取证：让引擎 panic 打出 wasm 符号回溯（定位 corruption 来源）。
         ['RUST_BACKTRACE', 'full'],  // r19: 完整 backtrace 定位 from_utf16 的真实调用者
         ['HOME', '/home/player'],
-        ['LANG', 'zh_CN.UTF-8'],
+        ['LANG', (globalThis.SRI18n && typeof globalThis.SRI18n.getPosixLang === 'function') ? globalThis.SRI18n.getPosixLang() : 'zh_CN.UTF-8'],
         ['TZ', Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'],
       ];
       if (gfxBackend === 'webgl2') envs.push(['WGPU_BACKEND', 'gl']);

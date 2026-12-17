@@ -85,6 +85,125 @@
   let sortMode = 'downloads';
   let mcVerFilter = 'all';
   let detailItem = null;
+  let hideHalfPacks = false;
+  let pageTranslated = false;
+  let pageTranslating = false;
+  const translatedUids = new Set();
+  const translatingUids = new Set();
+  let lastShellIsModal = false;
+
+  const T = (k, vars) => (globalThis.SRI18n && typeof globalThis.SRI18n.t === 'function')
+    ? globalThis.SRI18n.t(k, vars)
+    : k;
+
+  const detectHalfPack = (item) => (globalThis.SRI18n && typeof globalThis.SRI18n.detectHalfPack === 'function')
+    ? globalThis.SRI18n.detectHalfPack(item)
+    : null;
+
+  function getItemDisplayText(item) {
+    const I = globalThis.SRI18n;
+    const isTr = translatedUids.has(item.uid) && I;
+    if (!isTr) return { title: item.title, desc: item.description || T('mk.no_desc'), translated: false };
+    const trTitle = I.getCachedTranslation(item.title) || item.title;
+    const trDesc = item.description ? (I.getCachedTranslation(item.description) || item.description) : T('mk.no_desc');
+    return { title: trTitle, desc: trDesc, translated: true };
+  }
+
+  async function toggleTranslateItem(item) {
+    const I = globalThis.SRI18n;
+    if (!I || typeof I.translateText !== 'function') return;
+    if (translatedUids.has(item.uid)) {
+      translatedUids.delete(item.uid);
+      renderBody();
+      return;
+    }
+    if (translatingUids.has(item.uid)) return;
+    translatingUids.add(item.uid);
+    renderBody();
+    try {
+      const [tTitle, tDesc] = await Promise.all([
+        I.translateText(item.title),
+        item.description ? I.translateText(item.description) : Promise.resolve(''),
+      ]);
+      if (tTitle || tDesc) {
+        translatedUids.add(item.uid);
+      } else {
+        toast(T('tr.failed'));
+      }
+    } finally {
+      translatingUids.delete(item.uid);
+      renderBody();
+    }
+  }
+
+  async function toggleTranslatePage() {
+    const I = globalThis.SRI18n;
+    if (!I || typeof I.translateText !== 'function' || pageTranslating) return;
+    const items = detailItem ? [detailItem] : getFilteredItems().slice(0, 40);
+    if (!items.length) return;
+    if (pageTranslated) {
+      for (const it of items) translatedUids.delete(it.uid);
+      pageTranslated = false;
+      updatePageTrBtn();
+      renderBody();
+      return;
+    }
+    pageTranslating = true;
+    let done = 0;
+    const total = items.length;
+    updatePageTrBtn(done, total);
+    const queue = items.slice();
+    const workers = Array.from({ length: Math.min(4, queue.length) }, async () => {
+      while (queue.length) {
+        const it = queue.shift();
+        if (!it) break;
+        try {
+          const [tTitle, tDesc] = await Promise.all([
+            I.translateText(it.title),
+            it.description ? I.translateText(it.description) : Promise.resolve(''),
+          ]);
+          if (tTitle || tDesc) translatedUids.add(it.uid);
+        } catch {}
+        done++;
+        updatePageTrBtn(done, total);
+      }
+    });
+    await Promise.all(workers);
+    pageTranslating = false;
+    pageTranslated = true;
+    updatePageTrBtn();
+    renderBody();
+  }
+
+  function updatePageTrBtn(done, total) {
+    const btn = rootEl && rootEl.querySelector('#mk-tr-page');
+    if (!btn) return;
+    if (pageTranslating) {
+      btn.disabled = true;
+      btn.textContent = T('tr.page_busy', { done: done || 0, total: total || 0 });
+    } else {
+      btn.disabled = false;
+      btn.textContent = pageTranslated ? T('tr.page_orig') : T('tr.page_btn');
+      btn.classList.toggle('active', pageTranslated);
+    }
+  }
+
+  function jumpToAlternative(alt) {
+    if (!alt) return;
+    detailItem = null;
+    activeTab = 'mods';
+    modPlatform = alt.source || 'all';
+    searchQuery = alt.id || '';
+    const searchEl = rootEl && rootEl.querySelector('#mk-search');
+    if (searchEl) searchEl.value = searchQuery;
+    rootEl?.querySelectorAll('[data-mk-plat]').forEach((x) => {
+      x.classList.toggle('active', x.dataset.mkPlat === modPlatform);
+    });
+    const list = getFilteredItems();
+    const exact = list.find((x) => x.id.toLowerCase() === String(alt.id).toLowerCase());
+    if (exact) openDetail(exact);
+    else renderBody();
+  }
   let rootEl = null;
   let overlayEl = null;
   let mounted = false;
@@ -571,6 +690,12 @@
   async function installModVersion(item, ver) {
     const F = globalThis.SRFiles;
     if (!F) { toast('文件系统尚未就绪'); return; }
+    const hp = detectHalfPack(item);
+    if (hp) {
+      const altLine = hp.alternative ? T('hp.confirm_alt', { alt: hp.alternative.label }) : '';
+      const ok = window.confirm(T('hp.confirm', { title: item.title, altLine }));
+      if (!ok) return;
+    }
     if (item.isAot && (!ver || !ver.urls?.length)) {
       await F.enable(item.id);
       await refreshInstalled();
@@ -697,6 +822,9 @@
     if (modFilter === 'installable') {
       all = all.filter((x) => x.installable && x.rawKind !== 'native-mod');
     }
+    if (hideHalfPacks) {
+      all = all.filter((x) => !detectHalfPack(x));
+    }
     if (sortMode === 'downloads') all.sort((a, b) => (b.downloads || 0) - (a.downloads || 0));
     else if (sortMode === 'name') all.sort((a, b) => a.title.localeCompare(b.title));
     return all;
@@ -731,7 +859,7 @@
     if (!items.length) {
       body.className = 'mk-detail';
       body.innerHTML = `<div class="qz-muted" style="padding:28px;text-align:center">${
-        activeTab === 'favorites' ? '还没有收藏任何项目，点击卡片上的“收藏”即可加入。' : '暂无匹配项目，可尝试更换搜索词或点击“刷新”。'
+        activeTab === 'favorites' ? esc(T('mk.empty_fav')) : esc(T('mk.empty'))
       }</div>`;
       return;
     }
@@ -741,21 +869,26 @@
       const installed = it.kind === 'mod' && isModInstalled(it.id);
       const srcCls = it.source === 'nclr' ? 'purple' : (it.source === 'horizon' ? 'info' : (it.source === 'modrinth' ? 'ok' : 'warn'));
       const favActive = isFav(it.uid);
+      const hp = it.kind === 'mod' ? detectHalfPack(it) : null;
+      const disp = getItemDisplayText(it);
+      const isTrLoading = translatingUids.has(it.uid);
       return `
-        <article class="mk-card" data-uid="${esc(it.uid)}">
+        <article class="mk-card${hp ? ' mk-card-warn' : ''}" data-uid="${esc(it.uid)}">
           ${it.icon ? `<img class="mk-icon" src="${esc(it.icon)}" crossorigin="anonymous" referrerpolicy="no-referrer" loading="lazy" alt="" onerror="window.__mkImgErr(this)">` : `<div class="mk-icon"></div>`}
           <div class="mk-card-body">
-            <div class="mk-card-title" title="${esc(it.title)}">${esc(it.title)}</div>
-            <div class="mk-card-desc">${esc(it.description || '暂无简介')}</div>
+            <div class="mk-card-title" title="${esc(it.title)}">${esc(disp.title)}</div>
+            <div class="mk-card-desc">${esc(disp.desc)}</div>
             <div class="mk-card-meta">
               <span class="qz-badge ${srcCls}">${esc(it.sourceLabel)}</span>
               <span class="qz-badge dim">${esc(it.format)}</span>
+              ${hp ? `<span class="qz-badge warn" title="${esc(T('hp.detail_body'))}">${esc(T('hp.badge'))}</span>` : ''}
               ${it.downloads ? `<span class="qz-muted">↓ ${fmtNum(it.downloads)}</span>` : ''}
-              ${installed ? `<span class="qz-badge ok">已装</span>` : ''}
+              ${installed ? `<span class="qz-badge ok">${esc(T('mk.installed'))}</span>` : ''}
             </div>
             <div class="mk-card-actions">
-              <button class="qz-btn sm primary" data-mk-open="${esc(it.uid)}" type="button">${it.source === 'modrinth' ? '选择版本' : (installed ? '管理/重装' : '查看与安装')}</button>
-              <button class="qz-btn sm" data-mk-fav="${esc(it.uid)}" type="button">${favActive ? '★ 已收藏' : '☆ 收藏'}</button>
+              <button class="qz-btn sm primary" data-mk-open="${esc(it.uid)}" type="button">${esc(it.source === 'modrinth' ? T('mk.choose_ver') : (installed ? T('mk.manage_reinstall') : T('mk.view_install')))}</button>
+              <button class="qz-btn sm" data-mk-fav="${esc(it.uid)}" type="button">${esc(favActive ? T('mk.faved') : T('mk.fav'))}</button>
+              <button class="qz-btn sm${disp.translated ? ' active' : ''}" data-mk-tr="${esc(it.uid)}" type="button" ${isTrLoading ? 'disabled' : ''}>${esc(isTrLoading ? T('tr.loading') : (disp.translated ? T('tr.orig') : T('tr.btn')))}</button>
             </div>
           </div>
         </article>`;
@@ -774,16 +907,25 @@
         if (it) toggleFav(it);
       });
     });
+    body.querySelectorAll('[data-mk-tr]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const it = map.get(btn.dataset.mkTr);
+        if (it) toggleTranslateItem(it);
+      });
+    });
   }
 
   function renderDetail(body, item) {
     body.className = 'mk-detail';
+    const hp = item.kind === 'mod' ? detectHalfPack(item) : null;
+    const disp = getItemDisplayText(item);
+    const isTrLoading = translatingUids.has(item.uid);
     let versHtml = '';
     if (item.source === 'modrinth') {
       if (item.loadingVersions) {
-        versHtml = `<div class="qz-muted">正在加载 Modrinth 版本列表…</div>`;
+        versHtml = `<div class="qz-muted">${esc(T('mk.loading_vers'))}</div>`;
       } else if (!item.mrVersions?.length) {
-        versHtml = `<div class="qz-muted">未找到可用版本。</div>`;
+        versHtml = `<div class="qz-muted">${esc(T('mk.no_vers'))}</div>`;
       } else {
         versHtml = item.mrVersions.map((v, idx) => {
           const f = (v.files || []).find((x) => x.primary) || (v.files || [])[0];
@@ -793,7 +935,7 @@
                 <div style="font-weight:700">${esc(v.name || v.version_number)}</div>
                 <div class="qz-muted">MC ${(v.game_versions || []).slice(0, 4).join(', ')} · ${f ? fmtBytes(f.size) : ''}</div>
               </div>
-              <button class="qz-btn sm primary" data-mr-inst="${idx}" type="button">安装</button>
+              <button class="qz-btn sm primary" data-mr-inst="${idx}" type="button">${esc(T('mk.install'))}</button>
             </div>`;
         }).join('');
       }
@@ -802,11 +944,11 @@
       if (!vers.length && item.isAot) {
         versHtml = `
           <div class="mk-ver-row">
-            <div><div style="font-weight:700">AOT 内置模组（已编入 WASM）</div><div class="qz-muted">点击启用后将在下次启动时加载</div></div>
-            <button class="qz-btn sm primary" data-mod-inst="aot" type="button">一键启用</button>
+            <div><div style="font-weight:700">${esc(T('mk.aot_title'))}</div><div class="qz-muted">${esc(T('mk.aot_desc'))}</div></div>
+            <button class="qz-btn sm primary" data-mod-inst="aot" type="button">${esc(T('mk.enable_aot'))}</button>
           </div>`;
       } else if (!vers.length) {
-        versHtml = `<div class="qz-muted">该模组暂无可直接下载的归档（可能为原生源码模组）。</div>`;
+        versHtml = `<div class="qz-muted">${esc(T('mk.no_archive'))}</div>`;
       } else {
         versHtml = vers.map((v, idx) => `
           <div class="mk-ver-row">
@@ -814,32 +956,51 @@
               <div style="font-weight:700">${esc(v.version)} · <span class="qz-muted">${esc(v.filename)}</span></div>
               <div class="qz-muted">${v.size ? fmtBytes(v.size) : ''} ${v.date ? '· ' + esc(v.date.slice(0, 10)) : ''}</div>
             </div>
-            <button class="qz-btn sm primary" data-mod-inst="${idx}" type="button">下载并安装</button>
+            <button class="qz-btn sm primary" data-mod-inst="${idx}" type="button">${esc(T('mk.dl_install'))}</button>
           </div>`).join('');
       }
     }
+
+    const hpBanner = hp ? `
+      <div class="mk-warn-banner">
+        <div style="font-weight:700;color:#ffd27d">⚠ ${esc(T('hp.detail_title'))}</div>
+        <div class="qz-muted" style="margin-top:4px;line-height:1.55">${esc(T('hp.detail_body'))}</div>
+        ${hp.alternative ? `
+          <div style="margin-top:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <span style="font-size:12px;color:#b8f3c6">${esc(T('hp.alt_hint', { alt: hp.alternative.label }))}</span>
+            <button class="qz-btn sm primary" id="mk-hp-alt" type="button">${esc(T('hp.alt_jump', { alt: hp.alternative.id }))}</button>
+          </div>` : ''}
+      </div>` : '';
 
     const galleryHtml = (item.gallery || []).length
       ? `<div class="mk-gallery">${item.gallery.slice(0, 6).map((u) => `<img src="${esc(typeof u === 'string' ? u : u.url)}" crossorigin="anonymous" referrerpolicy="no-referrer" loading="lazy" alt="" onerror="window.__mkImgErr(this)">`).join('')}</div>`
       : '';
 
     body.innerHTML = `
-      <div><button class="qz-btn sm" id="mk-back" type="button">← 返回列表</button></div>
+      <div><button class="qz-btn sm" id="mk-back" type="button">${esc(T('mk.back'))}</button></div>
+      ${hpBanner}
       <div class="mk-detail-head">
         ${item.icon ? `<img class="mk-icon" style="width:64px;height:64px" src="${esc(item.icon)}" crossorigin="anonymous" referrerpolicy="no-referrer" alt="" onerror="window.__mkImgErr(this)">` : ''}
         <div style="flex:1;min-width:200px">
-          <div style="font-size:18px;font-weight:800">${esc(item.title)}</div>
-          <div class="qz-muted">${esc(item.author ? '作者：' + item.author + ' · ' : '')}${esc(item.sourceLabel)} · ${esc(item.format)}</div>
-          <p style="margin:6px 0 0;font-size:13px;color:var(--text-dim)">${esc(item.description || '')}</p>
+          <div style="font-size:18px;font-weight:800">${esc(disp.title)}</div>
+          <div class="qz-muted">${esc(item.author ? T('mk.author') + item.author + ' · ' : '')}${esc(item.sourceLabel)} · ${esc(item.format)}</div>
+          <p style="margin:6px 0 0;font-size:13px;color:var(--text-dim)">${esc(disp.desc)}</p>
         </div>
-        <button class="qz-btn sm" id="mk-detail-fav" type="button">${isFav(item.uid) ? '★ 已收藏' : '☆ 收藏'}</button>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:flex-start">
+          <button class="qz-btn sm${disp.translated ? ' active' : ''}" id="mk-detail-tr" type="button" ${isTrLoading ? 'disabled' : ''}>${esc(isTrLoading ? T('tr.loading') : (disp.translated ? T('tr.orig') : T('tr.btn')))}</button>
+          <button class="qz-btn sm" id="mk-detail-fav" type="button">${esc(isFav(item.uid) ? T('mk.faved') : T('mk.fav'))}</button>
+        </div>
       </div>
       ${galleryHtml}
-      <div style="font-weight:700;margin-top:4px">可用版本</div>
+      <div style="font-weight:700;margin-top:4px">${esc(T('mk.avail_vers'))}</div>
       <div class="mk-ver-list">${versHtml}</div>`;
 
     body.querySelector('#mk-back')?.addEventListener('click', () => { detailItem = null; renderBody(); });
     body.querySelector('#mk-detail-fav')?.addEventListener('click', () => toggleFav(item));
+    body.querySelector('#mk-detail-tr')?.addEventListener('click', () => toggleTranslateItem(item));
+    if (hp && hp.alternative) {
+      body.querySelector('#mk-hp-alt')?.addEventListener('click', () => jumpToAlternative(hp.alternative));
+    }
     body.querySelectorAll('[data-mod-inst]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const idx = btn.dataset.modInst;
@@ -855,50 +1016,53 @@
   }
 
   function buildShell(container, isModal) {
+    lastShellIsModal = Boolean(isModal);
     container.innerHTML = `
       <div class="mk-shell">
         <div class="mk-top">
           <div class="qz-seg">
-            <button class="qz-seg-btn active" data-mk-tab="mods" type="button">Rust 模组 (.smod/.hmod)</button>
-            <button class="qz-seg-btn" data-mk-tab="resourcepacks" type="button">资源包</button>
-            <button class="qz-seg-btn" data-mk-tab="shaderpacks" type="button">光影包</button>
-            <button class="qz-seg-btn" data-mk-tab="favorites" type="button">收藏 (<span id="mk-fav-count">0</span>)</button>
+            <button class="qz-seg-btn${activeTab === 'mods' ? ' active' : ''}" data-mk-tab="mods" type="button">${esc(T('mk.tab_mods'))}</button>
+            <button class="qz-seg-btn${activeTab === 'resourcepacks' ? ' active' : ''}" data-mk-tab="resourcepacks" type="button">${esc(T('mk.tab_packs'))}</button>
+            <button class="qz-seg-btn${activeTab === 'shaderpacks' ? ' active' : ''}" data-mk-tab="shaderpacks" type="button">${esc(T('mk.tab_shaders'))}</button>
+            <button class="qz-seg-btn${activeTab === 'favorites' ? ' active' : ''}" data-mk-tab="favorites" type="button">${esc(T('mk.tab_favs'))} (<span id="mk-fav-count">${favs.length}</span>)</button>
           </div>
           <div class="qz-bar-actions">
-            <button class="qz-btn sm" id="mk-refresh" type="button">刷新源</button>
-            ${isModal ? `<button class="qz-btn sm" id="mk-close" type="button">关闭</button>` : ''}
+            <button class="qz-btn sm${pageTranslated ? ' active' : ''}" id="mk-tr-page" type="button">${esc(pageTranslated ? T('tr.page_orig') : T('tr.page_btn'))}</button>
+            <button class="qz-btn sm" id="mk-refresh" type="button">${esc(T('mk.refresh'))}</button>
+            ${isModal ? `<button class="qz-btn sm" id="mk-close" type="button">${esc(T('mk.close'))}</button>` : ''}
           </div>
         </div>
 
         <div class="mk-filters" id="mk-filters">
-          <input class="mk-search" id="mk-search" type="search" placeholder="搜索模组 / 资源包 / 光影包…" value="${esc(searchQuery)}">
+          <input class="mk-search" id="mk-search" type="search" placeholder="${esc(T('mk.search_ph'))}" value="${esc(searchQuery)}">
           <div class="qz-preset-row" id="mk-plat-wrap">
-            <button class="qz-chip active" data-mk-plat="all" type="button">全部聚合</button>
-            <button class="qz-chip" data-mk-plat="sunrise" type="button">Sunrise .smod</button>
-            <button class="qz-chip" data-mk-plat="horizon" type="button">Horizon .hmod</button>
-            <button class="qz-chip" data-mk-plat="nclr" type="button">NCLR WASM</button>
-            <button class="qz-chip" id="mk-inst-only" type="button">仅看可直装</button>
+            <button class="qz-chip${modPlatform === 'all' ? ' active' : ''}" data-mk-plat="all" type="button">${esc(T('mk.plat_all'))}</button>
+            <button class="qz-chip${modPlatform === 'sunrise' ? ' active' : ''}" data-mk-plat="sunrise" type="button">Sunrise .smod</button>
+            <button class="qz-chip${modPlatform === 'horizon' ? ' active' : ''}" data-mk-plat="horizon" type="button">Horizon .hmod</button>
+            <button class="qz-chip${modPlatform === 'nclr' ? ' active' : ''}" data-mk-plat="nclr" type="button">NCLR WASM</button>
+            <button class="qz-chip${modFilter === 'installable' ? ' active' : ''}" id="mk-inst-only" type="button">${esc(T('mk.plat_inst'))}</button>
+            <button class="qz-chip${hideHalfPacks ? ' active' : ''}" id="mk-hide-hp" type="button">${esc(T('mk.plat_safe'))}</button>
           </div>
           <span id="mk-ver-wrap" style="display:none;gap:6px;align-items:center">
             <select class="mk-select" id="mk-ver">
-              <option value="all">全部版本</option>
-              <option value="1.21.4">1.21.4</option>
-              <option value="1.21.1">1.21.1</option>
-              <option value="1.20.4">1.20.4</option>
-              <option value="1.20.1">1.20.1</option>
+              <option value="all"${mcVerFilter === 'all' ? ' selected' : ''}>${esc(T('mk.ver_all'))}</option>
+              <option value="1.21.4"${mcVerFilter === '1.21.4' ? ' selected' : ''}>1.21.4</option>
+              <option value="1.21.1"${mcVerFilter === '1.21.1' ? ' selected' : ''}>1.21.1</option>
+              <option value="1.20.4"${mcVerFilter === '1.20.4' ? ' selected' : ''}>1.20.4</option>
+              <option value="1.20.1"${mcVerFilter === '1.20.1' ? ' selected' : ''}>1.20.1</option>
             </select>
           </span>
           <select class="mk-select" id="mk-sort">
-            <option value="downloads">按下载量</option>
-            <option value="relevance">按相关度</option>
-            <option value="updated">按最近更新</option>
-            <option value="newest">按最新发布</option>
-            <option value="name">按名称</option>
+            <option value="downloads"${sortMode === 'downloads' ? ' selected' : ''}>${esc(T('mk.sort_downloads'))}</option>
+            <option value="relevance"${sortMode === 'relevance' ? ' selected' : ''}>${esc(T('mk.sort_relevance'))}</option>
+            <option value="updated"${sortMode === 'updated' ? ' selected' : ''}>${esc(T('mk.sort_updated'))}</option>
+            <option value="newest"${sortMode === 'newest' ? ' selected' : ''}>${esc(T('mk.sort_newest'))}</option>
+            <option value="name"${sortMode === 'name' ? ' selected' : ''}>${esc(T('mk.sort_name'))}</option>
           </select>
         </div>
 
         <div class="mk-status-bar">
-          <span id="mk-status">准备就绪</span>
+          <span id="mk-status">${esc(T('mk.ready'))}</span>
         </div>
         <div class="mk-prog" id="mk-prog"><i></i></div>
         <div id="mk-body" class="mk-grid"></div>
@@ -929,6 +1093,17 @@
       modFilter = modFilter === 'all' ? 'installable' : 'all';
       instOnlyBtn.classList.toggle('active', modFilter === 'installable');
       renderBody();
+    });
+
+    const hideHpBtn = container.querySelector('#mk-hide-hp');
+    hideHpBtn?.addEventListener('click', () => {
+      hideHalfPacks = !hideHalfPacks;
+      hideHpBtn.classList.toggle('active', hideHalfPacks);
+      renderBody();
+    });
+
+    container.querySelector('#mk-tr-page')?.addEventListener('click', () => {
+      toggleTranslatePage();
     });
 
     let searchTimer = 0;
@@ -1002,6 +1177,15 @@
 
   // 绑定游戏内顶栏下载中心按钮
   $('marketBtn')?.addEventListener('click', openModal);
+
+  window.addEventListener('sr-lang-change', () => {
+    translatedUids.clear();
+    pageTranslated = false;
+    if (rootEl) {
+      buildShell(rootEl, lastShellIsModal);
+      renderBody();
+    }
+  });
 
   window.SRMarket = { mountEmbedded, openModal, closeModal, refreshInstalled };
 })();

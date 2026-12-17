@@ -743,3 +743,34 @@ body[data-ctrl="off"] .ctrl { display: none !important; }
   #log { max-height: 26vh; }
 }
 
+/* ── i18n 语言选择、资源翻译激活态与桌面半包警告样式 ── */
+.qz-lang-select {
+  background: rgba(255, 255, 255, .06);
+  color: inherit;
+  border: 1px solid rgba(255, 255, 255, .14);
+  border-radius: 8px;
+  padding: 4px 8px;
+  font-size: 12px;
+  max-width: 128px;
+  cursor: pointer;
+}
+.qz-lang-select option {
+  background: #16182e;
+  color: #f0f2ff;
+}
+.mk-card-warn {
+  border-color: rgba(255, 196, 86, .42) !important;
+  box-shadow: inset 0 0 0 1px rgba(255, 196, 86, .14);
+}
+.mk-warn-banner {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(255, 184, 56, .11);
+  border: 1px solid rgba(255, 196, 86, .38);
+  font-size: 13px;
+}
+.qz-btn.active {
+  background: rgba(139, 140, 255, .24);
+  border-color: rgba(139, 140, 255, .58);
+  color: #fff;
+}
