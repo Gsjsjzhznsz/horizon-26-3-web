@@ -519,7 +519,7 @@ async fn open_backend(
         ))
     };
     let instance = open(wgpu::Dx12Compiler::Fxc);
-    let (surface, adapter) = match surface_and_adapter(&instance, window, offscreen).await {
+    let (surface, adapter) = match surface_and_adapter(&instance, backends, window, offscreen).await {
         Ok(found) => found,
         Err(NoDevice::Failed(e)) => return Err(NoDevice::Failed(format!("{name} surface: {e}"))),
         Err(NoDevice::NoAdapter(e)) => return Err(NoDevice::NoAdapter(format!("{name}: {e}"))),
@@ -612,36 +612,42 @@ async fn open_backend(
 /// request's.
 async fn surface_and_adapter(
     instance: &wgpu::Instance,
+    backends: wgpu::Backends,
     window: &Arc<Window>,
     offscreen: bool,
 ) -> std::result::Result<(Option<wgpu::Surface<'static>>, wgpu::Adapter), NoDevice> {
     #[cfg(target_arch = "wasm32")]
     {
         // On the web, calling create_surface(canvas) locks the HTMLCanvasElement's
-        // context type ("webgpu" vs "webgl2") permanently. Probe request_adapter
-        // first without a surface so an unavailable WebGPU backend never poisons
-        // the canvas before falling back to WebGL2.
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                compatible_surface: None,
-                force_fallback_adapter: false,
-                ..Default::default()
-            })
-            .await
-            .map_err(|e| NoDevice::NoAdapter(e.to_string()))?;
-        let surface = if offscreen {
-            None
-        } else {
-            Some(
-                instance
-                    .create_surface(window.clone())
-                    .map_err(|e| NoDevice::Failed(e.to_string()))?,
-            )
-        };
-        return Ok((surface, adapter));
+        // context type ("webgpu" vs "webgl2") permanently.
+        // - For WebGPU: probe request_adapter(compatible_surface: None) first so an
+        //   unavailable WebGPU backend never poisons the canvas before WebGL2 fallback.
+        // - For WebGL2 (Backends::GL): wgpu's GLES/WebGL backend requires a surface
+        //   (WebGL2RenderingContext) to discover an adapter; compatible_surface: None
+        //   always returns "gl found no adapters".
+        if backends.contains(wgpu::Backends::BROWSER_WEBGPU) {
+            let adapter = instance
+                .request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::HighPerformance,
+                    compatible_surface: None,
+                    force_fallback_adapter: false,
+                    ..Default::default()
+                })
+                .await
+                .map_err(|e| NoDevice::NoAdapter(e.to_string()))?;
+            let surface = if offscreen {
+                None
+            } else {
+                Some(
+                    instance
+                        .create_surface(window.clone())
+                        .map_err(|e| NoDevice::Failed(e.to_string()))?,
+                )
+            };
+            return Ok((surface, adapter));
+        }
     }
-    #[cfg(not(target_arch = "wasm32"))]
+    let _ = backends;
     {
         let surface = if offscreen {
             None
@@ -686,7 +692,7 @@ async fn open_dxc(
         return None;
     };
     let instance = open(dx12_compiler::dxc(&dll));
-    let why = match surface_and_adapter(&instance, window, offscreen).await {
+    let why = match surface_and_adapter(&instance, wgpu::Backends::DX12, window, offscreen).await {
         Ok((surface, adapter)) if dx12_compiler::same_adapter(fxc, &adapter.get_info()) => {
             log::info!(
                 "Sunrise renderer: DirectX 12 compiles shaders with DXC ({}) on this integrated GPU",
