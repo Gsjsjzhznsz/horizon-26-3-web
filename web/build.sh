@@ -17,7 +17,7 @@ cd "$(dirname "$0")/.."
 # 内存充足的环境（>=8GB）可直接跑；4GB 沙箱会在 sunrise-gameplay OOM。
 cargo build -j 4 --target wasm32-unknown-unknown \
   -p sunrise-game --bin sunrise-client \
-  --no-default-features --features "client,audio,sunrise-extras,friends" \
+  --no-default-features --features "client,audio,sunrise-extras" \
   -Z build-std=std,panic_abort
 
 if [ -x /tmp/wasm-bindgen ] || command -v wasm-bindgen >/dev/null 2>&1; then

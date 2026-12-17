@@ -159,7 +159,7 @@ audio = ["client", "sunrise-client-gameplay/audio"]
 # them; there is no switch. `grep -rn sunrise-extras crates/` lists
 # every place it gates. Without it the client is best effort: CI builds the default and the
 # vanilla game the parity harnesses test (`--no-default-features --features audio`, tools/lab.py VANILLA_GAME).
-sunrise-extras = ["client", "friends", "sunrise-client-gameplay/sunrise-extras"]
+sunrise-extras = ["client", "sunrise-client-gameplay/sunrise-extras"]
 # Play with Friends: sharing a world behind an invite code (game/friends.rs). Joining one is
 # sunrise-friends' `game` side, which sunrise-official registers (`sunrise_hooks::tunnel`).
 friends = ["sunrise-client-gameplay?/friends"]
