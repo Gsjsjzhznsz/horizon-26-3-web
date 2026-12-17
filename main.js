@@ -32,25 +32,166 @@ function setProgress(pct, msg, isErr = false) {
   console.log(`[壳] ${msg}`);
 }
 
-function showRetry(err, singleCore = false) {
-  setProgress(100, `启动失败：${err && err.message ? err.message : err}\n（展开日志查看详情，然后点“重试”）`, true);
-  retryBtn.style.display = 'block';
-  // SR_R23: 楔死升级时提供单核重试（?workers=1）——减少并发装载线程数，
-  // 历史上多线程装载期的分配器损坏概率更高；保留其余 URL 参数（srargs 等）。
+// ── 智能崩溃识别与诊断系统（7 大故障分类 + 根因提取 + 快捷恢复）──
+function diagnoseCrash(err) {
+  const rawMsg = String((err && err.message) || err || '未知错误');
+  const rawStack = String((err && err.stack) || '');
+  const recentLines = (logEl && logEl.textContent ? logEl.textContent.split('\n').slice(-80) : []);
+  const recentText = recentLines.join('\n');
+  const combined = rawMsg + '\n' + rawStack + '\n' + recentText;
+
+  // 提取最近一条 Rust panic 行
+  let panicLine = '';
+  for (let i = recentLines.length - 1; i >= 0; i--) {
+    if (/panicked at|thread '.*' panicked/i.test(recentLines[i])) {
+      panicLine = recentLines[i].trim();
+      if (recentLines[i + 1] && !recentLines[i + 1].startsWith('[')) {
+        panicLine += ' — ' + recentLines[i + 1].trim();
+      }
+      break;
+    }
+  }
+
+  let code = 'UNKNOWN';
+  let title = '运行异常中断';
+  let cause = rawMsg.split('\n')[0].slice(0, 220);
+  let advice = '请点击下方「复制诊断报告」查看详细日志，或尝试重试 / 重置本地数据。';
+  let actions = { webgl2: false, lowMem: false, singleCore: false };
+
+  if (/cross-origin|crossOriginIsolated|SharedArrayBuffer|COOP|COEP/i.test(combined)) {
+    code = 'COI_DISABLED';
+    title = '跨源隔离环境未就绪（SharedArrayBuffer 被禁用）';
+    cause = '浏览器未启用 COOP/COEP 跨源隔离头，WASM 多线程共享内存无法创建。';
+    advice = '请强制刷新页面；若仍报错，请点击「重置所有数据」重新注册 Service Worker，或改用新版 Chrome/Safari。';
+  } else if (/out of memory|insufficient|memory allocation|allocation.*failed|无法创建共享内存|RangeError.*Memory|memory\.grow/i.test(combined)) {
+    code = 'WASM_OOM';
+    title = 'WASM 堆内存不足（OOM）';
+    const curMb = memory ? ((memory.buffer.byteLength / 1048576) | 0) : 0;
+    const maxMb = ((memoryMaxPages * 65536) / 1048576) | 0;
+    cause = `内存分配超出当前设备或堆上限（当前 ${curMb} MB / 上限 ${maxMb} MB）。`;
+    advice = '建议点击「1024 MB 省内存重试」，或关闭其他标签页、降低视距后再启动。';
+    actions.lowMem = true;
+  } else if (/WebGPU|GPUDevice|device lost|BrowserWebGpu|requestDevice|requestAdapter|wgpu.*error|surface.*lost|max_texture_array_layers/i.test(combined)) {
+    code = 'WEBGPU_FAULT';
+    title = 'WebGPU 图形后端异常 / 设备丢失';
+    cause = panicLine || '当前浏览器或驱动的 WebGPU 管线触发了设备丢失或初始化失败。';
+    advice = '建议直接点击「切换 WebGL2 兼容模式重启」，可彻底绕过 WebGPU 兼容性问题。';
+    actions.webgl2 = true;
+  } else if (/wasm-mods|mod load refused|dylink|poisoned|horizon-mod\.toml|sunrise-mod\.toml/i.test(combined)) {
+    code = 'MOD_CONFLICT';
+    title = '模组加载或兼容性冲突';
+    cause = panicLine || rawMsg.split('\n')[0].slice(0, 200);
+    advice = '请前往「模组与资源」关闭最近安装的 .hmod/.smod 模组后再启动，或点击重置数据。';
+  } else if (/worker-exit|进程异常退出|生成请求已发|应答超时|楔死|deadlock|代码 134/i.test(combined)) {
+    code = 'WORKER_ABORT';
+    title = '后台引擎线程异常退出（Abort / 死锁保护）';
+    cause = panicLine || rawMsg.split('\n')[0].slice(0, 200);
+    advice = '多线程装载期发生异常或内存保护中止，建议先尝试「单核模式重试」或「切换 WebGL2 重启」。';
+    actions.singleCore = true;
+    actions.webgl2 = true;
+  } else if (panicLine || /unreachable|RuntimeError/i.test(combined)) {
+    code = 'RUST_PANIC';
+    title = 'Rust 引擎内部 Panic / WASM Trap';
+    cause = panicLine || rawMsg.split('\n')[0].slice(0, 220);
+    advice = '引擎触发了内部断言或 trap。如在进入世界时发生，建议尝试「重置所有数据（含 VFS）」清除损坏的缓存/存档。';
+    actions.singleCore = true;
+  } else if (/Failed to fetch|NetworkError|HTTP 404|HTTP 5\d\d|DecompressionStream|boot\.tar\.gz/i.test(combined)) {
+    code = 'NETWORK_ASSET';
+    title = '引擎或资源文件下载/解压失败';
+    cause = rawMsg.split('\n')[0].slice(0, 220);
+    advice = '请检查网络连接或代理环境后重试；若缓存文件损坏，请点击「重置所有数据」清缓存重拉。';
+  }
+
+  let gfxPref = 'auto', memPref = 'auto';
   try {
-    let sc = document.getElementById('singleRetryBtn');
-    if (!sc && singleCore && retryBtn && retryBtn.parentElement) {
-      sc = document.createElement('button');
-      sc.id = 'singleRetryBtn';
-      sc.textContent = '单核模式重试';
-      sc.addEventListener('click', () => {
+    gfxPref = localStorage.getItem('sr_gfx_backend') || 'auto';
+    memPref = localStorage.getItem('sr_wasm_mem_mode') || 'auto';
+  } catch {}
+
+  const report = [
+    '=== Quartz Sunrise 26.3 Web 崩溃诊断报告 ===',
+    `时间: ${new Date().toISOString()}`,
+    `分类: [${code}] ${title}`,
+    `原因: ${cause}`,
+    `建议: ${advice}`,
+    `环境: UA=${navigator.userAgent}`,
+    `硬件: cores=${navigator.hardwareConcurrency || '?'} devMem=${navigator.deviceMemory || '?'}GB touch=${IS_TOUCH} coi=${!!window.crossOriginIsolated}`,
+    `配置: gfxBackend=${gfxPref} wasmMemMode=${memPref} heap=${memory ? ((memory.buffer.byteLength / 1048576) | 0) : 0}/${((memoryMaxPages * 65536) / 1048576) | 0}MB`,
+    `GPU 探针: ${typeof gpuDiagSummary === 'function' ? gpuDiagSummary() : 'n/a'}`,
+    `原始错误: ${rawMsg}`,
+    '--- 最近日志 (末 40 行) ---',
+    ...recentLines.slice(-40),
+  ].join('\n');
+
+  return { code, title, cause, advice, actions, report };
+}
+
+function showRetry(err, singleCore = false) {
+  const diag = diagnoseCrash(err);
+  if (singleCore) diag.actions.singleCore = true;
+  const summary = `[${diag.code}] ${diag.title}\n原因：${diag.cause}\n建议：${diag.advice}`;
+  setProgress(100, summary, true);
+  retryBtn.style.display = 'inline-flex';
+
+  try {
+    const parent = retryBtn && retryBtn.parentElement;
+    if (!parent) return;
+    let bar = document.getElementById('crashActionBar');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'crashActionBar';
+      bar.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:10px;';
+      parent.appendChild(bar);
+    }
+    bar.innerHTML = '';
+
+    const addBtn = (label, onClick, primary = false, danger = false) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = label;
+      b.style.cssText = 'padding:7px 13px;border-radius:8px;border:1px solid rgba(255,255,255,.22);font-size:12px;font-weight:600;cursor:pointer;'
+        + (danger
+          ? 'background:rgba(220,53,69,.85);color:#fff;border-color:rgba(255,120,130,.5);'
+          : primary
+            ? 'background:rgba(56,189,248,.9);color:#06121f;border-color:rgba(125,211,252,.8);'
+            : 'background:rgba(255,255,255,.1);color:#f1f5f9;');
+      b.addEventListener('click', onClick);
+      bar.appendChild(b);
+    };
+
+    if (diag.actions.webgl2) {
+      addBtn('切换 WebGL2 重启', () => {
+        try { localStorage.setItem('sr_gfx_backend', 'webgl2'); } catch {}
+        location.reload();
+      }, true);
+    }
+    if (diag.actions.lowMem) {
+      addBtn('1024 MB 省内存重试', () => {
+        try { localStorage.setItem('sr_wasm_mem_mode', '1024'); } catch {}
+        location.reload();
+      }, true);
+    }
+    if (diag.actions.singleCore) {
+      addBtn('单核模式重试', () => {
         const u = new URL(location.href);
         u.searchParams.set('workers', '1');
         location.href = u.toString();
       });
-      retryBtn.parentElement.appendChild(sc);
     }
-    if (sc) sc.style.display = singleCore ? 'block' : 'none';
+    addBtn('复制完整诊断报告', async () => {
+      try {
+        await navigator.clipboard.writeText(diag.report);
+        alert('完整崩溃诊断报告已复制到剪贴板。');
+      } catch {
+        prompt('请手动复制以下诊断报告：', diag.report);
+      }
+    });
+    addBtn('重置所有数据（含 VFS）', async () => {
+      if (window.confirm('确定清空全部 VFS、存档、模组与缓存并重新加载？')) {
+        if (typeof window.SRWipeAllData === 'function') await window.SRWipeAllData();
+        else location.reload();
+      }
+    }, false, true);
   } catch { /* 尽力而为 */ }
 }
 retryBtn.addEventListener('click', () => location.reload());

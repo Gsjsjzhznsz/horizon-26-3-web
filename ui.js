@@ -1572,3 +1572,60 @@ function init() {
 init();
 
 window.addEventListener('sr-wasm-mods-ready', () => { if (state.resTab === 'mods') refreshResources(); });
+
+
+function renderAboutEnv() {
+  const grid = $('about-env-grid');
+  if (!grid) return;
+  const gfxMode = (engineOpts && engineOpts.graphicsBackend) || (localStorage.getItem('sr_gfx_backend') || 'auto');
+  const memMode = (engineOpts && engineOpts.wasmMemoryMode) || (localStorage.getItem('sr_wasm_mem_mode') || 'auto');
+  const isSafari = /Safari/i.test(navigator.userAgent) && !/Chrome|Chromium|Edg|CriOS|FxiOS/i.test(navigator.userAgent);
+  const browserLabel = /Edg\//i.test(navigator.userAgent) ? 'Edge'
+    : /Firefox\//i.test(navigator.userAgent) ? 'Firefox'
+    : isSafari ? 'Safari / WebKit'
+    : /Chrome\//i.test(navigator.userAgent) ? 'Chromium / Chrome' : 'Web Browser';
+  const wasmLinked = window.SunriseWasmMods ? window.SunriseWasmMods.count() : 0;
+  const rows = [
+    ['版本标识', 'Quartz Sunrise 26.3 Web (WASM)'],
+    ['浏览器引擎', `${browserLabel} (${navigator.platform || 'Web'})`],
+    ['跨源隔离 (SAB)', window.crossOriginIsolated ? '已启用 (COOP + COEP)' : '未启用（需刷新/检查 SW）'],
+    ['图形渲染模式', `${gfxMode === 'webgl2' ? '强制 WebGL2' : gfxMode === 'webgpu' ? '强制 WebGPU' : '自动'} · 硬件 WebGPU ${navigator.gpu ? '支持' : '不支持'}`],
+    ['WASM 动态内存', memMode === 'auto' ? '自动动态调节 (512–4096 MB)' : `手动上限 ${memMode} MB`],
+    ['CPU / 设备内存', `${navigator.hardwareConcurrency || '?'} 逻辑核 · ${navigator.deviceMemory ? navigator.deviceMemory + ' GB' : '浏览器未公开'}`],
+    ['动态 WASM 模组', wasmLinked > 0 ? `已链接 ${wasmLinked} 个` : '启动游戏时自动链接'],
+    ['Service Worker', navigator.serviceWorker && navigator.serviceWorker.controller ? '已激活（离线缓存+隔离头）' : '未控制当前页'],
+  ];
+  grid.innerHTML = rows.map(([k, v]) =>
+    `<div style="padding:8px 10px;border-radius:8px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.08)">` +
+    `<div class="qz-muted" style="font-size:11px">${k}</div>` +
+    `<div style="font-weight:600;margin-top:2px;word-break:break-word">${v}</div>` +
+    `</div>`
+  ).join('');
+
+  const copyBtn = $('about-copy-env-btn');
+  if (copyBtn && !copyBtn.dataset.bound) {
+    copyBtn.dataset.bound = '1';
+    copyBtn.addEventListener('click', async () => {
+      const text = rows.map(([k, v]) => `${k}: ${v}`).join('\n') + `\nUA: ${navigator.userAgent}`;
+      try {
+        await navigator.clipboard.writeText(text);
+        copyBtn.textContent = '已复制 ✓';
+        setTimeout(() => { copyBtn.textContent = '复制环境信息'; }, 1500);
+      } catch {
+        prompt('请手动复制环境信息：', text);
+      }
+    });
+  }
+  const wipeBtn = $('about-wipe-btn');
+  if (wipeBtn && !wipeBtn.dataset.bound) {
+    wipeBtn.dataset.bound = '1';
+    wipeBtn.addEventListener('click', async () => {
+      if (window.confirm('确定要重置所有本地数据（含完整 VFS 虚拟文件系统、存档、模组与缓存）吗？')) {
+        wipeBtn.disabled = true;
+        wipeBtn.textContent = '正在清空 VFS…';
+        if (typeof window.SRWipeAllData === 'function') await window.SRWipeAllData();
+        else location.reload();
+      }
+    });
+  }
+}
