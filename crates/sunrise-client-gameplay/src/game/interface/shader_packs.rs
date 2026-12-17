@@ -118,18 +118,30 @@ fn auto_identity(path: &Path, name: &str, wait: bool) -> Option<Asked> {
             if let Some(asked) = scans.kept(path, &key) {
                 return Some(asked);
             }
-            let (send, answer) = std::sync::mpsc::channel();
-            let (at, read) = (path.to_owned(), key.clone());
-            let spawned = std::thread::Builder::new()
-                .name("identity scan".into())
-                .spawn(move || _ = send.send(scan_identity(&at, read.chosen, &read.mod_programs)));
-            if let Err(e) = spawned {
-                log::warn!("shader pack {name}: no thread for its identity scan ({e}); read here");
-                return Some(scan_identity(path, key.chosen, &key.mod_programs));
+            // On wasm32, the browser main thread (w0) cannot block in futex_wait waiting on a
+            // newly spawned Web Worker (worker bootstrap itself requires the main thread event
+            // loop, causing a 10s spin deadlock). Run the identity scan inline and cache it.
+            #[cfg(target_arch = "wasm32")]
+            {
+                let asked = scan_identity(path, key.chosen.clone(), &key.mod_programs);
+                scans.done.insert(path.to_owned(), (key, asked.clone()));
+                return Some(asked);
             }
-            scans.running.insert(path.to_owned(), (key, answer));
-            if !wait {
-                return None;
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let (send, answer) = std::sync::mpsc::channel();
+                let (at, read) = (path.to_owned(), key.clone());
+                let spawned = std::thread::Builder::new()
+                    .name("identity scan".into())
+                    .spawn(move || _ = send.send(scan_identity(&at, read.chosen, &read.mod_programs)));
+                if let Err(e) = spawned {
+                    log::warn!("shader pack {name}: no thread for its identity scan ({e}); read here");
+                    return Some(scan_identity(path, key.chosen, &key.mod_programs));
+                }
+                scans.running.insert(path.to_owned(), (key, answer));
+                if !wait {
+                    return None;
+                }
             }
         }
     })

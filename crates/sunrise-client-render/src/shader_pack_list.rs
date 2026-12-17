@@ -55,6 +55,7 @@ pub fn scan(dir: &Path) -> Vec<Entry> {
         }
     }
     packs.sort_by_key(|e| e.file.to_lowercase());
+    packs.dedup_by(|a, b| a.file == b.file);
     packs
 }
 
