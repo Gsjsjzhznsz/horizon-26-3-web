@@ -25,7 +25,7 @@ function alignUp(val, alignPow2) {
  */
 export function normalizeRustV0(name) {
   if (!name || !name.startsWith('_R')) return name;
-  return name.replace(/Cs[0-9A-Za-z]+_/g, 'Cs_').replace(/B[0-9A-Za-z]*_/g, 'B_');
+  return name.replace(/Cs[0-9A-Za-z]+_/g, 'Cs_').replace(/B[0-9A-Za-z]*_/g, 'B_').replace(/4SyncNtB_4Send/g, '4SendNtB_4Sync');
 }
 
 async function decompressStream(bytes, format) {
@@ -554,6 +554,10 @@ class WasmModManager {
     this._engineBridge = bridge;
   }
 
+  hasActiveBridge() {
+    return !!(this._engineBridge && (this._engineBridge.onNotify || this._engineBridge.onComputeFov || this._engineBridge.handleHorizonHost));
+  }
+
   async _getStdModule(stdUrl = WASM_STD_URL) {
     if (!this._stdModulePromise) {
       this._stdModulePromise = (async () => {
@@ -649,6 +653,9 @@ class WasmModManager {
         this._errors.set(meta.id, msg);
         failed.push({ id: meta.id, fileName: meta.fileName, error: msg });
         this._log(`[wasm-mods] ✗ 链接 ${meta.id} 失败：${msg}`);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('sr-mod-fault', { detail: { id: meta.id, name: meta.name || meta.id, fileName: meta.fileName, phase: 'link', error: msg } }));
+        }
       }
     }
 
@@ -695,6 +702,9 @@ class WasmModManager {
         } catch (e) {
           mod.poisoned = true;
           this._log(`[wasm-mods] ✗ 模组 ${mod.id} 在钩子 ${hookName} 中异常，已隔离：${e?.message || e}`);
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('sr-mod-fault', { detail: { id: mod.id, name: mod.name || mod.id, fileName: mod.fileName, phase: hookName, error: String(e?.message || e) } }));
+          }
         }
       }
     }

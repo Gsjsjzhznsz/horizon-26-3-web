@@ -92,7 +92,7 @@ setInterval(() => {
     const own = tel.owner;
     if (own !== 0xFFFFFFFF) {
       if (own === lockOwnerPrev) {
-        if (!wedgeAnnounced && t - lockOwnerSinceT >= 90) {
+        if (!wedgeAnnounced && t - lockOwnerSinceT >= 35) {
           wedgeAnnounced = true;
           relay(`[壳·协调] ⚠ 分配器锁持有者 w${own} 已连续持锁 ≥90s（疑似自由表损坏死循环）——升级为启动失败横幅`);
           dumpLockLog();
@@ -230,7 +230,10 @@ function watchdogTick(tel) {
     }
     // SR_R23: 冻结 ≥120s → 升级为启动失败横幅（单核重试）。旧看门狗只写
     // console/IDB，用户面对的是永久静默装载屏。
-    if (frozenBeats >= 24 && !wedgeAnnouncedFrozen) {
+    if (frozenBeats === 8 && !wedgeAnnouncedFrozen) {
+      try { self.postMessage({ type: 'stall-warn', message: `后台线程在分配器内已等待约 20 秒（${frozenIds.join(',')}），疑似模组或内存压力引起卡顿。` }); } catch {}
+    }
+    if (frozenBeats >= 16 && !wedgeAnnouncedFrozen) {
       wedgeAnnouncedFrozen = true;
       try { self.postMessage({ type: 'wedge', message: `装载线程在分配器内冻结 ≥120s（${frozenIds.join(',')}）。点“重试”重启，或点“单核模式重试”降低并发装载。` }); } catch { /* 尽力而为 */ }
     }
@@ -363,6 +366,12 @@ function onWorkerMsg(e, fallbackTid) {
     case 'spawn-init-ok': finish(tid, true); break;
     case 'spawn-init-fail': finish(tid, false, d.message); break;
     case 'spawn-cancel': cancel(tid); break;
+    case 'worker-exit':
+      try { self.postMessage({ type: 'worker-exit', tid, code: d.code, stack: d.stack || '' }); } catch {}
+      break;
+    case 'worker-crash':
+      try { self.postMessage({ type: 'worker-crash', tid, message: d.message || 'worker crash', stack: d.stack || '' }); } catch {}
+      break;
   }
 }
 

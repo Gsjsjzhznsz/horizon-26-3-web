@@ -84,7 +84,7 @@ self.onmessage = async (e) => {
     // 先上报 tid+退出码再关闭，页面据此打日志并触发失败横幅/重启。
     exit: (code) => {
       try {
-        self.postMessage({ type: 'worker-exit', tid, code });
+        self.postMessage({ type: 'worker-exit', tid, code, stack: String((new Error()).stack || '') });
         self.postMessage({ type: 'log', text: `[w${tid}] 进程退出 code=${code}（abort/exit），宿主将提示重启` });
       } catch (_) { /* 通道已关时尽力而为 */ }
       self.close();
@@ -102,6 +102,7 @@ self.onmessage = async (e) => {
     },
   });
 
+  let initDone = false;
   try {
     const instance = new WebAssembly.Instance(module, {
       sr: { sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn, sr_wasm_mods_count, sr_wasm_mods_notify_hook, sr_wasm_mods_compute_fov },
@@ -141,11 +142,18 @@ self.onmessage = async (e) => {
     // SR_WASM_PATCH：初始化全部完成后再应答页面（ack=1），初始化失败应答 -1
     //（请求方拿到 refusal → 槽位回收 + inline 回退），然后才进入线程体。
     self.postMessage({ type: 'spawn-init-ok', tid });
+    initDone = true;
     g.sr_thread_entry(tid);
   } catch (err) {
     // 崩溃取证：abort 的 JS 栈包含 wasm 函数名链（带 name section 时），
     // 能直接定位 trap 发生在哪个函数。
-    self.postMessage({ type: 'spawn-init-fail', tid, message: String((err && err.message) || err) });
+    const msg = String((err && err.message) || err);
+    const stk = String((err && err.stack) || '');
+    if (initDone) {
+      self.postMessage({ type: 'worker-crash', tid, message: msg, stack: stk });
+    } else {
+      self.postMessage({ type: 'spawn-init-fail', tid, message: msg });
+    }
     log(`崩溃: ${err && err.message}\n${(err && err.stack) || '(无 JS 栈)'}`);
   }
 };

@@ -11,7 +11,8 @@
 Error.stackTraceLimit = 100;
 
 import { setSrContext, sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn, sr_wasm_mods_count, sr_wasm_mods_notify_hook, sr_wasm_mods_compute_fov } from './sr-host.js';
-import { wasmModManager } from './sr-wasm-mods.js?v=c94d087cc248737c';
+import { wasmModManager } from './sr-wasm-mods.js?v=68a7f04026ea89db';
+import { CrashGuardian } from './crash-guardian.js?v=d0fed1dafed29588';
 import * as glue from './out/sunrise_client.js?v=e46fb4e1e939df47';
 
 const IS_TOUCH = matchMedia('(pointer: coarse)').matches;
@@ -24,6 +25,54 @@ const hud = document.getElementById('hud');
 const logEl = document.getElementById('log');
 const fpsTag = document.getElementById('fpsTag');
 const memTag = document.getElementById('memTag');
+
+// ── 安全模式标志（一次性：临时禁用第三方 .hmod/.smod 与光影包，助小白一键脱困）──
+const SR_SAFE_MODE = (() => {
+  try {
+    const q = new URLSearchParams(location.search).get('safemode') === '1';
+    const ss = sessionStorage.getItem('sr_safe_mode') === '1';
+    if (ss) sessionStorage.removeItem('sr_safe_mode');
+    return q || ss;
+  } catch { return false; }
+})();
+
+let crashGuardian = null;
+async function disableModInStorage(modId) {
+  if (!modId) return false;
+  try {
+    if (typeof writeModDisable === 'function') {
+      await writeModDisable(modId);
+      return true;
+    }
+    return false;
+  } catch { return false; }
+}
+
+function getCrashGuardian() {
+  if (!crashGuardian) {
+    crashGuardian = new CrashGuardian({
+      getMemory: () => memory,
+      getMaxPages: () => memoryMaxPages,
+      getLogText: () => (logEl && logEl.textContent) || '',
+      getGpuSummary: () => (typeof gpuDiagSummary === 'function' ? gpuDiagSummary() : 'n/a'),
+      isTouch: typeof IS_TOUCH !== 'undefined' ? IS_TOUCH : false,
+      disableMod: disableModInStorage,
+      wipeAll: () => (typeof window.SRWipeAllData === 'function' ? window.SRWipeAllData() : location.reload()),
+      onOpenLog: () => {
+        if (logEl) {
+          logEl.style.display = 'block';
+          logEl.scrollTop = logEl.scrollHeight;
+        }
+      },
+    });
+    window.SRCrashGuardian = crashGuardian;
+  }
+  return crashGuardian;
+}
+if (SR_SAFE_MODE) {
+  window.addEventListener('DOMContentLoaded', () => getCrashGuardian().showSafeModeBanner(), { once: true });
+  if (document.readyState !== 'loading') getCrashGuardian().showSafeModeBanner();
+}
 
 function setProgress(pct, msg, isErr = false) {
   pbar.style.width = `${Math.max(0, Math.min(100, pct))}%`;
@@ -127,7 +176,7 @@ function diagnoseCrash(err) {
 }
 
 function showRetry(err, singleCore = false) {
-  const diag = diagnoseCrash(err);
+  const diag = getCrashGuardian().reportFatal(err, { singleCore });
   if (singleCore) diag.actions.singleCore = true;
   const summary = `[${diag.code}] ${diag.title}\n原因：${diag.cause}\n建议：${diag.advice}`;
   setProgress(100, summary, true);
@@ -266,6 +315,7 @@ function gpuDiagSummary() {
 }
 
 function logLine(s) {
+  try { if (crashGuardian) crashGuardian.inspectLogLine(s); } catch {}
   if (typeof s === 'string' && /\[wasm-gpu\]|Sunrise renderer|WebGPU|device lost|FAILED|panic/i.test(s)) {
     if (gpuDiag.lines.length < 20) gpuDiag.lines.push(s.trim());
   }
@@ -535,6 +585,10 @@ function makeSpawn(module) {
         else if (d.type === 'spawn-init-ok') onSpawnInitOk(d.tid);
         else if (d.type === 'spawn-init-fail') onSpawnInitFail(d.tid, d.message, w);
         else if (d.type === 'spawn-cancel') onSpawnCancel(d.tid);
+        else if (d.type === 'worker-crash') {
+          logLine(`[壳][错误] worker w${d.tid} 运行崩溃：${d.message || 'trap'}\n${d.stack || ''}`);
+          getCrashGuardian().reportFatal(new Error(`worker w${d.tid} 崩溃：${d.message || 'WASM trap'}`));
+        }
         else if (d.type === 'worker-exit') {
           // SR_WASM_PATCH：worker abort/exit 不再无声——进程带着锁死亡会让其余
           // 线程全部冻结（第十五轮 rest 卡死机制）。打日志 + 失败横幅提示重启。
@@ -1232,6 +1286,7 @@ function initHud(canvas) {
   let frames = 0, last = performance.now(), lastSub = (gpuDiag && gpuDiag.sub) || 0;
   const tick = () => {
     frames++;
+    if (crashGuardian) crashGuardian.recordFrame(gpuDiag ? gpuDiag.sub : 0);
     const now = performance.now();
     if (now - last >= 1000) {
       const curSub = (gpuDiag && gpuDiag.sub) || 0;
@@ -1256,6 +1311,7 @@ let spawnFn = () => -1;
 const progressCallbacks = new Set();
 
 async function boot() {
+  getCrashGuardian();
   try {
     let gfxBackend = 'auto';
     try { gfxBackend = localStorage.getItem('sr_gfx_backend') || 'auto'; } catch {}
@@ -1342,6 +1398,16 @@ async function boot() {
         // SR_R23: 楔死看门狗升级——协调器在页面被引擎阻塞/不阻塞时都能观测
         // 相位表与锁镜像；持续冻结时升级为启动失败横幅（单核重试按钮）。
         else if (d && d.type === 'wedge') showRetry(new Error(d.message || '分配器冻结'), true);
+        else if (d && d.type === 'stall-warn') getCrashGuardian().showToast('⏳ 检测到引擎加载卡顿', d.message || '后台线程响应变慢', null, true);
+        else if (d && d.type === 'worker-exit') {
+          const why = d.code === 134 ? '内存耗尽或 abort (code=134)' : `code=${d.code}`;
+          logLine(`[壳][错误] worker w${d.tid} 进程退出（${why}）。`);
+          getCrashGuardian().reportFatal(new Error(`worker w${d.tid} 异常退出（${why}）`));
+        }
+        else if (d && d.type === 'worker-crash') {
+          logLine(`[壳][错误] worker w${d.tid} 运行崩溃：${d.message || 'WASM trap'}\n${d.stack || ''}`);
+          getCrashGuardian().reportFatal(new Error(`worker w${d.tid} 崩溃：${d.message || 'WASM trap'}`));
+        }
       };
       spawnCoordinator.onerror = (e) => {
         logLine(`[壳] 协调器错误：${e.message}（嵌套 spawn 将退化为 5s 超时 + inline 回退）`);
@@ -1420,6 +1486,7 @@ async function boot() {
         let skipped = 0;
         for (const f of files) {
           if (BOOT_CHANGED && f.path && f.path.endsWith('/sunrise-data.bin')) { skipped++; continue; }
+          if (SR_SAFE_MODE && f.path && (f.path.includes('/sunrise-mods/') || f.path.includes('/shaderpacks/'))) { skipped++; continue; }
           if (f.data) {
             const p = seedStr(g, f.path);
             const d = writeScratch(g, f.data);
@@ -2339,8 +2406,12 @@ default_enabled = false
       g.sr_env_cwd(c.p, c.n);
     }
 
-    setProgress(70, '检查并动态链接 WASM 代码模组（.hmod / .smod）…');
-    await loadDynamicWasmMods();
+    if (SR_SAFE_MODE) {
+      logLine('[壳] 🛡️ 安全模式已启用：跳过所有第三方 .hmod/.smod 与光影包');
+    } else {
+      setProgress(70, '检查并动态链接 WASM 代码模组（.hmod / .smod）…');
+      await loadDynamicWasmMods();
+    }
     setProgress(72, `引导游戏（主栈让出保护帧，堆 ${((memory.buffer.byteLength / 1048576) | 0)} MB）…`);
     g.__stack_pointer.value -= 65536;
     initHud(document.getElementById('canvas'));
@@ -2386,6 +2457,7 @@ default_enabled = false
         console.log('[壳] 游戏进入事件循环（winit 控制流异常，属正常）');
         window.SRAudio?.go?.();
         window.SRShell?.showGame?.();
+        getCrashGuardian().markGameEntered();
         return;
       } else {
         throw e;

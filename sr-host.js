@@ -41,7 +41,8 @@ export function sr_wasm_mods_count() {
 
 export function sr_wasm_mods_notify_hook(hookPtr, hookLen, arg0, arg1) {
   const mgr = globalThis.SunriseWasmMods;
-  if (!mgr || !ctx.memory || !(hookLen > 0) || hookLen > 128) return 0;
+  if (!mgr || mgr.count() === 0 || (typeof mgr.hasActiveBridge === 'function' && !mgr.hasActiveBridge())) return 0;
+  if (!ctx.memory || !(hookLen > 0) || hookLen > 128) return 0;
   try {
     const raw = new Uint8Array(ctx.memory.buffer, hookPtr >>> 0, hookLen >>> 0).slice();
     const hookName = hookDec.decode(raw);
@@ -53,7 +54,7 @@ export function sr_wasm_mods_notify_hook(hookPtr, hookLen, arg0, arg1) {
 
 export function sr_wasm_mods_compute_fov(partial, currentDegrees) {
   const mgr = globalThis.SunriseWasmMods;
-  if (!mgr) return currentDegrees;
+  if (!mgr || mgr.count() === 0 || (typeof mgr.hasActiveBridge === 'function' && !mgr.hasActiveBridge())) return currentDegrees;
   try {
     return mgr.computeEngineFov(partial, currentDegrees);
   } catch {
