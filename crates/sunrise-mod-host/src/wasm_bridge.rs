@@ -277,6 +277,49 @@ impl Drop for ScopeGuard {
     }
 }
 
+impl ActiveScope {
+    fn from_registrar(r: &mut dyn Registrar) -> Self {
+        let ptr: *mut (dyn Registrar + '_) = r;
+        let ptr: *mut (dyn Registrar + 'static) = unsafe { std::mem::transmute(ptr) };
+        Self { registrar: Some(ptr), ..Self::default() }
+    }
+    fn from_server_mut(h: &mut dyn ServerHost) -> Self {
+        let ptr: *mut (dyn ServerHost + '_) = h;
+        let ptr: *mut (dyn ServerHost + 'static) = unsafe { std::mem::transmute(ptr) };
+        Self { server_mut: Some(ptr), ..Self::default() }
+    }
+    #[allow(dead_code)]
+    fn from_server(h: &dyn ServerHost) -> Self {
+        let ptr: *const (dyn ServerHost + '_) = h;
+        let ptr: *const (dyn ServerHost + 'static) = unsafe { std::mem::transmute(ptr) };
+        Self { server: Some(ptr), ..Self::default() }
+    }
+    fn from_client_mut(h: &mut dyn ClientHost) -> Self {
+        let ptr: *mut (dyn ClientHost + '_) = h;
+        let ptr: *mut (dyn ClientHost + 'static) = unsafe { std::mem::transmute(ptr) };
+        Self { client_mut: Some(ptr), ..Self::default() }
+    }
+    #[allow(dead_code)]
+    fn from_client(h: &dyn ClientHost) -> Self {
+        let ptr: *const (dyn ClientHost + '_) = h;
+        let ptr: *const (dyn ClientHost + 'static) = unsafe { std::mem::transmute(ptr) };
+        Self { client: Some(ptr), ..Self::default() }
+    }
+    fn from_client_draw(h: &dyn ClientHost, d: &mut dyn DrawContext) -> Self {
+        let h_ptr: *const (dyn ClientHost + '_) = h;
+        let h_ptr: *const (dyn ClientHost + 'static) = unsafe { std::mem::transmute(h_ptr) };
+        let d_ptr: *mut (dyn DrawContext + '_) = d;
+        let d_ptr: *mut (dyn DrawContext + 'static) = unsafe { std::mem::transmute(d_ptr) };
+        Self { client: Some(h_ptr), draw: Some(d_ptr), ..Self::default() }
+    }
+    fn from_host_side(h: HostSide<'_>) -> Self {
+        match h {
+            HostSide::Server(s) => Self::from_server_mut(s),
+            HostSide::Client(c) => Self::from_client_mut(c),
+        }
+    }
+}
+
 // ─── Proxy Part Implementations for Guest Registrations ──────────────────────
 
 struct WasmProxyBlockPart;
@@ -306,9 +349,39 @@ impl ItemPart for WasmProxyItemPart {
 }
 
 struct WasmProxyMenuPart;
+#[mod_api::sunrise_part]
 impl MenuPart for WasmProxyMenuPart {
-    fn menu_subscribed(&self) -> &'static [Option<HookId>] {
-        &[]
+    fn menu_clicked(&self, host: &mut dyn ServerHost, event: &mut MenuClickedEvent<'_>) -> Flow {
+        if !has_hook(hook_id::MENU_CLICKED) {
+            return Flow::Continue;
+        }
+        let mut w = Writer::new();
+        w.put_str(event.menu);
+        w.put(&event.uuid);
+        w.put(&event.window);
+        w.put(&event.slot);
+        w.put(&event.button);
+        w.put(&event.mode);
+        let _guard = ScopeGuard::push(ActiveScope::from_server_mut(host));
+        if let Some(reply) = call_hook_wire(hook_id::MENU_CLICKED, &w.into_bytes()) {
+            let mut r = Reader::new(&reply);
+            if matches!(r.take::<bool>(), Ok(true)) {
+                return Flow::Cancel;
+            }
+        }
+        Flow::Continue
+    }
+
+    fn menu_removed(&self, host: &mut dyn ServerHost, event: &mut MenuRemovedEvent<'_>) {
+        if !has_hook(hook_id::MENU_CLOSED) {
+            return;
+        }
+        let mut w = Writer::new();
+        w.put_str(event.menu);
+        w.put(&event.uuid);
+        w.put(&event.window);
+        let _guard = ScopeGuard::push(ActiveScope::from_server_mut(host));
+        let _ = call_hook_wire(hook_id::MENU_CLOSED, &w.into_bytes());
     }
 }
 
@@ -1008,8 +1081,8 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
             let v = if let Ok(key) = r.take::<String>() {
                 with_scope(|s| {
                     s.client_mut
-                        .map(|p| unsafe { (&*p).is_down(&key) })
-                        .or_else(|| s.client.map(|p| unsafe { (&*p).is_down(&key) }))
+                        .map(|p| unsafe { (&*p).is_key_down(&key) })
+                        .or_else(|| s.client.map(|p| unsafe { (&*p).is_key_down(&key) }))
                         .unwrap_or(false)
                 })
             } else {
@@ -1019,16 +1092,8 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
             w.into_bytes()
         }
         144 => {
-            let v = if let Ok(name) = r.take::<String>() {
-                with_scope(|s| {
-                    s.client_mut
-                        .map(|p| unsafe { (&mut *p).consume_click(&name) })
-                        .unwrap_or(false)
-                })
-            } else {
-                false
-            };
-            w.put(&v);
+            let _ = r.take::<String>();
+            w.put(&false);
             w.into_bytes()
         }
         145 => {
@@ -1052,10 +1117,10 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
             w.into_bytes()
         }
         150 => {
-            let v = with_scope(|s| {
+            let v: u32 = with_scope(|s| {
                 s.client_mut
-                    .map(|p| unsafe { (&*p).modifiers() })
-                    .or_else(|| s.client.map(|p| unsafe { (&*p).modifiers() }))
+                    .map(|p| unsafe { (&*p).modifiers().bits })
+                    .or_else(|| s.client.map(|p| unsafe { (&*p).modifiers().bits }))
                     .unwrap_or(0)
             });
             w.put(&v);
@@ -1115,18 +1180,18 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
                 .and_then(|menu| {
                     with_scope(|s| {
                         s.server_mut
-                            .and_then(|p| unsafe { (&*p).backend()?.menu_container_id(menu) })
+                            .and_then(|p| unsafe { menu.container_id(&*p) })
                             .or_else(|| {
                                 s.server
-                                    .and_then(|p| unsafe { (&*p).backend()?.menu_container_id(menu) })
+                                    .and_then(|p| unsafe { menu.container_id(&*p) })
                             })
                             .or_else(|| {
                                 s.client_mut
-                                    .and_then(|p| unsafe { (&*p).backend()?.menu_container_id(menu) })
+                                    .and_then(|p| unsafe { menu.container_id(&*p) })
                             })
                             .or_else(|| {
                                 s.client
-                                    .and_then(|p| unsafe { (&*p).backend()?.menu_container_id(menu) })
+                                    .and_then(|p| unsafe { menu.container_id(&*p) })
                             })
                     })
                 });
@@ -1141,18 +1206,18 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
                 .and_then(|menu| {
                     with_scope(|s| {
                         s.server_mut
-                            .and_then(|p| unsafe { (&*p).backend()?.menu_kind(menu) })
+                            .and_then(|p| unsafe { menu.kind(&*p) })
                             .or_else(|| {
                                 s.server
-                                    .and_then(|p| unsafe { (&*p).backend()?.menu_kind(menu) })
+                                    .and_then(|p| unsafe { menu.kind(&*p) })
                             })
                             .or_else(|| {
                                 s.client_mut
-                                    .and_then(|p| unsafe { (&*p).backend()?.menu_kind(menu) })
+                                    .and_then(|p| unsafe { menu.kind(&*p) })
                             })
                             .or_else(|| {
                                 s.client
-                                    .and_then(|p| unsafe { (&*p).backend()?.menu_kind(menu) })
+                                    .and_then(|p| unsafe { menu.kind(&*p) })
                             })
                     })
                 });
@@ -1167,18 +1232,18 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
                 .and_then(|menu| {
                     with_scope(|s| {
                         s.server_mut
-                            .and_then(|p| unsafe { (&*p).backend()?.menu_slot_count(menu) })
+                            .and_then(|p| unsafe { menu.slot_count(&*p) })
                             .or_else(|| {
                                 s.server
-                                    .and_then(|p| unsafe { (&*p).backend()?.menu_slot_count(menu) })
+                                    .and_then(|p| unsafe { menu.slot_count(&*p) })
                             })
                             .or_else(|| {
                                 s.client_mut
-                                    .and_then(|p| unsafe { (&*p).backend()?.menu_slot_count(menu) })
+                                    .and_then(|p| unsafe { menu.slot_count(&*p) })
                             })
                             .or_else(|| {
                                 s.client
-                                    .and_then(|p| unsafe { (&*p).backend()?.menu_slot_count(menu) })
+                                    .and_then(|p| unsafe { menu.slot_count(&*p) })
                             })
                     })
                 })
@@ -1192,18 +1257,18 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
                     let slot = slot as usize;
                     with_scope(|s| {
                         s.server_mut
-                            .and_then(|p| unsafe { (&*p).backend()?.menu_slot(menu, slot) })
+                            .and_then(|p| unsafe { menu.slot(&*p, slot) })
                             .or_else(|| {
                                 s.server
-                                    .and_then(|p| unsafe { (&*p).backend()?.menu_slot(menu, slot) })
+                                    .and_then(|p| unsafe { menu.slot(&*p, slot) })
                             })
                             .or_else(|| {
                                 s.client_mut
-                                    .and_then(|p| unsafe { (&*p).backend()?.menu_slot(menu, slot) })
+                                    .and_then(|p| unsafe { menu.slot(&*p, slot) })
                             })
                             .or_else(|| {
                                 s.client
-                                    .and_then(|p| unsafe { (&*p).backend()?.menu_slot(menu, slot) })
+                                    .and_then(|p| unsafe { menu.slot(&*p, slot) })
                             })
                     })
                 }),
@@ -1220,18 +1285,18 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
                 .and_then(|menu| {
                     with_scope(|s| {
                         s.server_mut
-                            .and_then(|p| unsafe { (&*p).backend()?.menu_carried(menu) })
+                            .and_then(|p| unsafe { menu.carried(&*p) })
                             .or_else(|| {
                                 s.server
-                                    .and_then(|p| unsafe { (&*p).backend()?.menu_carried(menu) })
+                                    .and_then(|p| unsafe { menu.carried(&*p) })
                             })
                             .or_else(|| {
                                 s.client_mut
-                                    .and_then(|p| unsafe { (&*p).backend()?.menu_carried(menu) })
+                                    .and_then(|p| unsafe { menu.carried(&*p) })
                             })
                             .or_else(|| {
                                 s.client
-                                    .and_then(|p| unsafe { (&*p).backend()?.menu_carried(menu) })
+                                    .and_then(|p| unsafe { menu.carried(&*p) })
                             })
                     })
                 });
@@ -1246,7 +1311,7 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
                 .and_then(|menu| {
                     with_scope(|s| {
                         s.server_mut.and_then(|p| unsafe {
-                            Some((&mut *p).backend_mut()?.menu_close_container(menu))
+                            Some(menu.close_container(&mut *p))
                         })
                     })
                 })
@@ -1261,7 +1326,7 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
                     .and_then(|menu| {
                         with_scope(|s| {
                             s.client_mut.and_then(|p| unsafe {
-                                Some((&mut *p).client_backend_mut()?.menu_click(menu, &clicks))
+                                Some(menu.click(&mut *p, &clicks))
                             })
                         })
                     })
@@ -1279,7 +1344,7 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
                 .and_then(|menu| {
                     with_scope(|s| {
                         s.client_mut.and_then(|p| unsafe {
-                            Some((&mut *p).client_backend_mut()?.menu_close(menu))
+                            Some(menu.close(&mut *p))
                         })
                     })
                 })
@@ -1294,7 +1359,7 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
                     .and_then(|menu| {
                         with_scope(|s| {
                             s.client_mut.and_then(|p| unsafe {
-                                Some((&mut *p).client_backend_mut()?.menu_click_button(menu, button))
+                                Some(menu.click_button(&mut *p, button))
                             })
                         })
                     })
@@ -1310,13 +1375,13 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
             let v = r.take::<String>().ok().and_then(|item| {
                 with_scope(|s| {
                     s.server_mut
-                        .map(|p| unsafe { Host::max_stack_size(&*p, &item) })
-                        .or_else(|| s.server.map(|p| unsafe { Host::max_stack_size(&*p, &item) }))
+                        .map(|p| unsafe { (&*p).max_stack_size(&item) })
+                        .or_else(|| s.server.map(|p| unsafe { (&*p).max_stack_size(&item) }))
                         .or_else(|| {
                             s.client_mut
-                                .map(|p| unsafe { Host::max_stack_size(&*p, &item) })
+                                .map(|p| unsafe { (&*p).max_stack_size(&item) })
                         })
-                        .or_else(|| s.client.map(|p| unsafe { Host::max_stack_size(&*p, &item) }))
+                        .or_else(|| s.client.map(|p| unsafe { (&*p).max_stack_size(&item) }))
                         .flatten()
                 })
             });
@@ -1330,10 +1395,10 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
                 .and_then(|id| {
                     with_scope(|s| {
                         s.server_mut
-                            .map(|p| unsafe { Host::item_key(&*p, &id) })
-                            .or_else(|| s.server.map(|p| unsafe { Host::item_key(&*p, &id) }))
-                            .or_else(|| s.client_mut.map(|p| unsafe { Host::item_key(&*p, &id) }))
-                            .or_else(|| s.client.map(|p| unsafe { Host::item_key(&*p, &id) }))
+                            .map(|p| unsafe { (&*p).item_key(&id) })
+                            .or_else(|| s.server.map(|p| unsafe { (&*p).item_key(&id) }))
+                            .or_else(|| s.client_mut.map(|p| unsafe { (&*p).item_key(&id) }))
+                            .or_else(|| s.client.map(|p| unsafe { (&*p).item_key(&id) }))
                             .flatten()
                     })
                 })
@@ -1348,10 +1413,10 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
                 .and_then(|uuid| {
                     with_scope(|s| {
                         s.server_mut
-                            .map(|p| unsafe { Host::player(&*p, uuid) })
-                            .or_else(|| s.server.map(|p| unsafe { Host::player(&*p, uuid) }))
-                            .or_else(|| s.client_mut.map(|p| unsafe { Host::player(&*p, uuid) }))
-                            .or_else(|| s.client.map(|p| unsafe { Host::player(&*p, uuid) }))
+                            .map(|p| unsafe { (&*p).player(uuid) })
+                            .or_else(|| s.server.map(|p| unsafe { (&*p).player(uuid) }))
+                            .or_else(|| s.client_mut.map(|p| unsafe { (&*p).player(uuid) }))
+                            .or_else(|| s.client.map(|p| unsafe { (&*p).player(uuid) }))
                             .flatten()
                     })
                 })
@@ -1365,7 +1430,7 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
                     s.client_mut
                         .map(|p| unsafe { (&*p).hover_name(&stack) })
                         .or_else(|| s.client.map(|p| unsafe { (&*p).hover_name(&stack) }))
-                        .flatten()
+                        .and_then(|res| res.ok())
                 })
             });
             w.put(&v);
@@ -1380,21 +1445,21 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
                     with_scope(|s| {
                         s.server_mut
                             .and_then(|p| unsafe {
-                                (&*p).backend()?.player_name(player).map(str::to_owned)
+                                player.name(&*p).map(str::to_owned)
                             })
                             .or_else(|| {
                                 s.server.and_then(|p| unsafe {
-                                    (&*p).backend()?.player_name(player).map(str::to_owned)
+                                    player.name(&*p).map(str::to_owned)
                                 })
                             })
                             .or_else(|| {
                                 s.client_mut.and_then(|p| unsafe {
-                                    (&*p).backend()?.player_name(player).map(str::to_owned)
+                                    player.name(&*p).map(str::to_owned)
                                 })
                             })
                             .or_else(|| {
                                 s.client.and_then(|p| unsafe {
-                                    (&*p).backend()?.player_name(player).map(str::to_owned)
+                                    player.name(&*p).map(str::to_owned)
                                 })
                             })
                     })
@@ -1410,20 +1475,20 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
                 .and_then(|player| {
                     with_scope(|s| {
                         s.server_mut
-                            .and_then(|p| unsafe { (&*p).backend()?.player_selected_slot(player) })
+                            .and_then(|p| unsafe { player.selected_slot(&*p) })
                             .or_else(|| {
                                 s.server.and_then(|p| unsafe {
-                                    (&*p).backend()?.player_selected_slot(player)
+                                    player.selected_slot(&*p)
                                 })
                             })
                             .or_else(|| {
                                 s.client_mut.and_then(|p| unsafe {
-                                    (&*p).backend()?.player_selected_slot(player)
+                                    player.selected_slot(&*p)
                                 })
                             })
                             .or_else(|| {
                                 s.client.and_then(|p| unsafe {
-                                    (&*p).backend()?.player_selected_slot(player)
+                                    player.selected_slot(&*p)
                                 })
                             })
                     })
@@ -1440,20 +1505,20 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
                 .and_then(|player| {
                     with_scope(|s| {
                         s.server_mut
-                            .and_then(|p| unsafe { (&*p).backend()?.player_container_menu(player) })
+                            .and_then(|p| unsafe { player.container_menu(&*p) })
                             .or_else(|| {
                                 s.server.and_then(|p| unsafe {
-                                    (&*p).backend()?.player_container_menu(player)
+                                    player.container_menu(&*p)
                                 })
                             })
                             .or_else(|| {
                                 s.client_mut.and_then(|p| unsafe {
-                                    (&*p).backend()?.player_container_menu(player)
+                                    player.container_menu(&*p)
                                 })
                             })
                             .or_else(|| {
                                 s.client.and_then(|p| unsafe {
-                                    (&*p).backend()?.player_container_menu(player)
+                                    player.container_menu(&*p)
                                 })
                             })
                     })
@@ -1490,10 +1555,7 @@ impl mod_api::Hooks for WasmBridgeMod {
         }
         let mut w = Writer::new();
         put_registration_context(&mut w, ctx);
-        let _guard = ScopeGuard::push(ActiveScope {
-            registrar: Some(registrar as *mut dyn Registrar),
-            ..ActiveScope::default()
-        });
+        let _guard = ScopeGuard::push(ActiveScope::from_registrar(registrar));
         let _ = call_hook_wire(hook_id::REGISTER, &w.into_bytes());
     }
 
@@ -1505,10 +1567,7 @@ impl mod_api::Hooks for WasmBridgeMod {
         if !has_hook(hook_id::REGISTER_COMMANDS) {
             return;
         }
-        let _guard = ScopeGuard::push(ActiveScope {
-            server_mut: Some(host as *mut dyn ServerHost),
-            ..ActiveScope::default()
-        });
+        let _guard = ScopeGuard::push(ActiveScope::from_server_mut(host));
         let _ = call_hook_wire(hook_id::REGISTER_COMMANDS, &[]);
     }
 
@@ -1519,10 +1578,7 @@ impl mod_api::Hooks for WasmBridgeMod {
         let mut w = Writer::new();
         put_lifecycle_context(&mut w, event.context);
         w.put(&event.phase);
-        let _guard = ScopeGuard::push(ActiveScope {
-            server_mut: Some(host as *mut dyn ServerHost),
-            ..ActiveScope::default()
-        });
+        let _guard = ScopeGuard::push(ActiveScope::from_server_mut(host));
         let _ = call_hook_wire(hook_id::SERVER_TICK, &w.into_bytes());
     }
 
@@ -1530,10 +1586,7 @@ impl mod_api::Hooks for WasmBridgeMod {
         if !has_hook(hook_id::CLIENT_TICK_PRE) {
             return;
         }
-        let _guard = ScopeGuard::push(ActiveScope {
-            client_mut: Some(host as *mut dyn ClientHost),
-            ..ActiveScope::default()
-        });
+        let _guard = ScopeGuard::push(ActiveScope::from_client_mut(host));
         let _ = call_hook_wire(hook_id::CLIENT_TICK_PRE, &[]);
     }
 
@@ -1542,10 +1595,7 @@ impl mod_api::Hooks for WasmBridgeMod {
         if !has_hook(hook_id::CLIENT_TICK_POST) {
             return;
         }
-        let _guard = ScopeGuard::push(ActiveScope {
-            client_mut: Some(host as *mut dyn ClientHost),
-            ..ActiveScope::default()
-        });
+        let _guard = ScopeGuard::push(ActiveScope::from_client_mut(host));
         let _ = call_hook_wire(hook_id::CLIENT_TICK_POST, &[]);
     }
 
@@ -1556,56 +1606,11 @@ impl mod_api::Hooks for WasmBridgeMod {
             return;
         }
         let scope = match host {
-            HostSide::Server(s) => ActiveScope {
-                server_mut: Some(s as *mut dyn ServerHost),
-                ..ActiveScope::default()
-            },
-            HostSide::Client(c) => ActiveScope {
-                client_mut: Some(c as *mut dyn ClientHost),
-                ..ActiveScope::default()
-            },
+            HostSide::Server(s) => ActiveScope::from_server_mut(s),
+            HostSide::Client(c) => ActiveScope::from_client_mut(c),
         };
         let _guard = ScopeGuard::push(scope);
         let _ = call_hook_wire(hook_id::LEVEL_TICK_POST, &[]);
-    }
-
-    fn menu_clicked(&self, host: &mut dyn ServerHost, event: &mut MenuClickedEvent<'_>) -> Flow {
-        if !has_hook(hook_id::MENU_CLICKED) {
-            return Flow::Continue;
-        }
-        let mut w = Writer::new();
-        w.put_str(event.menu);
-        w.put(&event.uuid);
-        w.put(&event.window);
-        w.put(&event.slot);
-        w.put(&event.button);
-        w.put(&event.mode);
-        let _guard = ScopeGuard::push(ActiveScope {
-            server_mut: Some(host as *mut dyn ServerHost),
-            ..ActiveScope::default()
-        });
-        if let Some(reply) = call_hook_wire(hook_id::MENU_CLICKED, &w.into_bytes()) {
-            let mut r = Reader::new(&reply);
-            if matches!(r.take::<bool>(), Ok(true)) {
-                return Flow::Cancel;
-            }
-        }
-        Flow::Continue
-    }
-
-    fn menu_removed(&self, host: &mut dyn ServerHost, event: &mut MenuRemovedEvent<'_>) {
-        if !has_hook(hook_id::MENU_CLOSED) {
-            return;
-        }
-        let mut w = Writer::new();
-        w.put_str(event.menu);
-        w.put(&event.uuid);
-        w.put(&event.window);
-        let _guard = ScopeGuard::push(ActiveScope {
-            server_mut: Some(host as *mut dyn ServerHost),
-            ..ActiveScope::default()
-        });
-        let _ = call_hook_wire(hook_id::MENU_CLOSED, &w.into_bytes());
     }
 
     fn right_click_block(
@@ -1623,14 +1628,8 @@ impl mod_api::Hooks for WasmBridgeMod {
         w.put(&*event.cancellation_result);
         w.put(&event.cancelled);
         let scope = match host {
-            HostSide::Server(s) => ActiveScope {
-                server_mut: Some(s as *mut dyn ServerHost),
-                ..ActiveScope::default()
-            },
-            HostSide::Client(c) => ActiveScope {
-                client_mut: Some(c as *mut dyn ClientHost),
-                ..ActiveScope::default()
-            },
+            HostSide::Server(s) => ActiveScope::from_server_mut(s),
+            HostSide::Client(c) => ActiveScope::from_client_mut(c),
         };
         let _guard = ScopeGuard::push(scope);
         if let Some(reply) = call_hook_wire(hook_id::RIGHT_CLICK_BLOCK, &w.into_bytes()) {
@@ -1665,14 +1664,8 @@ impl mod_api::Hooks for WasmBridgeMod {
         w.put(&*event.cancellation_result);
         w.put(&event.cancelled);
         let scope = match host {
-            HostSide::Server(s) => ActiveScope {
-                server_mut: Some(s as *mut dyn ServerHost),
-                ..ActiveScope::default()
-            },
-            HostSide::Client(c) => ActiveScope {
-                client_mut: Some(c as *mut dyn ClientHost),
-                ..ActiveScope::default()
-            },
+            HostSide::Server(s) => ActiveScope::from_server_mut(s),
+            HostSide::Client(c) => ActiveScope::from_client_mut(c),
         };
         let _guard = ScopeGuard::push(scope);
         if let Some(reply) = call_hook_wire(hook_id::RIGHT_CLICK_ITEM, &w.into_bytes()) {
@@ -1699,11 +1692,7 @@ impl mod_api::Hooks for WasmBridgeMod {
         let mut w = Writer::new();
         put_screen_view(&mut w, event.screen);
         w.put(&event.cancelled);
-        let _guard = ScopeGuard::push(ActiveScope {
-            client: Some(host as *const dyn ClientHost),
-            draw: Some(event.draw as *mut dyn DrawContext),
-            ..ActiveScope::default()
-        });
+        let _guard = ScopeGuard::push(ActiveScope::from_client_draw(host, event.draw));
         if let Some(reply) = call_hook_wire(hook_id::SCREEN_RENDER_PRE, &w.into_bytes()) {
             let mut r = Reader::new(&reply);
             if matches!(r.take::<bool>(), Ok(true)) {
@@ -1720,11 +1709,7 @@ impl mod_api::Hooks for WasmBridgeMod {
         }
         let mut w = Writer::new();
         put_screen_view(&mut w, event.screen);
-        let _guard = ScopeGuard::push(ActiveScope {
-            client: Some(host as *const dyn ClientHost),
-            draw: Some(event.draw as *mut dyn DrawContext),
-            ..ActiveScope::default()
-        });
+        let _guard = ScopeGuard::push(ActiveScope::from_client_draw(host, event.draw));
         let _ = call_hook_wire(hook_id::SCREEN_RENDER_POST, &w.into_bytes());
     }
 
@@ -1742,10 +1727,7 @@ impl mod_api::Hooks for WasmBridgeMod {
         w.put(&event.modifiers);
         w.put(&event.double_click);
         w.put(&event.cancelled);
-        let _guard = ScopeGuard::push(ActiveScope {
-            client_mut: Some(host as *mut dyn ClientHost),
-            ..ActiveScope::default()
-        });
+        let _guard = ScopeGuard::push(ActiveScope::from_client_mut(host));
         if let Some(reply) =
             call_hook_wire(hook_id::SCREEN_MOUSE_BUTTON_PRESSED_PRE, &w.into_bytes())
         {
@@ -1771,10 +1753,7 @@ impl mod_api::Hooks for WasmBridgeMod {
         w.put(&event.button);
         w.put(&event.modifiers);
         w.put(&event.cancelled);
-        let _guard = ScopeGuard::push(ActiveScope {
-            client_mut: Some(host as *mut dyn ClientHost),
-            ..ActiveScope::default()
-        });
+        let _guard = ScopeGuard::push(ActiveScope::from_client_mut(host));
         if let Some(reply) =
             call_hook_wire(hook_id::SCREEN_MOUSE_BUTTON_RELEASED_PRE, &w.into_bytes())
         {
@@ -1801,10 +1780,7 @@ impl mod_api::Hooks for WasmBridgeMod {
         w.put(&event.repeat);
         w.put(&event.modifiers);
         w.put(&event.cancelled);
-        let _guard = ScopeGuard::push(ActiveScope {
-            client_mut: Some(host as *mut dyn ClientHost),
-            ..ActiveScope::default()
-        });
+        let _guard = ScopeGuard::push(ActiveScope::from_client_mut(host));
         if let Some(reply) = call_hook_wire(hook_id::SCREEN_KEY_PRESSED_PRE, &w.into_bytes()) {
             let mut r = Reader::new(&reply);
             if matches!(r.take::<bool>(), Ok(true)) {
@@ -1828,10 +1804,7 @@ impl mod_api::Hooks for WasmBridgeMod {
         w.put(&(event.c as u32));
         w.put(&event.modifiers);
         w.put(&event.cancelled);
-        let _guard = ScopeGuard::push(ActiveScope {
-            client_mut: Some(host as *mut dyn ClientHost),
-            ..ActiveScope::default()
-        });
+        let _guard = ScopeGuard::push(ActiveScope::from_client_mut(host));
         if let Some(reply) = call_hook_wire(hook_id::SCREEN_CHAR_TYPED_PRE, &w.into_bytes()) {
             let mut r = Reader::new(&reply);
             if matches!(r.take::<bool>(), Ok(true)) {
@@ -1847,11 +1820,7 @@ impl mod_api::Hooks for WasmBridgeMod {
     }
 
     fn render_gui_post(&self, host: &dyn ClientHost, event: &mut RenderGuiPostEvent<'_>) {
-        let _guard = ScopeGuard::push(ActiveScope {
-            client: Some(host as *const dyn ClientHost),
-            draw: Some(event.draw as *mut dyn DrawContext),
-            ..ActiveScope::default()
-        });
+        let _guard = ScopeGuard::push(ActiveScope::from_client_draw(host, event.draw));
         let _ = notify_hook("render_gui_post", 0, 0);
     }
 
@@ -1860,14 +1829,8 @@ impl mod_api::Hooks for WasmBridgeMod {
             return;
         }
         let scope = match host {
-            HostSide::Server(s) => ActiveScope {
-                server_mut: Some(s as *mut dyn ServerHost),
-                ..ActiveScope::default()
-            },
-            HostSide::Client(c) => ActiveScope {
-                client_mut: Some(c as *mut dyn ClientHost),
-                ..ActiveScope::default()
-            },
+            HostSide::Server(s) => ActiveScope::from_server_mut(s),
+            HostSide::Client(c) => ActiveScope::from_client_mut(c),
         };
         let _guard = ScopeGuard::push(scope);
         let _ = call_hook_wire(hook_id::PLAYER_TICK_POST, &[]);
@@ -1881,10 +1844,7 @@ impl mod_api::Hooks for WasmBridgeMod {
         let mut w = Writer::new();
         w.put(&event.player);
         w.put_str(event.name);
-        let _guard = ScopeGuard::push(ActiveScope {
-            server_mut: Some(host as *mut dyn ServerHost),
-            ..ActiveScope::default()
-        });
+        let _guard = ScopeGuard::push(ActiveScope::from_server_mut(host));
         let _ = call_hook_wire(hook_id::PLAYER_LOGGED_IN, &w.into_bytes());
     }
 
@@ -1895,10 +1855,7 @@ impl mod_api::Hooks for WasmBridgeMod {
         let mut w = Writer::new();
         w.put(&event.player);
         w.put_str(event.name);
-        let _guard = ScopeGuard::push(ActiveScope {
-            server_mut: Some(host as *mut dyn ServerHost),
-            ..ActiveScope::default()
-        });
+        let _guard = ScopeGuard::push(ActiveScope::from_server_mut(host));
         let _ = call_hook_wire(hook_id::PLAYER_LOGGED_OUT, &w.into_bytes());
     }
 
@@ -1911,14 +1868,8 @@ impl mod_api::Hooks for WasmBridgeMod {
             return Flow::Continue;
         }
         let scope = match host {
-            HostSide::Server(s) => ActiveScope {
-                server_mut: Some(s as *mut dyn ServerHost),
-                ..ActiveScope::default()
-            },
-            HostSide::Client(c) => ActiveScope {
-                client_mut: Some(c as *mut dyn ClientHost),
-                ..ActiveScope::default()
-            },
+            HostSide::Server(s) => ActiveScope::from_server_mut(s),
+            HostSide::Client(c) => ActiveScope::from_client_mut(c),
         };
         let _guard = ScopeGuard::push(scope);
         let _ = event;
@@ -1927,7 +1878,7 @@ impl mod_api::Hooks for WasmBridgeMod {
 
     fn player_destroyed_block(
         &self,
-        host: &mut dyn ServerHost,
+        host: HostSide<'_>,
         event: &mut PlayerDestroyedBlockEvent,
     ) {
         if !has_hook(hook_id::PLAYER_DESTROYED_BLOCK) {
@@ -1937,10 +1888,7 @@ impl mod_api::Hooks for WasmBridgeMod {
         w.put(&event.pos);
         w.put(&event.state);
         w.put(&event.block_entity);
-        let _guard = ScopeGuard::push(ActiveScope {
-            server_mut: Some(host as *mut dyn ServerHost),
-            ..ActiveScope::default()
-        });
+        let _guard = ScopeGuard::push(ActiveScope::from_host_side(host));
         let _ = call_hook_wire(hook_id::PLAYER_DESTROYED_BLOCK, &w.into_bytes());
     }
 
@@ -1953,10 +1901,7 @@ impl mod_api::Hooks for WasmBridgeMod {
         w.put_str(event.kind);
         w.put(&event.pos);
         w.put(&event.cancelled);
-        let _guard = ScopeGuard::push(ActiveScope {
-            server_mut: Some(host as *mut dyn ServerHost),
-            ..ActiveScope::default()
-        });
+        let _guard = ScopeGuard::push(ActiveScope::from_server_mut(host));
         if let Some(reply) = call_hook_wire(hook_id::ATTACK_ENTITY, &w.into_bytes()) {
             let mut r = Reader::new(&reply);
             if matches!(r.take::<bool>(), Ok(true)) {
@@ -1978,10 +1923,7 @@ impl mod_api::Hooks for WasmBridgeMod {
             let mut w = Writer::new();
             w.put(&event.partial);
             w.put(&event.degrees);
-            let _guard = ScopeGuard::push(ActiveScope {
-                client: Some(host as *const dyn ClientHost),
-                ..ActiveScope::default()
-            });
+            let _guard = ScopeGuard::push(ActiveScope::from_client(host));
             if let Some(reply) = call_hook_wire(hook_id::COMPUTE_FOV, &w.into_bytes()) {
                 let mut r = Reader::new(&reply);
                 if let Ok(deg) = r.take::<f32>() {
@@ -2007,10 +1949,7 @@ impl mod_api::Hooks for WasmBridgeMod {
             let mut w = Writer::new();
             w.put(&event.scroll);
             w.put(&event.accumulated);
-            let _guard = ScopeGuard::push(ActiveScope {
-                client_mut: Some(host as *mut dyn ClientHost),
-                ..ActiveScope::default()
-            });
+            let _guard = ScopeGuard::push(ActiveScope::from_client_mut(host));
             if let Some(reply) = call_hook_wire(hook_id::MOUSE_SCROLLING, &w.into_bytes()) {
                 let mut r = Reader::new(&reply);
                 if matches!(r.take::<bool>(), Ok(true)) {
