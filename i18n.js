@@ -997,7 +997,9 @@
     projecte: { id: 'equivalent', label: 'Equivalent Exchange (equivalent.hmod · NCLR WASM)', source: 'nclr' },
   };
   const KNOWN_HALF_PACK_IDS = new Set([
-    'projecte', 'wayfarer', 'deepbore', 'voltz_core', 'vast_packs', 'gravestone',
+    'projecte', 'wayfarer', 'wayfarer_stones', 'wayfarer-stones',
+    'deepbore', 'deepbore_quarry', 'deepbore-quarry',
+    'voltz', 'voltz_core', 'vast_packs', 'vast-packs', 'gravestone',
   ]);
 
   function detectHalfPack(info) {
@@ -1005,8 +1007,7 @@
     const id = String(info.id || '').toLowerCase().trim();
     const title = String(info.title || info.name || '').trim();
     const desc = String(info.description || info.summary || '').trim();
-    const source = String(info.source || '').toLowerCase();
-    const hasWasm = Boolean(info.hasWasm || info.isAot || source === 'nclr');
+    const hasWasm = Boolean(info.hasWasm || info.isAot);
     if (hasWasm) return null;
 
     const byTitle = /\((assets|content)\)/i.test(title);
