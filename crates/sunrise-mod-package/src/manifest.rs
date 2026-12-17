@@ -1410,9 +1410,12 @@ impl Package {
         if package.manifest.builtin {
             return Err("a built-in mod cannot be packaged as a .smod archive".into());
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if uses && !package.is_native() {
             return Err(format!("a content mod has no code, so no {USES_FILE}").into());
         }
+        #[cfg(target_arch = "wasm32")]
+        let _ = uses;
         package.check_runtime_layout(&runtime)?;
         if package.is_native() {
             let mut resource_bytes = 0u64;

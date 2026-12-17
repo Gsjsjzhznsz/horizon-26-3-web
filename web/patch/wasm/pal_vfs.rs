@@ -68,11 +68,16 @@ impl Fs {
 
     /// 唯一插入口：by_path + by_parent 同步维护。
     fn idx_insert(&mut self, path: &Path, id: u64) {
-        self.by_parent
-            .entry(parent_of(path))
-            .or_default()
-            .push(id);
-        self.by_path.insert(path.to_path_buf(), id);
+        let parent = parent_of(path);
+        if let Some(old_id) = self.by_path.insert(path.to_path_buf(), id) {
+            if let Some(v) = self.by_parent.get_mut(&parent) {
+                v.retain(|&x| x != old_id);
+            }
+        }
+        let v = self.by_parent.entry(parent).or_default();
+        if !v.contains(&id) {
+            v.push(id);
+        }
     }
 
     /// 唯一删除口：返回被移除的 id（若存在）。
@@ -928,12 +933,12 @@ pub extern "C" fn sr_vfs_seed_file(pp: *const u8, plen: u32, dp: *const u8, dlen
         node.writable = true;
         return 0;
     }
-    if mkdir_chain(&mut fs, &path, true).is_err() {
+    let parent = parent_of(&path);
+    if mkdir_chain(&mut fs, &parent, true).is_err() {
         return -1;
     }
     let id = fs.next_id;
     fs.next_id += 1;
-    let parent = parent_of(&path);
     let name = last_name(&path);
     fs.nodes.insert(id, Node {
         id,
