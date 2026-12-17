@@ -44,6 +44,9 @@
     },
     jrftl: { '0.1.1': 'market/smods/jrftl-0.1.1.smod' },
   };
+  const VENDORED_HMODS = {
+    equivalent: 'market/hmods/equivalent.hmod',
+  };
 
   const GH_MIRRORS = [
     (u) => 'https://gh-proxy.com/' + u,
@@ -705,9 +708,14 @@
       return;
     }
     if (!ver || !ver.urls?.length) { toast('该模组暂无可下载文件'); return; }
+    const vendoredHmod = VENDORED_HMODS[String(item.id || '').toLowerCase()]
+      || VENDORED_HMODS[String(ver.filename || '').replace(/\.hmod$/i, '').toLowerCase()];
+    const downloadUrls = vendoredHmod
+      ? [new URL('./' + vendoredHmod, window.location.href).href, ...(ver.urls || [])]
+      : (ver.urls || []);
     setStatus(`正在下载 ${ver.filename}…`);
     setProg(5);
-    const buf = await fetchBinChain(ver.urls, (got, total) => {
+    const buf = await fetchBinChain(downloadUrls, (got, total) => {
       if (total > 0) setProg((got / total) * 100);
       setStatus(`正在下载 ${ver.filename}（${fmtBytes(got)}${total ? ' / ' + fmtBytes(total) : ''}）`);
     });
@@ -956,7 +964,10 @@
               <div style="font-weight:700">${esc(v.version)} · <span class="qz-muted">${esc(v.filename)}</span></div>
               <div class="qz-muted">${v.size ? fmtBytes(v.size) : ''} ${v.date ? '· ' + esc(v.date.slice(0, 10)) : ''}</div>
             </div>
-            <button class="qz-btn sm primary" data-mod-inst="${idx}" type="button">${esc(T('mk.dl_install'))}</button>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <button class="qz-btn sm primary" data-mod-inst="${idx}" type="button">${esc(T('mk.dl_install'))}</button>
+              ${v.urls && v.urls[0] ? `<a class="qz-btn sm" href="${esc(v.urls[0])}" target="_blank" rel="noopener">↗</a>` : ''}
+            </div>
           </div>`).join('');
       }
     }
