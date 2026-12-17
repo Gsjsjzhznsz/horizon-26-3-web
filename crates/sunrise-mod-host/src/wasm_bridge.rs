@@ -1372,25 +1372,26 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
 
         // ── Common Items & Players (29, 31, 60, 213, 638, 642, 643) ──────────
         29 => {
-            let v = r.take::<String>().ok().and_then(|item| {
-                with_scope(|s| {
-                    s.server_mut
-                        .map(|p| unsafe { (&*p).max_stack_size(&item) })
-                        .or_else(|| s.server.map(|p| unsafe { (&*p).max_stack_size(&item) }))
-                        .or_else(|| {
-                            s.client_mut
-                                .map(|p| unsafe { (&*p).max_stack_size(&item) })
-                        })
-                        .or_else(|| s.client.map(|p| unsafe { (&*p).max_stack_size(&item) }))
-                        .flatten()
-                })
-            });
+            let v = r
+                .take::<u32>()
+                .ok()
+                .and_then(|h| ITEM_KEYS.get(h))
+                .and_then(|item| {
+                    with_scope(|s| {
+                        s.server_mut
+                            .map(|p| unsafe { (&*p).max_stack_size(item) })
+                            .or_else(|| s.server.map(|p| unsafe { (&*p).max_stack_size(item) }))
+                            .or_else(|| s.client_mut.map(|p| unsafe { (&*p).max_stack_size(item) }))
+                            .or_else(|| s.client.map(|p| unsafe { (&*p).max_stack_size(item) }))
+                            .flatten()
+                    })
+                });
             w.put(&v);
             w.into_bytes()
         }
         31 => {
             let v = r
-                .take::<String>()
+                .take::<Identifier>()
                 .ok()
                 .and_then(|id| {
                     with_scope(|s| {
