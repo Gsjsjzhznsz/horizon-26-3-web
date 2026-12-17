@@ -468,11 +468,21 @@ async function fetchBootTar() {
   }
 }
 
+const _openIdbConns = new Set();
+function trackIdb(db) {
+  _openIdbConns.add(db);
+  db.onversionchange = () => { try { db.close(); } catch {} _openIdbConns.delete(db); };
+  db.onclose = () => { _openIdbConns.delete(db); };
+  return db;
+}
+
 function openIdb() {
   return new Promise((resolve, reject) => {
     const rq = indexedDB.open('sunrise-web', 1);
-    rq.onupgradeneeded = () => rq.result.createObjectStore('saves');
-    rq.onsuccess = () => resolve(rq.result);
+    rq.onupgradeneeded = () => {
+      if (!rq.result.objectStoreNames.contains('saves')) rq.result.createObjectStore('saves');
+    };
+    rq.onsuccess = () => resolve(trackIdb(rq.result));
     rq.onerror = () => reject(rq.error);
   });
 }
@@ -490,6 +500,7 @@ async function loadSaveFromIdb() {
 }
 
 async function saveToIdb(bytes) {
+  if (globalThis.__SR_WIPING) return;
   try {
     const db = await openIdb();
     await new Promise((resolve, reject) => {
@@ -549,8 +560,10 @@ const EXTRAS_FILE = '/tmp/sunrise/sunrise-extras.txt';
 function filesDb() {
   return new Promise((resolve, reject) => {
     const rq = indexedDB.open(FILES_DB, 1);
-    rq.onupgradeneeded = () => rq.result.createObjectStore(FILES_STORE);
-    rq.onsuccess = () => resolve(rq.result);
+    rq.onupgradeneeded = () => {
+      if (!rq.result.objectStoreNames.contains(FILES_STORE)) rq.result.createObjectStore(FILES_STORE);
+    };
+    rq.onsuccess = () => resolve(trackIdb(rq.result));
     rq.onerror = () => reject(rq.error);
   });
 }
@@ -562,6 +575,7 @@ function reqAsPromise(rq) {
   });
 }
 async function saveDump(bytes) {
+  if (globalThis.__SR_WIPING) return;
   try {
     const db = await openIdb();
     await new Promise((resolve, reject) => {
@@ -2221,7 +2235,7 @@ default_enabled = false
 let _persisting = false;
 let _lastSavedSize = -1;
 async function persistSave(g, opts = {}) {
-  if (!g || !memory || _persisting) return;
+  if (globalThis.__SR_WIPING || !g || !memory || _persisting) return;
   _persisting = true;
   try {
     if (!opts.silent) setProgress(97, '写入存档…');
@@ -2301,3 +2315,92 @@ window.SRLaunch = function () {
   _isolatedPromise.then(boot);
 };
 window.addEventListener('sr-start', () => window.SRLaunch());
+
+
+// ── 彻底重置所有本地数据（含完整 VFS 虚拟文件系统、存档、模组、配置、OPFS 与 SW 缓存）──
+window.SRWipeAllData = async function SRWipeAllData() {
+  globalThis.__SR_WIPING = true;
+  try { if (window.__hbTimer) clearInterval(window.__hbTimer); } catch {}
+  try {
+    for (const w of workers) {
+      try { w.terminate(); } catch {}
+    }
+    workers.length = 0;
+  } catch {}
+  wasmExports = null;
+
+  // 1. 事务级强制清空 VFS 转储库（sunrise-web/saves）与文件库（sunrise-web-files/files），
+  //    即便浏览器暂缓 deleteDatabase，VFS 数据也已 100% 物理抹除。
+  try {
+    const db = await openIdb();
+    await new Promise((resolve) => {
+      try {
+        const tx = db.transaction('saves', 'readwrite');
+        tx.objectStore('saves').clear();
+        tx.oncomplete = tx.onerror = tx.onabort = () => resolve();
+      } catch { resolve(); }
+    });
+  } catch {}
+  try {
+    const fdb = await filesDb();
+    await new Promise((resolve) => {
+      try {
+        const tx = fdb.transaction(FILES_STORE, 'readwrite');
+        tx.objectStore(FILES_STORE).clear();
+        tx.oncomplete = tx.onerror = tx.onabort = () => resolve();
+      } catch { resolve(); }
+    });
+  } catch {}
+
+  // 2. 关闭当前页面持有的全部 IDBDatabase 连接，避免 deleteDatabase 被 onblocked 阻塞。
+  for (const conn of [..._openIdbConns]) {
+    try { conn.close(); } catch {}
+    _openIdbConns.delete(conn);
+  }
+
+  // 3. 删除所有 IndexedDB 数据库
+  const dbNames = new Set(['sunrise-web', FILES_DB]);
+  try {
+    if (indexedDB && typeof indexedDB.databases === 'function') {
+      const dbs = await indexedDB.databases();
+      for (const d of dbs || []) { if (d && d.name) dbNames.add(d.name); }
+    }
+  } catch {}
+  await Promise.all([...dbNames].map((name) => new Promise((resolve) => {
+    try {
+      const req = indexedDB.deleteDatabase(name);
+      req.onsuccess = req.onerror = req.onblocked = () => resolve();
+      setTimeout(resolve, 2500);
+    } catch { resolve(); }
+  })));
+
+  // 4. 清空 OPFS（Origin Private File System，如存在）
+  try {
+    if (navigator.storage && typeof navigator.storage.getDirectory === 'function') {
+      const root = await navigator.storage.getDirectory();
+      if (root && typeof root.entries === 'function') {
+        for await (const [name] of root.entries()) {
+          try { await root.removeEntry(name, { recursive: true }); } catch {}
+        }
+      }
+    }
+  } catch {}
+
+  // 5. 清空 localStorage / sessionStorage / CacheStorage / Service Worker
+  try { localStorage.clear(); } catch {}
+  try { sessionStorage.clear(); } catch {}
+  try {
+    if ('caches' in window) {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((k) => caches.delete(k)));
+    }
+  } catch {}
+  try {
+    if (navigator.serviceWorker && typeof navigator.serviceWorker.getRegistrations === 'function') {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map((r) => r.unregister()));
+    }
+  } catch {}
+
+  window.location.replace(window.location.pathname + window.location.search);
+};
