@@ -728,7 +728,16 @@ function parseDump(bytes) {
     }
     files.push({ path, data });
   }
-  return files;
+  // 自动清理旧版 sr_vfs_seed_file 遗留的「与文件同路径的假目录条目」，
+  // 防止恢复时先种假目录导致新版 sr_vfs_seed_file 返回 -1 丢弃存档/配置。
+  const filePaths = new Set();
+  for (const f of files) { if (f.data !== null) filePaths.add(f.path); }
+  const dedup = new Map();
+  for (const f of files) {
+    if (f.data === null && filePaths.has(f.path)) continue;
+    dedup.set(f.path, f);
+  }
+  return Array.from(dedup.values());
 }
 
 // ---------------------------------------------------------------- SR 文件库
@@ -802,7 +811,14 @@ function parseDumpToFiles(bytes) {
     }
     files.push({ path, data, mtime });
   }
-  return files;
+  const filePaths = new Set();
+  for (const f of files) { if (f.data !== null) filePaths.add(f.path); }
+  const dedup = new Map();
+  for (const f of files) {
+    if (f.data === null && filePaths.has(f.path)) continue;
+    dedup.set(f.path, f);
+  }
+  return Array.from(dedup.values());
 }
 function buildDump(files) {
   files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
@@ -1484,19 +1500,34 @@ async function boot() {
         const files = parseDump(save);
         let n = 0;
         let skipped = 0;
+        // 先种目录、再种文件，且跳过与文件同路径的旧假目录，并释放临时 scratch 缓冲
         for (const f of files) {
+          if (f.data !== null) continue;
+          if (SR_SAFE_MODE && f.path && (f.path.includes('/sunrise-mods/') || f.path.includes('/shaderpacks/'))) { skipped++; continue; }
+          const p = seedStr(g, f.path);
+          g.sr_vfs_seed_dir(p.p, p.n);
+          g.sr_seed_free(p.p, p.n);
+        }
+        for (const f of files) {
+          if (f.data === null) continue;
           if (BOOT_CHANGED && f.path && f.path.endsWith('/sunrise-data.bin')) { skipped++; continue; }
           if (SR_SAFE_MODE && f.path && (f.path.includes('/sunrise-mods/') || f.path.includes('/shaderpacks/'))) { skipped++; continue; }
-          if (f.data) {
-            const p = seedStr(g, f.path);
-            const d = writeScratch(g, f.data);
-            g.sr_vfs_seed_file(p.p, p.n, d, f.data.length);
-            n++;
-          } else {
-            const p = seedStr(g, f.path);
-            g.sr_vfs_seed_dir(p.p, p.n);
-          }
+          const p = seedStr(g, f.path);
+          const d = writeScratch(g, f.data);
+          g.sr_vfs_seed_file(p.p, p.n, d, f.data.length);
+          g.sr_seed_free(d, f.data.length);
+          g.sr_seed_free(p.p, p.n);
+          n++;
         }
+        // 自动自愈：若旧存档里含重复/假目录脏条目，静默写回干净转储
+        try {
+          const cleaned = parseDumpToFiles(save);
+          const rawCnt = new DataView(save.buffer, save.byteOffset, save.byteLength).getUint32(12, true);
+          if (cleaned.length < rawCnt) {
+            await saveDump(buildDump(cleaned));
+            logLine(`[壳] 已自动清理旧存档中的 ${rawCnt - cleaned.length} 条重复/假目录脏条目，持久化恢复正常`);
+          }
+        } catch {}
         setProgress(24, `已恢复存档（${n} 个文件）`);
         if (BOOT_CHANGED && skipped) logLine(`[壳] boot 已更新：作废旧预读缓存 ${skipped} 个（将重新生成）`);
       } catch (e) { console.warn('存档恢复失败，忽略', e); }
