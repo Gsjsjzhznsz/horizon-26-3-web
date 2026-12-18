@@ -10,6 +10,10 @@ import * as import8 from "sr"
 import * as import9 from "sr"
 import * as import10 from "sr"
 import * as import11 from "sr"
+import * as import12 from "sr"
+import * as import13 from "sr"
+import * as import14 from "sr"
+import * as import15 from "sr"
 
 
 /**
@@ -2627,12 +2631,12 @@ function __wbg_get_imports(memory) {
             return ret;
         },
         __wbindgen_generic_0000000000000003: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 31048, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 31044, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_50339d4d5beb70e9___convert__closures_____invoke___wasm_bindgen_50339d4d5beb70e9___JsValue__core_608260b8c0b9affc___result__Result_____wasm_bindgen_50339d4d5beb70e9___JsError___true_);
             return ret;
         },
         __wbindgen_generic_0000000000000004: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 31050, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 31046, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_50339d4d5beb70e9___convert__closures_____invoke___js_sys_4c00ee9abb8fff2f___futures__task__wait_async_polyfill__MessageEvent______true_);
             return ret;
         },
@@ -2790,6 +2794,10 @@ function __wbg_get_imports(memory) {
         "sr": import9,
         "sr": import10,
         "sr": import11,
+        "sr": import12,
+        "sr": import13,
+        "sr": import14,
+        "sr": import15,
     };
 }
 

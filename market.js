@@ -13,10 +13,7 @@
   const $ = (id) => document.getElementById(id);
   const MRD = 'https://api.modrinth.com/v2';
 
-  const SUN_UPSTREAM_URLS = [
-    'https://sunrise-org.github.io/sunrise-mods/v2/index.json',
-    'https://api.codetabs.com/v1/proxy/?quest=' + encodeURIComponent('https://sunrise-org.github.io/sunrise-mods/v2/index.json'),
-  ];
+  const SUN_UPSTREAM_PRIMARY = 'https://sunrise-org.github.io/sunrise-mods/v2/index.json';
   const SUN_AOT_URLS = [
     'https://cdn.jsdelivr.net/gh/Gsjsjzhznsz/sunrise-aot-mods@main/registry/index.json',
     'https://raw.githubusercontent.com/Gsjsjzhznsz/sunrise-aot-mods/main/registry/index.json',
@@ -28,12 +25,6 @@
     'https://raw.githubusercontent.com/horizon-rust/horizon-mods/main/index.json',
   ];
   const NCLR_PRIMARY_ROOT = 'https://nclauncher.top/api/v1/registry/root.json';
-  const NCLR_ROOT_URLS = [
-    NCLR_PRIMARY_ROOT,
-    'https://corsproxy.io/?url=' + encodeURIComponent(NCLR_PRIMARY_ROOT),
-    'https://api.allorigins.win/raw?url=' + encodeURIComponent(NCLR_PRIMARY_ROOT),
-    'https://api.codetabs.com/v1/proxy/?quest=' + encodeURIComponent(NCLR_PRIMARY_ROOT),
-  ];
   const NCLR_LOCAL_MIRROR = new URL('./market/nclr-catalog.json', window.location.href).href;
 
   const VENDORED_SMODS = {
@@ -48,17 +39,104 @@
     equivalent: 'market/hmods/equivalent.hmod',
   };
 
-  const GH_MIRRORS = [
-    (u) => 'https://gh-proxy.com/' + u,
-    (u) => 'https://ghfast.top/' + u,
-    (u) => 'https://api.codetabs.com/v1/proxy/?quest=' + encodeURIComponent(u),
-    (u) => 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u),
+  // ── 扩充版 CORS 代理与 GitHub 镜像节点池（支持并发真实测速与自动优选）──
+  const CORS_NODES = [
+    { id: 'corsproxy_io',   name: 'corsproxy.io',      kind: 'cors', jsonOnly: false, build: (u) => 'https://corsproxy.io/?url=' + encodeURIComponent(u) },
+    { id: 'allorigins',     name: 'allorigins.win',    kind: 'cors', jsonOnly: false, build: (u) => 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u) },
+    { id: 'codetabs',       name: 'codetabs.com',      kind: 'cors', jsonOnly: false, build: (u) => 'https://api.codetabs.com/v1/proxy/?quest=' + encodeURIComponent(u) },
+    { id: 'cors_lol',       name: 'cors.lol',          kind: 'cors', jsonOnly: false, build: (u) => 'https://api.cors.lol/?url=' + encodeURIComponent(u) },
+    { id: 'cors_x2u',       name: 'cors.x2u.in',       kind: 'cors', jsonOnly: false, build: (u) => 'https://cors.x2u.in/' + u },
+    { id: 'cors_eu',        name: 'cors.eu.org',       kind: 'cors', jsonOnly: false, build: (u) => 'https://cors.eu.org/' + u },
+    { id: 'corsproxy_org',  name: 'corsproxy.org',     kind: 'cors', jsonOnly: false, build: (u) => 'https://corsproxy.org/?url=' + encodeURIComponent(u) },
+    { id: 'cors_workers',   name: 'cors.workers.dev',  kind: 'cors', jsonOnly: false, build: (u) => 'https://test.cors.workers.dev/?' + u },
+    { id: 'thingproxy',     name: 'thingproxy (JSON)', kind: 'cors', jsonOnly: true,  build: (u) => 'https://thingproxy.freeboard.io/fetch/' + u },
   ];
-  const PUBLIC_MIRRORS = [
-    (u) => 'https://corsproxy.io/?url=' + encodeURIComponent(u),
-    (u) => 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u),
-    (u) => 'https://api.codetabs.com/v1/proxy/?quest=' + encodeURIComponent(u),
+
+  const GH_MIRROR_NODES = [
+    { id: 'gh_proxy_com',   name: 'gh-proxy.com',      kind: 'gh',   jsonOnly: false, build: (u) => 'https://gh-proxy.com/' + u },
+    { id: 'ghfast_top',     name: 'ghfast.top',        kind: 'gh',   jsonOnly: false, build: (u) => 'https://ghfast.top/' + u },
+    { id: 'gh_proxy_org',   name: 'gh-proxy.org',      kind: 'gh',   jsonOnly: false, build: (u) => 'https://gh-proxy.org/' + u },
+    { id: 'ghproxy_net',    name: 'ghproxy.net',       kind: 'gh',   jsonOnly: false, build: (u) => 'https://ghproxy.net/' + u },
+    { id: 'akams_cn',       name: 'github.akams.cn',   kind: 'gh',   jsonOnly: false, build: (u) => 'https://github.akams.cn/' + u },
+    { id: 'homeboyc_cn',    name: 'ghproxy.homeboyc',  kind: 'gh',   jsonOnly: false, build: (u) => 'https://ghproxy.homeboyc.cn/' + u },
+    { id: 'gh_llkk',        name: 'gh.llkk.cc',        kind: 'gh',   jsonOnly: false, build: (u) => 'https://gh.llkk.cc/' + u },
+    { id: 'geekertao',      name: 'ghfile.geekertao',  kind: 'gh',   jsonOnly: false, build: (u) => 'https://ghfile.geekertao.top/' + u },
   ];
+
+  const ALL_PROXY_NODES = [...CORS_NODES, ...GH_MIRROR_NODES];
+  const NODE_BENCH_KEY = 'sr_market_node_bench_v1';
+  const NODE_PIN_KEY = 'sr_market_node_pin_v1';
+  const NODE_BENCH_TTL = 15 * 60 * 1000;
+  const CORS_PROBE_TARGET = 'https://horizon-rust.github.io/horizon-mods/index.json';
+  const GH_PROBE_TARGET = 'https://raw.githubusercontent.com/Gsjsjzhznsz/sunrise-aot-mods/main/registry/index.json';
+
+  const nodeState = {};
+  for (const n of ALL_PROXY_NODES) nodeState[n.id] = { status: 'idle', rtt: null };
+  let nodeBenchRunning = false;
+  let nodeBenchLastTs = 0;
+  let nodeDrawerOpen = false;
+  let pinnedNodes = { cors: '', gh: '' };
+
+  function loadNodeBenchCache() {
+    try {
+      const pinRaw = JSON.parse(localStorage.getItem(NODE_PIN_KEY) || '{}');
+      if (pinRaw && typeof pinRaw === 'object') {
+        pinnedNodes.cors = String(pinRaw.cors || '');
+        pinnedNodes.gh = String(pinRaw.gh || '');
+      }
+      const raw = JSON.parse(localStorage.getItem(NODE_BENCH_KEY) || 'null');
+      if (raw && raw.ts && (Date.now() - raw.ts) < NODE_BENCH_TTL && raw.stats) {
+        nodeBenchLastTs = raw.ts;
+        for (const n of ALL_PROXY_NODES) {
+          if (raw.stats[n.id]) nodeState[n.id] = raw.stats[n.id];
+        }
+        return true;
+      }
+    } catch {}
+    return false;
+  }
+  function saveNodeBenchCache() {
+    try {
+      nodeBenchLastTs = Date.now();
+      localStorage.setItem(NODE_BENCH_KEY, JSON.stringify({ ts: nodeBenchLastTs, stats: nodeState }));
+    } catch {}
+  }
+  function savePinnedNodes() {
+    try { localStorage.setItem(NODE_PIN_KEY, JSON.stringify(pinnedNodes)); } catch {}
+  }
+  loadNodeBenchCache();
+
+  function sortNodesBySpeed(list, pinId) {
+    return list.slice().sort((a, b) => {
+      if (pinId && a.id === pinId) return -1;
+      if (pinId && b.id === pinId) return 1;
+      const sa = nodeState[a.id] || { status: 'idle', rtt: null };
+      const sb = nodeState[b.id] || { status: 'idle', rtt: null };
+      const aOk = sa.status === 'ok' && sa.rtt != null;
+      const bOk = sb.status === 'ok' && sb.rtt != null;
+      if (aOk !== bOk) return aOk ? -1 : 1;
+      if (aOk && bOk) return sa.rtt - sb.rtt;
+      const aFail = sa.status === 'fail';
+      const bFail = sb.status === 'fail';
+      if (aFail !== bFail) return aFail ? 1 : -1;
+      return 0;
+    });
+  }
+
+  function getSortedCorsNodes(forBinary = false) {
+    const base = forBinary ? CORS_NODES.filter((n) => !n.jsonOnly) : CORS_NODES;
+    return sortNodesBySpeed(base, pinnedNodes.cors);
+  }
+  function getSortedGhMirrors() {
+    return sortNodesBySpeed(GH_MIRROR_NODES, pinnedNodes.gh);
+  }
+
+  function buildSunUpstreamUrls() {
+    return [SUN_UPSTREAM_PRIMARY, ...getSortedCorsNodes(false).slice(0, 5).map((n) => n.build(SUN_UPSTREAM_PRIMARY))];
+  }
+  function buildNclrRootUrls() {
+    return [NCLR_PRIMARY_ROOT, ...getSortedCorsNodes(false).slice(0, 6).map((n) => n.build(NCLR_PRIMARY_ROOT))];
+  }
 
   function mirrorsFor(u) {
     try {
@@ -66,9 +144,134 @@
       if (parsed.origin === location.origin) return [];
       const h = parsed.hostname;
       const isGh = /(^|\.)github\.com$/.test(h) || /(^|\.)githubusercontent\.com$/.test(h) || /(^|\.)github\.io$/.test(h);
-      return (isGh ? GH_MIRRORS : PUBLIC_MIRRORS).map((fn) => ({ u: fn(parsed.href), via: '镜像' }));
+      const list = isGh
+        ? [...getSortedGhMirrors(), ...getSortedCorsNodes(true).slice(0, 4)]
+        : getSortedCorsNodes(true);
+      return list.map((n) => {
+        const st = nodeState[n.id];
+        const rttTag = st && st.status === 'ok' && st.rtt != null ? ` ${st.rtt}ms` : '';
+        return { u: n.build(parsed.href), via: `${n.name}${rttTag}` };
+      });
     } catch {
-      return PUBLIC_MIRRORS.map((fn) => ({ u: fn(u), via: '镜像' }));
+      return getSortedCorsNodes(true).map((n) => ({ u: n.build(u), via: n.name }));
+    }
+  }
+
+  async function probeProxyNode(node, timeoutMs = 4200) {
+    const target = node.kind === 'gh' ? GH_PROBE_TARGET : CORS_PROBE_TARGET;
+    const url = node.build(target);
+    const t0 = performance.now();
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, { signal: ctl.signal, cache: 'no-store' });
+      clearTimeout(timer);
+      if (!res.ok) return { status: 'fail', rtt: null };
+      const txt = await res.text();
+      if (!txt || txt.trim()[0] !== '{') return { status: 'fail', rtt: null };
+      return { status: 'ok', rtt: Math.max(1, Math.round(performance.now() - t0)) };
+    } catch {
+      clearTimeout(timer);
+      return { status: 'fail', rtt: null };
+    }
+  }
+
+  async function benchmarkMarketNodes(force = false) {
+    if (nodeBenchRunning) return;
+    if (!force && nodeBenchLastTs && (Date.now() - nodeBenchLastTs) < NODE_BENCH_TTL) {
+      renderNodeBar();
+      return;
+    }
+    nodeBenchRunning = true;
+    for (const n of ALL_PROXY_NODES) nodeState[n.id] = { status: 'testing', rtt: null };
+    renderNodeBar();
+
+    let cursor = 0;
+    const CONCURRENCY = 6;
+    const worker = async () => {
+      while (cursor < ALL_PROXY_NODES.length) {
+        const node = ALL_PROXY_NODES[cursor++];
+        nodeState[node.id] = await probeProxyNode(node, 4200);
+        renderNodeBar();
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(CONCURRENCY, ALL_PROXY_NODES.length) }, worker));
+    nodeBenchRunning = false;
+    saveNodeBenchCache();
+    renderNodeBar();
+  }
+
+  function renderNodeBar() {
+    const bar = rootEl?.querySelector('#mk-node-summary');
+    const btn = rootEl?.querySelector('#mk-node-bench');
+    const drawer = rootEl?.querySelector('#mk-node-drawer');
+    if (btn) {
+      btn.disabled = nodeBenchRunning;
+      btn.textContent = nodeBenchRunning ? '测速中…' : '测速优选';
+    }
+    const corsSorted = getSortedCorsNodes(false);
+    const ghSorted = getSortedGhMirrors();
+    const bestCors = corsSorted.find((n) => nodeState[n.id]?.status === 'ok');
+    const bestGh = ghSorted.find((n) => nodeState[n.id]?.status === 'ok');
+    const okTotal = ALL_PROXY_NODES.filter((n) => nodeState[n.id]?.status === 'ok').length;
+    if (bar) {
+      if (nodeBenchRunning) {
+        bar.innerHTML = `<span class="qz-badge info">节点测速中… (${okTotal}/${ALL_PROXY_NODES.length} 已连通)</span>`;
+      } else if (okTotal > 0) {
+        const cTxt = bestCors ? `${esc(bestCors.name)} (${nodeState[bestCors.id].rtt}ms)` : '直连';
+        const gTxt = bestGh ? `${esc(bestGh.name)} (${nodeState[bestGh.id].rtt}ms)` : '直连';
+        bar.innerHTML = `<span class="qz-badge ok">CORS 最优: ${cTxt}</span> <span class="qz-badge info">GH 镜像: ${gTxt}</span> <span class="qz-muted">${okTotal}/${ALL_PROXY_NODES.length} 可用</span>`;
+      } else {
+        bar.innerHTML = `<span class="qz-badge dim">共 ${ALL_PROXY_NODES.length} 个加速节点（点击右侧测速优选）</span>`;
+      }
+    }
+    if (drawer) {
+      drawer.style.display = nodeDrawerOpen ? 'block' : 'none';
+      if (nodeDrawerOpen) {
+        const renderGroup = (title, list, kind) => {
+          const pinId = pinnedNodes[kind];
+          const rows = sortNodesBySpeed(list, pinId).map((n) => {
+            const st = nodeState[n.id] || { status: 'idle', rtt: null };
+            const isPin = pinId === n.id;
+            const badge = st.status === 'ok'
+              ? `<span class="qz-badge ok">${st.rtt}ms</span>`
+              : (st.status === 'testing'
+                ? `<span class="qz-badge info">测速中</span>`
+                : (st.status === 'fail' ? `<span class="qz-badge dim">超时</span>` : `<span class="qz-badge dim">待测</span>`));
+            return `<button class="qz-node-item${isPin ? ' active' : ''}" data-mk-pin-kind="${kind}" data-mk-pin-id="${n.id}" type="button">
+              <span class="qz-node-name">${esc(n.name)}${isPin ? ' ★' : ''}</span>
+              ${badge}
+            </button>`;
+          }).join('');
+          return `<div class="mk-node-group">
+            <div class="mk-node-group-head">
+              <span>${title}</span>
+              ${pinId ? `<button class="qz-btn sm" data-mk-unpin="${kind}" type="button">恢复自动优选</button>` : `<span class="qz-muted">点击节点可手动锁定</span>`}
+            </div>
+            <div class="qz-node-grid">${rows}</div>
+          </div>`;
+        };
+        drawer.innerHTML =
+          renderGroup(`通用 CORS 代理（${CORS_NODES.length} 节点）`, CORS_NODES, 'cors') +
+          renderGroup(`GitHub 文件加速镜像（${GH_MIRROR_NODES.length} 节点）`, GH_MIRROR_NODES, 'gh');
+        drawer.querySelectorAll('[data-mk-pin-id]').forEach((el) => {
+          el.addEventListener('click', () => {
+            const k = el.dataset.mkPinKind;
+            const id = el.dataset.mkPinId;
+            pinnedNodes[k] = pinnedNodes[k] === id ? '' : id;
+            savePinnedNodes();
+            renderNodeBar();
+            toast(pinnedNodes[k] ? `已锁定优先节点：${id}` : '已恢复自动测速优选');
+          });
+        });
+        drawer.querySelectorAll('[data-mk-unpin]').forEach((el) => {
+          el.addEventListener('click', () => {
+            pinnedNodes[el.dataset.mkUnpin] = '';
+            savePinnedNodes();
+            renderNodeBar();
+          });
+        });
+      }
     }
   }
 
@@ -229,11 +432,14 @@
     if (!img) return;
     const orig = img.dataset.origSrc || img.getAttribute('src') || '';
     const step = Number(img.dataset.errStep || 0);
-    if (step === 0 && /^https?:\/\//.test(orig) && !orig.includes('corsproxy.io')) {
-      img.dataset.errStep = '1';
-      img.dataset.origSrc = orig;
-      img.src = 'https://corsproxy.io/?url=' + encodeURIComponent(orig);
-      return;
+    if (/^https?:\/\//.test(orig)) {
+      const proxies = getSortedCorsNodes(true);
+      if (step < Math.min(2, proxies.length)) {
+        img.dataset.errStep = String(step + 1);
+        img.dataset.origSrc = orig;
+        img.src = proxies[step].build(orig);
+        return;
+      }
     }
     img.onerror = null;
     img.style.display = 'none';
@@ -545,7 +751,7 @@
 
       let rawMods = [];
       try {
-        const rootRes = await fetchJsonTry(NCLR_ROOT_URLS, 7000);
+        const rootRes = await fetchJsonTry(buildNclrRootUrls(), 7000);
         const rawPayload = extractNclrPayload(rootRes?.json);
         if (rootRes && rawPayload) {
           const payload = JSON.parse(decodeBase64Url(rawPayload));
@@ -553,7 +759,7 @@
           const base = realRootUrl.replace(/root\.json.*$/, '');
           const catPath = payload?.catalogJson?.path || payload?.catalog_json?.path || 'catalog.json';
           const catUrl = catPath.startsWith('http') ? catPath : base + catPath.replace(/^\.?\//, '');
-          const catRes = await fetchJsonTry([catUrl, ...PUBLIC_MIRRORS.map((fn) => fn(catUrl))], 9000);
+          const catRes = await fetchJsonTry([catUrl, ...getSortedCorsNodes(false).slice(0, 6).map((n) => n.build(catUrl))], 9000);
           rawMods = pickMods(catRes?.json);
         }
       } catch {}
@@ -616,7 +822,7 @@
       (async () => {
         if (cache.sunrise.loaded) return;
         const [upRes, aotRes] = await Promise.all([
-          fetchJsonTry(SUN_UPSTREAM_URLS, 14000),
+          fetchJsonTry(buildSunUpstreamUrls(), 14000),
           fetchJsonTry(SUN_AOT_URLS, 14000),
         ]);
         const upItems = upRes ? parseSunriseRegistry(upRes.json, 'https://sunrise-org.github.io/sunrise-mods/', false) : [];
@@ -1072,6 +1278,14 @@
           </select>
         </div>
 
+        <div class="mk-node-bar" id="mk-node-bar">
+          <div class="mk-node-summary" id="mk-node-summary"></div>
+          <div class="mk-node-actions">
+            <button class="qz-btn sm" id="mk-node-bench" type="button">测速优选</button>
+            <button class="qz-btn sm" id="mk-node-toggle" type="button">节点详情 ▾</button>
+          </div>
+        </div>
+        <div class="mk-node-drawer" id="mk-node-drawer" style="display:none"></div>
         <div class="mk-status-bar">
           <span id="mk-status">${esc(T('mk.ready'))}</span>
         </div>
@@ -1146,6 +1360,14 @@
     });
 
     container.querySelector('#mk-close')?.addEventListener('click', closeModal);
+    container.querySelector('#mk-node-bench')?.addEventListener('click', () => benchmarkMarketNodes(true));
+    container.querySelector('#mk-node-toggle')?.addEventListener('click', (e) => {
+      nodeDrawerOpen = !nodeDrawerOpen;
+      e.currentTarget.textContent = nodeDrawerOpen ? '收起节点 ▴' : '节点详情 ▾';
+      renderNodeBar();
+    });
+    renderNodeBar();
+    benchmarkMarketNodes(false);
   }
 
   function ensureOverlay() {

@@ -10,12 +10,95 @@
 // 完整的 wasm 调用栈（默认 10 帧不够定位引擎 panic）。
 Error.stackTraceLimit = 100;
 
-import { setSrContext, sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn, sr_wasm_mods_count, sr_wasm_mods_notify_hook, sr_wasm_mods_compute_fov, sr_wasm_mods_has_hook, sr_wasm_mods_call_hook, sr_wasm_mods_hook_reply } from './sr-host.js?v=0455eceff6ca0f29';
+import { setSrContext, sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn, sr_wasm_mods_count, sr_wasm_mods_notify_hook, sr_wasm_mods_compute_fov, sr_wasm_mods_has_hook, sr_wasm_mods_call_hook, sr_wasm_mods_hook_reply, sr_tcp_connect, sr_tcp_read, sr_tcp_write, sr_tcp_close } from './sr-host.js?v=42168ecd58eec627';
 import { wasmModManager } from './sr-wasm-mods.js?v=b4a9ff5860679ce2';
+import { createNetSab } from './sr-net-ipc.js?v=cc0e015dda3762ac';
 import { CrashGuardian } from './crash-guardian.js?v=d0fed1dafed29588';
-import * as glue from './out/sunrise_client.js?v=475d1633422cc623';
+import * as glue from './out/sunrise_client.js?v=7ea34d6bc470d361';
 
 const IS_TOUCH = matchMedia('(pointer: coarse)').matches;
+
+// ── 多节点 Wisp TCP 联机网络 Worker（早于引擎启动，供主页/设置测速优选与联机复用）──
+const NET_CUSTOM_KEY = 'sr_wisp_custom_v1';
+const NET_PINNED_KEY = 'sr_wisp_pinned_v1';
+const netSab = createNetSab();
+let netWorker = null;
+let netStatusSnapshot = {
+  running: false, activeUrl: '', pinnedUrl: '', customUrl: '',
+  okCount: 0, totalCount: 20, bestRtt: null, bestName: '', nodes: [],
+};
+const netStatusListeners = new Set();
+
+function initNetRelayWorker() {
+  if (netWorker) return netWorker;
+  try {
+    const stamp = new URL(import.meta.url).searchParams.get('v') || '';
+    const nwUrl = new URL('./net-worker.js' + (stamp ? `?v=${stamp}` : ''), import.meta.url).href;
+    netWorker = new Worker(nwUrl, { type: 'module', name: 'sunrise-net-relay' });
+    let savedCustom = '', savedPinned = '';
+    try {
+      savedCustom = localStorage.getItem(NET_CUSTOM_KEY) || '';
+      savedPinned = localStorage.getItem(NET_PINNED_KEY) || '';
+    } catch {}
+    netWorker.onmessage = (e) => {
+      const m = e.data;
+      if (!m) return;
+      if (m.type === 'net-status') {
+        netStatusSnapshot = m;
+        for (const fn of netStatusListeners) { try { fn(m); } catch {} }
+      } else if (m.type === 'log') {
+        try { if (typeof logLine === 'function') logLine(m.text); else console.log(m.text); } catch {}
+      }
+    };
+    netWorker.onerror = (e) => {
+      console.warn('[壳·联机] net-worker 异常:', e && e.message);
+    };
+    netWorker.postMessage({
+      type: 'init',
+      netSab,
+      customUrl: savedCustom,
+      pinnedUrl: savedPinned,
+      autoBench: true,
+    });
+  } catch (e) {
+    console.warn('[壳·联机] 无法启动 net-worker:', e);
+  }
+  return netWorker;
+}
+
+window.SRNetRelay = {
+  getStatus: () => netStatusSnapshot,
+  onStatus: (fn) => {
+    if (typeof fn !== 'function') return () => {};
+    netStatusListeners.add(fn);
+    try { fn(netStatusSnapshot); } catch {}
+    return () => netStatusListeners.delete(fn);
+  },
+  benchmark: () => {
+    const w = initNetRelayWorker();
+    if (w) w.postMessage({ type: 'benchmark' });
+  },
+  setPinned: (url) => {
+    const val = String(url || '').trim();
+    try {
+      if (val) localStorage.setItem(NET_PINNED_KEY, val);
+      else localStorage.removeItem(NET_PINNED_KEY);
+    } catch {}
+    const w = initNetRelayWorker();
+    if (w) w.postMessage({ type: 'set-pinned', url: val });
+  },
+  setCustom: (url) => {
+    const val = String(url || '').trim();
+    try {
+      if (val) { localStorage.setItem(NET_CUSTOM_KEY, val); localStorage.setItem(NET_PINNED_KEY, val); }
+      else { localStorage.removeItem(NET_CUSTOM_KEY); }
+    } catch {}
+    const w = initNetRelayWorker();
+    if (w) w.postMessage({ type: 'set-custom', url: val });
+  },
+};
+initNetRelayWorker();
+
 
 const bootEl = document.getElementById('boot');
 const pbar = document.getElementById('pbar');
@@ -571,7 +654,15 @@ function makeSpawn(module) {
     try {
       const ch = new MessageChannel(); // 该 worker 的嵌套 spawn 请求 → 协调器
       const w = new Worker(workerUrl, { type: 'module', name: `sunrise-w${tid}` });
-      w.postMessage({ tid, module, memory, ctrl: spawnCtrl, spawnPort: ch.port1 }, [ch.port1]);
+      const transfers = [ch.port1];
+      let netPort = null;
+      if (netSab && netWorker) {
+        const nch = new MessageChannel();
+        netPort = nch.port1;
+        transfers.push(nch.port1);
+        try { netWorker.postMessage({ type: 'add-port', port: nch.port2 }, [nch.port2]); } catch {}
+      }
+      w.postMessage({ tid, module, memory, ctrl: spawnCtrl, spawnPort: ch.port1, netSab, netPort }, transfers);
       if (spawnCoordinator) {
         try { spawnCoordinator.postMessage({ type: 'wire', port: ch.port2 }, [ch.port2]); }
         catch { try { ch.port2.close(); } catch { /* 已关 */ } }
@@ -1373,7 +1464,7 @@ async function boot() {
 
     // 注入 glue 的 imports 合并钩子（保留兼容旧胶水；新胶水由下方手动合并）
     globalThis.__sunriseImports = () => ({
-      sr: { sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn: (tid) => spawnFn(tid), sr_wasm_mods_count, sr_wasm_mods_notify_hook, sr_wasm_mods_compute_fov, sr_wasm_mods_has_hook, sr_wasm_mods_call_hook, sr_wasm_mods_hook_reply },
+      sr: { sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn: (tid) => spawnFn(tid), sr_wasm_mods_count, sr_wasm_mods_notify_hook, sr_wasm_mods_compute_fov, sr_wasm_mods_has_hook, sr_wasm_mods_call_hook, sr_wasm_mods_hook_reply, sr_tcp_connect, sr_tcp_read, sr_tcp_write, sr_tcp_close },
     });
 
     // 实例化（手动路径，不走 initSync——start 链必须等播种完成后再由我们调用）。
@@ -1386,7 +1477,7 @@ async function boot() {
       if (typeof getImports !== 'function') throw new Error('glue 无 getImports/__wbg_get_imports 导出（胶水形状不符）');
       const imports = getImports(memory);
       imports['./sunrise_client_bg.js'].memory = memory; // bindgen 从自身模块导入共享内存
-      imports.sr = { sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn: (tid) => spawnFn(tid), sr_wasm_mods_count, sr_wasm_mods_notify_hook, sr_wasm_mods_compute_fov, sr_wasm_mods_has_hook, sr_wasm_mods_call_hook, sr_wasm_mods_hook_reply };
+      imports.sr = { sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn: (tid) => spawnFn(tid), sr_wasm_mods_count, sr_wasm_mods_notify_hook, sr_wasm_mods_compute_fov, sr_wasm_mods_has_hook, sr_wasm_mods_call_hook, sr_wasm_mods_hook_reply, sr_tcp_connect, sr_tcp_read, sr_tcp_write, sr_tcp_close };
       try {
         // 主线程对 >8MB 共享内存禁止同步实例化，必须用异步 instantiate。
         // （传入 Module 时 Promise 直接解析为 Instance。）
@@ -1445,7 +1536,15 @@ async function boot() {
       // SR_R21F: sr_lock_log（分配器锁事件环）——楔死时协调器倒放 acquire/
       // release 序列，点名重入者。
       const lockLogAddr = g.sr_lock_log ? g.sr_lock_log.value : 0;
-      spawnCoordinator.postMessage({ type: 'init', module, memory, ctrl: spawnCtrl, workerUrl, telAddr, telSlots: 33, telStride: 4, opAddr, canaryAddr, lockLogAddr });
+      let coordNetPort = null;
+      const coordTransfers = [];
+      if (netSab && netWorker) {
+        const cnch = new MessageChannel();
+        coordNetPort = cnch.port1;
+        coordTransfers.push(cnch.port1);
+        try { netWorker.postMessage({ type: 'add-port', port: cnch.port2 }, [cnch.port2]); } catch {}
+      }
+      spawnCoordinator.postMessage({ type: 'init', module, memory, ctrl: spawnCtrl, workerUrl, telAddr, telSlots: 33, telStride: 4, opAddr, canaryAddr, lockLogAddr, netSab, netCtrlPort: coordNetPort }, coordTransfers);
       window.SRCoordinator = spawnCoordinator;
     } catch (err) {
       console.warn('[壳] spawn 协调器创建失败，退回页面仲裁（嵌套 spawn 在主线程 join 期间会饿死）', err);

@@ -15,7 +15,7 @@
 // （1=已受理，-1=受理失败），协调器原子写入并 notify 唤醒等待的请求方。
 'use strict';
 
-let mod = null, mem = null, ctrl = null, workerUrl = '';
+let mod = null, mem = null, ctrl = null, workerUrl = '', netSab = null, netCtrlPort = null;
 // SR_R18C: 线程相位表（wasm sr_tel_table 数据导出的地址）。
 // SR_R20: 每 tid 四列 u32：[相位, FS锁完成数, malloc完成数, 在途分配请求字节]，
 // 表尾两个全局字：[liveKiB, 分配失败次数]。相位：
@@ -319,9 +319,15 @@ function doSpawn(tid) {
   try {
     const ch = new MessageChannel();
     const w = new Worker(workerUrl, { type: 'module', name: `sunrise-w${tid}` });
-    // port1 进新 Worker 作嵌套 spawn 请求通道；port2 留在协调器收请求/取消。
-    // 该 Worker 的日志与初始化应答走 owner 通道（w.onmessage）。
-    w.postMessage({ tid, module: mod, memory: mem, ctrl, spawnPort: ch.port1 }, [ch.port1]);
+    const transfers = [ch.port1];
+    let netPort = null;
+    if (netSab && netCtrlPort) {
+      const nch = new MessageChannel();
+      netPort = nch.port1;
+      transfers.push(nch.port1);
+      try { netCtrlPort.postMessage({ type: 'add-port', port: nch.port2 }, [nch.port2]); } catch {}
+    }
+    w.postMessage({ tid, module: mod, memory: mem, ctrl, spawnPort: ch.port1, netSab, netPort }, transfers);
     w.onmessage = (e) => onWorkerMsg(e, tid);
     ch.port2.onmessage = (e) => onWorkerMsg(e, tid);
     spawnWorkers.set(tid, { w, port: ch.port2, t0: Date.now() });
@@ -383,6 +389,8 @@ self.onmessage = (e) => {
     mem = d.memory || null;
     ctrl = d.ctrl || null;
     workerUrl = d.workerUrl || '';
+    netSab = d.netSab || null;
+    netCtrlPort = d.netCtrlPort || null;
     telAddr = d.telAddr || 0;
     telSlots = d.telSlots || 0;
     telStride = d.telStride || 4;

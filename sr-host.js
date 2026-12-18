@@ -1,8 +1,12 @@
 // sr 导入模块实现（由 main.js 注入运行时上下文；glue 通过 import map 引用本模块）。
 'use strict';
 
+import { srTcpConnect, srTcpRead, srTcpWrite, srTcpClose } from './sr-net-ipc.js?v=cc0e015dda3762ac';
+
 const ctx = {
   memory: null,
+  netSab: null,
+  netPort: null,
   write: () => 0,
   exit: () => { throw new Error('sr_exit 在引导前被调用'); },
   spawn: () => -1,
@@ -108,4 +112,21 @@ export function sr_wasm_mods_hook_reply(outPtr, outCap) {
   }
   _pendingHookReply = new Uint8Array(0);
   return n;
+}
+
+// ─── 浏览器 TCP 联机宿主桥接（Wisp v1 多节点测速中继池）────────────────────
+export function sr_tcp_connect(hostPtr, hostLen, port, timeoutMs) {
+  return srTcpConnect(ctx.memory, ctx.netSab, ctx.netPort, hostPtr, hostLen, port, timeoutMs);
+}
+
+export function sr_tcp_read(handle, bufPtr, bufLen, timeoutMs) {
+  return srTcpRead(ctx.memory, ctx.netSab, handle, bufPtr, bufLen, timeoutMs);
+}
+
+export function sr_tcp_write(handle, dataPtr, dataLen) {
+  return srTcpWrite(ctx.memory, ctx.netSab, ctx.netPort, handle, dataPtr, dataLen);
+}
+
+export function sr_tcp_close(handle) {
+  srTcpClose(ctx.netSab, ctx.netPort, handle);
 }

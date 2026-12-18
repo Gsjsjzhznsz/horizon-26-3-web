@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#0e1026">
 <title>Quartz Sunrise 26.3 Web</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%230e1026'/%3E%3Crect x='3' y='3' width='10' height='10' rx='2' fill='%238b8cff'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="./style.css?v=d5a441fcdaae885d">
+<link rel="stylesheet" href="./style.css?v=844a93e546157f51">
 </head>
 <body data-ctrl="auto">
 
@@ -132,6 +132,7 @@
               <span class="qz-badge ok" id="menu-status">引擎：待启动</span>
               <span class="qz-badge info" id="home-gpu-badge">检测 GPU…</span>
               <span class="qz-badge dim" id="home-coi-badge">隔离检测中</span>
+              <button class="qz-badge info" id="home-relay-badge" type="button" style="cursor:pointer;border:none">TCP 联机：测速中…</button>
             </div>
             <h1 class="qz-hero-title">Quartz Sunrise 26.3 Web</h1>
             <p class="qz-hero-sub" data-i18n="home.sub">Rust 原生 Minecraft 客户端 WebAssembly 移植版 · 支持 WebGPU 硬件渲染、.smod / .hmod 双格式模组与 Quartz 风格高级引擎配置。</p>
@@ -175,6 +176,28 @@
             </div>
             <div class="qz-stat-desc" data-i18n="home.stat_opt_desc">直接读写 options.txt / sunrise-graphics.txt / sunrise-extras.txt</div>
           </button>
+        </div>
+
+        <div class="qz-card qz-relay-card" id="qz-relay-card">
+          <div class="qz-card-head" style="flex-wrap:wrap;gap:8px">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <span style="font-weight:700">🌐 TCP 多人联机中继（多节点测速优选）</span>
+              <span class="qz-badge info" id="relay-active-badge">测速中…</span>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <button class="qz-btn sm primary" id="relay-bench-btn" type="button">测速优选</button>
+              <button class="qz-btn sm" id="relay-toggle-btn" type="button">节点列表 ▾</button>
+            </div>
+          </div>
+          <div class="qz-muted" id="relay-hint" style="margin-top:6px;font-size:12px">通过 Wisp v1 协议将游戏内原版 TCP 联机（多人服务器列表 Ping + 进服）路由至最低延迟公共节点，断线自动切换备用节点。</div>
+          <div id="relay-drawer" class="mk-node-drawer" style="display:none;margin-top:10px">
+            <div class="relay-custom-row">
+              <input class="mk-search" id="relay-custom-input" type="url" placeholder="自定义 Wisp 中继地址，例如 wss://your-wisp.example/wisp/" style="flex:1;min-width:220px">
+              <button class="qz-btn sm primary" id="relay-custom-save" type="button">保存并使用</button>
+              <button class="qz-btn sm" id="relay-auto-btn" type="button">自动优选最快</button>
+            </div>
+            <div id="relay-node-grid" class="qz-node-grid" style="margin-top:10px"></div>
+          </div>
         </div>
 
         <div class="qz-card qz-drop-card">
@@ -470,10 +493,10 @@
 <script src="./audio.js?v=3012e883e0f46468"></script>
 <script src="./sr-input.js?v=8fe748f53fbe22f9"></script>
 <script type="importmap">
-{ "imports": { "sr": "./sr-host.js?v=0455eceff6ca0f29" } }
+{ "imports": { "sr": "./sr-host.js?v=42168ecd58eec627" } }
 </script>
-<script type="module" src="./main.js?v=86a80bf5d59a2619"></script>
-<script type="module" src="./ui.js?v=f51aaaa445985789"></script>
-<script type="module" src="./market.js?v=7f31b21439ac6043"></script>
+<script type="module" src="./main.js?v=7bdc43d9d43b6a40"></script>
+<script type="module" src="./ui.js?v=2ba2209cc176e3e2"></script>
+<script type="module" src="./market.js?v=7b930f189a96fd5f"></script>
 </body>
 </html>

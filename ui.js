@@ -1771,3 +1771,141 @@ function renderAboutEnv() {
     });
   }
 }
+
+/* ───────────────────── TCP 联机多节点测速优选面板 ───────────────────── */
+(function initTcpRelayPanel() {
+  const heroBadge = $('home-relay-badge');
+  const activeBadge = $('relay-active-badge');
+  const benchBtn = $('relay-bench-btn');
+  const toggleBtn = $('relay-toggle-btn');
+  const drawer = $('relay-drawer');
+  const grid = $('relay-node-grid');
+  const customInput = $('relay-custom-input');
+  const customSave = $('relay-custom-save');
+  const autoBtn = $('relay-auto-btn');
+  let drawerOpen = false;
+
+  function escHtml(v) {
+    return String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    }[c]));
+  }
+
+  function renderRelayStatus(st) {
+    if (!st) return;
+    const ok = st.okCount || 0;
+    const total = st.totalCount || 0;
+    const rttTxt = st.bestRtt != null ? `${st.bestRtt}ms` : '';
+    const isPinned = Boolean(st.pinnedUrl);
+
+    if (benchBtn) {
+      benchBtn.disabled = Boolean(st.running);
+      benchBtn.textContent = st.running ? '测速中…' : '测速优选';
+    }
+    if (heroBadge) {
+      if (st.running) {
+        heroBadge.className = 'qz-badge info';
+        heroBadge.textContent = `TCP 联机：测速中 (${ok}/${total})`;
+      } else if (ok > 0) {
+        heroBadge.className = 'qz-badge ok';
+        heroBadge.textContent = `TCP 联机：${rttTxt || '就绪'} (${ok}/${total})`;
+      } else if (st.customUrl) {
+        heroBadge.className = 'qz-badge info';
+        heroBadge.textContent = 'TCP 联机：自定义节点';
+      } else {
+        heroBadge.className = 'qz-badge warn';
+        heroBadge.textContent = `TCP 联机：0/${total} 可用`;
+      }
+    }
+    if (activeBadge) {
+      if (st.running) {
+        activeBadge.className = 'qz-badge info';
+        activeBadge.textContent = `正在并发测速 ${ok}/${total}…`;
+      } else if (ok > 0) {
+        activeBadge.className = 'qz-badge ok';
+        activeBadge.textContent = `${isPinned ? '已锁定' : '当前最优'}：${st.bestName || st.activeUrl} ${rttTxt} (${ok}/${total} 可用)`;
+      } else if (st.customUrl) {
+        activeBadge.className = 'qz-badge info';
+        activeBadge.textContent = `自定义：${st.customUrl}`;
+      } else {
+        activeBadge.className = 'qz-badge warn';
+        activeBadge.textContent = '暂无公共节点响应，可点击重试或填入自定义 Wisp';
+      }
+    }
+    if (customInput && !customInput.matches(':focus') && st.customUrl) {
+      customInput.value = st.customUrl;
+    }
+    if (grid && drawerOpen && Array.isArray(st.nodes)) {
+      const sorted = st.nodes.slice().sort((a, b) => {
+        if (st.pinnedUrl && a.url === st.pinnedUrl) return -1;
+        if (st.pinnedUrl && b.url === st.pinnedUrl) return 1;
+        const aOk = a.status === 'ok' && a.rtt != null;
+        const bOk = b.status === 'ok' && b.rtt != null;
+        if (aOk !== bOk) return aOk ? -1 : 1;
+        if (aOk && bOk) return a.rtt - b.rtt;
+        return 0;
+      });
+      grid.innerHTML = sorted.map((n) => {
+        const isActive = st.activeUrl === n.url;
+        const isPin = st.pinnedUrl === n.url;
+        const badge = n.status === 'ok'
+          ? `<span class="qz-badge ok">${n.rtt}ms</span>`
+          : (n.status === 'testing'
+            ? `<span class="qz-badge info">测速中</span>`
+            : (n.status === 'fail'
+              ? `<span class="qz-badge dim">${escHtml(n.lastErr || '超时')}</span>`
+              : `<span class="qz-badge dim">待测</span>`));
+        return `<button class="qz-node-item${isActive || isPin ? ' active' : ''}" data-relay-url="${escHtml(n.url)}" title="${escHtml(n.url)}" type="button">
+          <span class="qz-node-name">${escHtml(n.name)} <small class="qz-muted">${escHtml(n.region || '')}</small>${isPin ? ' ★' : ''}</span>
+          ${badge}
+        </button>`;
+      }).join('');
+      grid.querySelectorAll('[data-relay-url]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const url = btn.dataset.relayUrl;
+          window.SRNetRelay?.setPinned?.(url);
+          if (typeof toast === 'function') toast(`已切换联机中继节点：${url}`);
+        });
+      });
+    }
+  }
+
+  heroBadge?.addEventListener('click', () => {
+    drawerOpen = true;
+    if (drawer) drawer.style.display = 'block';
+    if (toggleBtn) toggleBtn.textContent = '收起列表 ▴';
+    renderRelayStatus(window.SRNetRelay?.getStatus?.());
+    $('qz-relay-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  });
+  toggleBtn?.addEventListener('click', () => {
+    drawerOpen = !drawerOpen;
+    if (drawer) drawer.style.display = drawerOpen ? 'block' : 'none';
+    toggleBtn.textContent = drawerOpen ? '收起列表 ▴' : '节点列表 ▾';
+    renderRelayStatus(window.SRNetRelay?.getStatus?.());
+  });
+  benchBtn?.addEventListener('click', () => window.SRNetRelay?.benchmark?.());
+  customSave?.addEventListener('click', () => {
+    const val = (customInput?.value || '').trim();
+    if (val && !/^wss?:\/\//i.test(val)) {
+      if (typeof toast === 'function') toast('请输入以 wss:// 或 ws:// 开头的 Wisp 地址');
+      return;
+    }
+    window.SRNetRelay?.setCustom?.(val);
+    if (val) window.SRNetRelay?.benchmark?.();
+    if (typeof toast === 'function') toast(val ? '已保存自定义 Wisp 节点并开始测速' : '已清除自定义节点');
+  });
+  autoBtn?.addEventListener('click', () => {
+    window.SRNetRelay?.setPinned?.('');
+    window.SRNetRelay?.benchmark?.();
+    if (typeof toast === 'function') toast('已恢复自动测速优选最快节点');
+  });
+
+  function attach() {
+    if (window.SRNetRelay && typeof window.SRNetRelay.onStatus === 'function') {
+      window.SRNetRelay.onStatus(renderRelayStatus);
+    } else {
+      setTimeout(attach, 200);
+    }
+  }
+  attach();
+})();

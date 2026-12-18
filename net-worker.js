@@ -1,0 +1,570 @@
+// net-worker.js — Sunrise Web 专职 TCP 联机网络 Worker（Wisp v1 多节点测速优选 + 故障自动切换）
+'use strict';
+
+import {
+  NET_SLOT_COUNT, NET_RX_CAP, NET_RX_MASK, NET_TX_CAP, NET_TX_MASK,
+  IDX_STATE, IDX_ERR, IDX_REQ_ACK, IDX_PORT, IDX_TIMEOUT, IDX_HOST_LEN,
+  IDX_RX_HEAD, IDX_RX_TAIL, IDX_TX_HEAD, IDX_TX_TAIL, IDX_RX_NOTIFY,
+  ST_FREE, ST_CONNECTING, ST_OPEN, ST_EOF, ST_ERROR, ST_CLOSED,
+  slotViews,
+} from './sr-net-ipc.js?v=cc0e015dda3762ac';
+
+export const DEFAULT_WISP_NODES = [
+  { id: 'mercury',      name: 'MercuryWorkshop 官方',  region: 'Global', url: 'wss://wisp.mercurywork.shop/' },
+  { id: 'anura',        name: 'Anura Pro',             region: 'US',     url: 'wss://anura.pro/' },
+  { id: 'xutilities',   name: 'xUtilities Main',       region: 'US',     url: 'wss://wisp.xutilities.dev/' },
+  { id: 'bare_fly',     name: 'TOMP Fly.io',           region: 'Global', url: 'wss://bare-server.fly.dev/wisp/' },
+  { id: 'gointospace',  name: 'GoIntoSpace',           region: 'US',     url: 'wss://gointospace.app/wisp/' },
+  { id: 'tungtung',     name: 'TungTung',              region: 'Global', url: 'wss://tungtung.best/wisp/' },
+  { id: 'terbium',      name: 'Terbium',               region: 'US',     url: 'wss://wisp.terbiumon.top/' },
+  { id: 'rhw',          name: 'Rhw One',               region: 'EU',     url: 'wss://wisp.rhw.one/' },
+  { id: 'epoxy_r58',    name: 'Epoxy R58',             region: 'US',     url: 'wss://epoxy.r58playz.dev/wisp/' },
+  { id: 'pgis_sg',      name: 'PGIS 新加坡',            region: 'Asia',   url: 'wss://pgis-wisp-3.onrender.com/' },
+  { id: 'pgis_eu',      name: 'PGIS 法兰克福',          region: 'EU',     url: 'wss://pgis-wisp.onrender.com/' },
+  { id: 'pgis_us',      name: 'PGIS 美东俄亥俄',        region: 'US',     url: 'wss://pgis-wisp-2.onrender.com/' },
+  { id: 'pgis_replit',  name: 'PGIS Replit',           region: 'US',     url: 'wss://homework--spmspy0800.replit.app/wisp/' },
+  { id: 'ritebooks',    name: 'RiteBooks',             region: 'Global', url: 'wss://3658729.ritebooks.com/wisp/' },
+  { id: 'sciencepark',  name: 'SciencePark',           region: 'Global', url: 'wss://sciencepark.cc/wisp/' },
+  { id: 'bizschool',    name: 'BusinessSchool',        region: 'Global', url: 'wss://businessschool.cc/wisp/' },
+  { id: 'shop1stop',    name: 'Shop1Stop',             region: 'Global', url: 'wss://info.shop1stoponline.com/wisp/' },
+  { id: 'videnom',      name: 'Videnom',               region: 'Global', url: 'wss://info.videnom.com/wisp/' },
+  { id: 'lunar',        name: 'Lunar Scholar',         region: 'US',     url: 'wss://lunar.globalscholarpress.com/w/' },
+  { id: 'silvia',       name: 'Space Silvia',          region: 'SA',     url: 'wss://space.kkmsilvia.com/wisp/' },
+];
+
+const PKT_CONNECT = 0x01;
+const PKT_DATA = 0x02;
+const PKT_CONTINUE = 0x03;
+const PKT_CLOSE = 0x04;
+const STREAM_TCP = 0x01;
+const MAX_WISP_CHUNK = 16384;
+
+const dec = new TextDecoder();
+const enc = new TextEncoder();
+
+let netSab = null;
+let nodes = DEFAULT_WISP_NODES.map((n) => ({
+  ...n,
+  status: 'idle',
+  rtt: null,
+  lastErr: '',
+}));
+let customUrl = '';
+let pinnedUrl = '';
+let activeUrl = '';
+let benchRunning = false;
+
+let wispWs = null;
+let wispWsUrl = '';
+let wispReady = false;
+let wispInitCredit = 127;
+let wispOpenPromise = null;
+let nextStreamId = 1;
+
+const streamsById = new Map();
+const slotToStream = new Map();
+
+function log(text) {
+  try { self.postMessage({ type: 'log', text: `[壳·联机] ${text}` }); } catch {}
+}
+
+function getAllCandidateNodes() {
+  const list = [];
+  if (customUrl && /^wss?:\/\//i.test(customUrl)) {
+    list.push({ id: 'custom', name: '自定义节点', region: 'Custom', url: customUrl, status: 'idle', rtt: null, lastErr: '' });
+  }
+  for (const n of nodes) {
+    if (!customUrl || n.url !== customUrl) list.push(n);
+  }
+  return list;
+}
+
+function emitStatus() {
+  const all = getAllCandidateNodes();
+  const okList = all.filter((n) => n.status === 'ok' && n.rtt != null).sort((a, b) => a.rtt - b.rtt);
+  const best = pinnedUrl
+    ? (all.find((n) => n.url === pinnedUrl) || { url: pinnedUrl, name: '自定义/锁定节点', rtt: null, status: 'idle' })
+    : (okList[0] || all[0] || null);
+  if (best && !activeUrl) activeUrl = best.url;
+  try {
+    self.postMessage({
+      type: 'net-status',
+      running: benchRunning,
+      activeUrl: activeUrl || (best ? best.url : ''),
+      pinnedUrl,
+      customUrl,
+      okCount: okList.length,
+      totalCount: all.length,
+      bestRtt: best && best.rtt != null ? best.rtt : null,
+      bestName: best ? best.name : '',
+      nodes: all.map((n) => ({
+        id: n.id,
+        name: n.name,
+        region: n.region,
+        url: n.url,
+        status: n.status,
+        rtt: n.rtt,
+        lastErr: n.lastErr,
+      })),
+    });
+  } catch {}
+}
+
+function probeWispNode(url, timeoutMs = 4200) {
+  return new Promise((resolve) => {
+    const t0 = performance.now();
+    let done = false;
+    let ws = null;
+    const finish = (ok, rtt, err) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (ws) {
+        try { ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null; ws.close(); } catch {}
+      }
+      resolve({ ok, rtt, err });
+    };
+    const timer = setTimeout(() => finish(false, null, '超时'), timeoutMs);
+    try {
+      ws = new WebSocket(url);
+      ws.binaryType = 'arraybuffer';
+    } catch (e) {
+      finish(false, null, String(e && e.message || 'WS 初始化失败'));
+      return;
+    }
+    ws.onmessage = (ev) => {
+      if (!(ev.data instanceof ArrayBuffer)) {
+        finish(false, null, '非二进制帧');
+        return;
+      }
+      const dv = new DataView(ev.data);
+      if (dv.byteLength >= 9 && dv.getUint8(0) === PKT_CONTINUE && dv.getUint32(1, true) === 0) {
+        const rtt = Math.max(1, Math.round(performance.now() - t0));
+        finish(true, rtt, '');
+      } else {
+        finish(false, null, '非 Wisp 协议');
+      }
+    };
+    ws.onerror = () => finish(false, null, '连接失败');
+    ws.onclose = (ev) => finish(false, null, `关闭(${ev.code})`);
+  });
+}
+
+async function runBenchmark() {
+  if (benchRunning) return;
+  benchRunning = true;
+  const targetList = getAllCandidateNodes();
+  for (const n of targetList) {
+    n.status = 'testing';
+    n.rtt = null;
+    n.lastErr = '';
+  }
+  emitStatus();
+
+  const CONCURRENCY = 8;
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < targetList.length) {
+      const idx = cursor++;
+      const node = targetList[idx];
+      const res = await probeWispNode(node.url, 4200);
+      node.status = res.ok ? 'ok' : 'fail';
+      node.rtt = res.rtt;
+      node.lastErr = res.err || '';
+      const orig = nodes.find((x) => x.url === node.url);
+      if (orig) {
+        orig.status = node.status;
+        orig.rtt = node.rtt;
+        orig.lastErr = node.lastErr;
+      }
+      emitStatus();
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, targetList.length) }, worker));
+
+  nodes.sort((a, b) => {
+    const aOk = a.status === 'ok' && a.rtt != null;
+    const bOk = b.status === 'ok' && b.rtt != null;
+    if (aOk !== bOk) return aOk ? -1 : 1;
+    if (aOk && bOk) return a.rtt - b.rtt;
+    return 0;
+  });
+
+  const okNodes = getAllCandidateNodes().filter((n) => n.status === 'ok' && n.rtt != null).sort((a, b) => a.rtt - b.rtt);
+  if (pinnedUrl) {
+    activeUrl = pinnedUrl;
+  } else if (okNodes.length > 0) {
+    activeUrl = okNodes[0].url;
+    log(`测速完成：${okNodes.length}/${targetList.length} 节点可用，已优选 ${okNodes[0].name} (${okNodes[0].rtt}ms)`);
+  } else {
+    log(`测速完成：0/${targetList.length} 公共节点响应，可在设置中填入自建/自定义 Wisp 节点`);
+  }
+  benchRunning = false;
+  emitStatus();
+}
+
+function closeActiveWisp() {
+  wispReady = false;
+  wispOpenPromise = null;
+  if (wispWs) {
+    try { wispWs.onopen = wispWs.onmessage = wispWs.onerror = wispWs.onclose = null; wispWs.close(); } catch {}
+    wispWs = null;
+  }
+  wispWsUrl = '';
+  for (const [sid, st] of streamsById.entries()) {
+    failSlot(st.slot, ST_EOF, -1);
+    slotToStream.delete(st.slot);
+    streamsById.delete(sid);
+  }
+}
+
+function getOrderedRelayUrls() {
+  const urls = [];
+  const push = (u) => { if (u && /^wss?:\/\//i.test(u) && !urls.includes(u)) urls.push(u); };
+  if (pinnedUrl) push(pinnedUrl);
+  if (customUrl) push(customUrl);
+  if (activeUrl) push(activeUrl);
+  const all = getAllCandidateNodes();
+  all.filter((n) => n.status === 'ok' && n.rtt != null)
+    .sort((a, b) => a.rtt - b.rtt)
+    .forEach((n) => push(n.url));
+  all.filter((n) => n.status !== 'fail').forEach((n) => push(n.url));
+  return urls;
+}
+
+function openWispConnection(url, timeoutMs = 5000) {
+  return new Promise((resolve, reject) => {
+    let done = false;
+    let ws;
+    const timer = setTimeout(() => {
+      if (done) return;
+      done = true;
+      try { ws && ws.close(); } catch {}
+      reject(new Error('Wisp 握手超时'));
+    }, timeoutMs);
+
+    try {
+      ws = new WebSocket(url);
+      ws.binaryType = 'arraybuffer';
+    } catch (e) {
+      clearTimeout(timer);
+      reject(e);
+      return;
+    }
+
+    ws.onmessage = (ev) => {
+      if (!(ev.data instanceof ArrayBuffer)) return;
+      const buf = new Uint8Array(ev.data);
+      if (buf.byteLength < 5) return;
+      const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+      const type = dv.getUint8(0);
+      const sid = dv.getUint32(1, true);
+
+      if (!done) {
+        if (type === PKT_CONTINUE && sid === 0 && buf.byteLength >= 9) {
+          done = true;
+          clearTimeout(timer);
+          wispWs = ws;
+          wispWsUrl = url;
+          wispReady = true;
+          wispInitCredit = Math.max(16, dv.getUint32(5, true) || 127);
+          activeUrl = url;
+          emitStatus();
+          resolve(ws);
+        } else {
+          done = true;
+          clearTimeout(timer);
+          try { ws.close(); } catch {}
+          reject(new Error('非 Wisp 协议响应'));
+        }
+        return;
+      }
+
+      handleWispPacket(type, sid, buf);
+    };
+
+    ws.onerror = () => {
+      if (!done) {
+        done = true;
+        clearTimeout(timer);
+        reject(new Error('Wisp WS 连接失败'));
+      }
+    };
+
+    ws.onclose = () => {
+      if (!done) {
+        done = true;
+        clearTimeout(timer);
+        reject(new Error('Wisp WS 意外关闭'));
+      } else if (ws === wispWs) {
+        closeActiveWisp();
+      }
+    };
+  });
+}
+
+async function ensureWispReady(timeoutMs = 7000) {
+  if (wispReady && wispWs && wispWs.readyState === WebSocket.OPEN) {
+    return wispWs;
+  }
+  if (wispOpenPromise) return wispOpenPromise;
+
+  wispOpenPromise = (async () => {
+    const candidates = getOrderedRelayUrls();
+    const maxTries = Math.min(candidates.length, 6);
+    for (let i = 0; i < maxTries; i++) {
+      const url = candidates[i];
+      try {
+        const ws = await openWispConnection(url, Math.min(4500, timeoutMs));
+        log(`已连接中继节点: ${url}`);
+        return ws;
+      } catch (e) {
+        log(`中继节点 ${url} 不可用（${e.message}），尝试下一节点…`);
+        const n = nodes.find((x) => x.url === url);
+        if (n) { n.status = 'fail'; n.lastErr = e.message; }
+      }
+    }
+    throw new Error('无可用 Wisp 中继节点');
+  })();
+
+  try {
+    return await wispOpenPromise;
+  } finally {
+    wispOpenPromise = null;
+  }
+}
+
+function sendWispConnect(ws, streamId, host, port) {
+  const hostBytes = enc.encode(host);
+  const pkt = new Uint8Array(8 + hostBytes.byteLength);
+  const dv = new DataView(pkt.buffer);
+  dv.setUint8(0, PKT_CONNECT);
+  dv.setUint32(1, streamId, true);
+  dv.setUint8(5, STREAM_TCP);
+  dv.setUint16(6, port & 0xffff, true);
+  pkt.set(hostBytes, 8);
+  ws.send(pkt);
+}
+
+function sendWispData(ws, streamId, payload) {
+  const pkt = new Uint8Array(5 + payload.byteLength);
+  const dv = new DataView(pkt.buffer);
+  dv.setUint8(0, PKT_DATA);
+  dv.setUint32(1, streamId, true);
+  pkt.set(payload, 5);
+  ws.send(pkt);
+}
+
+function sendWispClose(ws, streamId, reason = 0x02) {
+  const pkt = new Uint8Array(6);
+  const dv = new DataView(pkt.buffer);
+  dv.setUint8(0, PKT_CLOSE);
+  dv.setUint32(1, streamId, true);
+  dv.setUint8(5, reason);
+  try { ws.send(pkt); } catch {}
+}
+
+function writeRxToSlot(slot, payload) {
+  if (!netSab || payload.byteLength === 0) return;
+  const { hdr, rx } = slotViews(netSab, slot);
+  let off = 0;
+  const total = payload.byteLength;
+  while (off < total) {
+    const st = Atomics.load(hdr, IDX_STATE);
+    if (st === ST_CLOSED || st === ST_FREE) return;
+    const head = Atomics.load(hdr, IDX_RX_HEAD) >>> 0;
+    const tail = Atomics.load(hdr, IDX_RX_TAIL) >>> 0;
+    const used = (tail - head) >>> 0;
+    const free = NET_RX_CAP - 1 - used;
+    if (free <= 0) {
+      Atomics.add(hdr, IDX_RX_NOTIFY, 1);
+      Atomics.notify(hdr, IDX_RX_NOTIFY);
+      const rest = payload.slice(off);
+      setTimeout(() => writeRxToSlot(slot, rest), 4);
+      return;
+    }
+    const chunk = Math.min(free, total - off);
+    const start = tail & NET_RX_MASK;
+    const first = Math.min(chunk, NET_RX_CAP - start);
+    rx.set(payload.subarray(off, off + first), start);
+    if (chunk > first) {
+      rx.set(payload.subarray(off + first, off + chunk), 0);
+    }
+    Atomics.store(hdr, IDX_RX_TAIL, (tail + chunk) | 0);
+    Atomics.add(hdr, IDX_RX_NOTIFY, 1);
+    Atomics.notify(hdr, IDX_RX_NOTIFY);
+    off += chunk;
+  }
+}
+
+function failSlot(slot, state, errCode) {
+  if (!netSab) return;
+  const { hdr } = slotViews(netSab, slot);
+  const cur = Atomics.load(hdr, IDX_STATE);
+  if (cur === ST_FREE) return;
+  Atomics.store(hdr, IDX_ERR, errCode | 0);
+  if (cur !== ST_CLOSED) {
+    Atomics.store(hdr, IDX_STATE, state);
+  }
+  Atomics.store(hdr, IDX_REQ_ACK, 1);
+  Atomics.notify(hdr, IDX_REQ_ACK);
+  Atomics.add(hdr, IDX_RX_NOTIFY, 1);
+  Atomics.notify(hdr, IDX_RX_NOTIFY);
+}
+
+function handleWispPacket(type, sid, buf) {
+  const st = streamsById.get(sid);
+  if (!st) return;
+
+  if (type === PKT_DATA) {
+    if (buf.byteLength > 5) {
+      writeRxToSlot(st.slot, buf.subarray(5));
+    }
+  } else if (type === PKT_CONTINUE) {
+    if (buf.byteLength >= 9) {
+      const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+      st.credit = dv.getUint32(5, true);
+      drainSlotTx(st.slot);
+    }
+  } else if (type === PKT_CLOSE) {
+    const reason = buf.byteLength >= 6 ? buf[5] : 0x01;
+    let errCode = -1;
+    if (reason === 0x42) errCode = -3;
+    else if (reason === 0x44) errCode = -2;
+    const nextState = (reason === 0x02 || reason === 0x03) ? ST_EOF : ST_ERROR;
+    streamsById.delete(sid);
+    slotToStream.delete(st.slot);
+    failSlot(st.slot, nextState, errCode);
+  }
+}
+
+function drainSlotTx(slot) {
+  if (!netSab || !wispReady || !wispWs || wispWs.readyState !== WebSocket.OPEN) return;
+  const sid = slotToStream.get(slot);
+  if (!sid) return;
+  const st = streamsById.get(sid);
+  if (!st) return;
+
+  const { hdr, tx } = slotViews(netSab, slot);
+  while (st.credit > 0) {
+    const head = Atomics.load(hdr, IDX_TX_HEAD) >>> 0;
+    const tail = Atomics.load(hdr, IDX_TX_TAIL) >>> 0;
+    const avail = (tail - head) >>> 0;
+    if (avail === 0) break;
+    const chunk = Math.min(avail, MAX_WISP_CHUNK);
+    const out = new Uint8Array(chunk);
+    const start = head & NET_TX_MASK;
+    const first = Math.min(chunk, NET_TX_CAP - start);
+    out.set(tx.subarray(start, start + first), 0);
+    if (chunk > first) {
+      out.set(tx.subarray(0, chunk - first), first);
+    }
+    Atomics.store(hdr, IDX_TX_HEAD, (head + chunk) | 0);
+    Atomics.notify(hdr, IDX_TX_HEAD);
+    try {
+      sendWispData(wispWs, sid, out);
+      st.credit = Math.max(0, st.credit - 1);
+    } catch {
+      closeActiveWisp();
+      break;
+    }
+  }
+}
+
+async function handleSlotConnect(slot) {
+  if (!netSab || slot < 0 || slot >= NET_SLOT_COUNT) return;
+  const { hdr, tx } = slotViews(netSab, slot);
+  const port = Atomics.load(hdr, IDX_PORT) >>> 0;
+  const timeoutMs = Atomics.load(hdr, IDX_TIMEOUT) >>> 0;
+  const hostLen = Atomics.load(hdr, IDX_HOST_LEN) >>> 0;
+  const host = dec.decode(tx.slice(0, Math.min(hostLen, 512)));
+
+  try {
+    const ws = await ensureWispReady(timeoutMs || 8000);
+    const sid = nextStreamId++;
+    if (nextStreamId >= 0x7fffffff) nextStreamId = 1;
+    streamsById.set(sid, { slot, credit: wispInitCredit, host, port });
+    slotToStream.set(slot, sid);
+
+    Atomics.store(hdr, IDX_TX_HEAD, 0);
+    Atomics.store(hdr, IDX_TX_TAIL, 0);
+
+    sendWispConnect(ws, sid, host, port);
+    Atomics.store(hdr, IDX_STATE, ST_OPEN);
+    Atomics.store(hdr, IDX_REQ_ACK, 1);
+    Atomics.notify(hdr, IDX_REQ_ACK);
+    log(`TCP 建连 ${host}:${port} → sid=${sid} (${wispWsUrl})`);
+  } catch (e) {
+    log(`TCP 建连失败 ${host}:${port}: ${e.message}`);
+    failSlot(slot, ST_ERROR, -4);
+  }
+}
+
+function handleSlotClose(slot) {
+  if (!netSab || slot < 0 || slot >= NET_SLOT_COUNT) return;
+  const sid = slotToStream.get(slot);
+  if (sid) {
+    slotToStream.delete(slot);
+    streamsById.delete(sid);
+    if (wispReady && wispWs && wispWs.readyState === WebSocket.OPEN) {
+      sendWispClose(wispWs, sid, 0x02);
+    }
+  }
+  const { hdr } = slotViews(netSab, slot);
+  Atomics.store(hdr, IDX_STATE, ST_FREE);
+  Atomics.add(hdr, IDX_RX_NOTIFY, 1);
+  Atomics.notify(hdr, IDX_RX_NOTIFY);
+}
+
+function bindPort(port) {
+  port.onmessage = (e) => {
+    const m = e.data;
+    if (!m) return;
+    if (m.type === 'connect') handleSlotConnect(m.slot);
+    else if (m.type === 'tx') drainSlotTx(m.slot);
+    else if (m.type === 'close') handleSlotClose(m.slot);
+    else if (m.type === 'add-port' && m.port) bindPort(m.port);
+  };
+}
+
+self.onmessage = (e) => {
+  const m = e.data;
+  if (!m) return;
+  if (m.type === 'init') {
+    netSab = m.netSab || null;
+    if (m.customUrl) customUrl = String(m.customUrl).trim();
+    if (m.pinnedUrl) pinnedUrl = String(m.pinnedUrl).trim();
+    if (m.port) bindPort(m.port);
+    emitStatus();
+    if (m.autoBench !== false) runBenchmark();
+  } else if (m.type === 'add-port' && m.port) {
+    bindPort(m.port);
+  } else if (m.type === 'benchmark') {
+    runBenchmark();
+  } else if (m.type === 'set-pinned') {
+    const next = String(m.url || '').trim();
+    pinnedUrl = next;
+    if (next && next !== wispWsUrl) {
+      activeUrl = next;
+      closeActiveWisp();
+    } else if (!next) {
+      const okList = getAllCandidateNodes().filter((n) => n.status === 'ok' && n.rtt != null).sort((a, b) => a.rtt - b.rtt);
+      if (okList[0]) activeUrl = okList[0].url;
+    }
+    emitStatus();
+  } else if (m.type === 'set-custom') {
+    customUrl = String(m.url || '').trim();
+    if (customUrl) {
+      pinnedUrl = customUrl;
+      activeUrl = customUrl;
+      closeActiveWisp();
+    }
+    emitStatus();
+  } else if (m.type === 'connect') {
+    handleSlotConnect(m.slot);
+  } else if (m.type === 'tx') {
+    drainSlotTx(m.slot);
+  } else if (m.type === 'close') {
+    handleSlotClose(m.slot);
+  }
+};
