@@ -13,7 +13,7 @@ use mod_api::wire::{Reader, Writer};
 use mod_api::{
     AttackEntityEvent, BlockClick, BlockEntityPart, BlockEntityTypeKey, BlockKey, BlockPart,
     ClientHost, ClientTickPostEvent, ClientTickPreEvent, ComputeFovEvent, Dist, DrawContext,
-    ExperienceOrbMergeEvent, Flow, HookId, Host, HostSide, InteractionResult,
+    ExperienceOrbMergeEvent, Flow, HookId, HostSide, Identifier, InteractionResult,
     ItemAttributeModifierEvent, ItemClick, ItemKey, ItemPart, ItemStack, LevelTickPostEvent,
     LifecycleContext, MenuClick, MenuClickedEvent, MenuPart, MenuRef, MenuRemovedEvent,
     ModContainer, ModEnergyBuffer, ModEntry, ModFluidTanks, MouseScrollingEvent, PickupXpEvent,
