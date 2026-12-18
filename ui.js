@@ -319,7 +319,19 @@ const KEY_META = {
   KeyA: { key: 'a', keyCode: 65 }, KeyS: { key: 's', keyCode: 83 },
   KeyD: { key: 'd', keyCode: 68 }, KeyE: { key: 'e', keyCode: 69 },
   KeyT: { key: 't', keyCode: 84 }, KeyQ: { key: 'q', keyCode: 81 },
-  F5: { key: 'F5', keyCode: 116 },
+  KeyF: { key: 'f', keyCode: 70 }, Slash: { key: '/', keyCode: 191 },
+  Tab: { key: 'Tab', keyCode: 9 }, Backspace: { key: 'Backspace', keyCode: 8 },
+  Enter: { key: 'Enter', keyCode: 13 }, Delete: { key: 'Delete', keyCode: 46 },
+  F1: { key: 'F1', keyCode: 112 }, F2: { key: 'F2', keyCode: 113 },
+  F3: { key: 'F3', keyCode: 114 }, F5: { key: 'F5', keyCode: 116 },
+  F11: { key: 'F11', keyCode: 122 },
+  Digit1: { key: '1', keyCode: 49 }, Digit2: { key: '2', keyCode: 50 },
+  Digit3: { key: '3', keyCode: 51 }, Digit4: { key: '4', keyCode: 52 },
+  Digit5: { key: '5', keyCode: 53 }, Digit6: { key: '6', keyCode: 54 },
+  Digit7: { key: '7', keyCode: 55 }, Digit8: { key: '8', keyCode: 56 },
+  Digit9: { key: '9', keyCode: 57 },
+  ArrowUp: { key: 'ArrowUp', keyCode: 38 }, ArrowDown: { key: 'ArrowDown', keyCode: 40 },
+  ArrowLeft: { key: 'ArrowLeft', keyCode: 37 }, ArrowRight: { key: 'ArrowRight', keyCode: 39 },
   ShiftLeft: { key: 'Shift', keyCode: 16 }, ControlLeft: { key: 'Control', keyCode: 17 },
   Escape: { key: 'Escape', keyCode: 27 },
 };
@@ -345,7 +357,7 @@ function emitMouse(button, down) {
   const c = canvasCenter();
   if (window.SRInput) {
     window.SRInput.sendPointer(down ? 'pointerdown' : 'pointerup', c.x, c.y, {
-      button, buttons: down ? (button === 2 ? 2 : 1) : 0,
+      button, buttons: down ? (button === 2 ? 2 : button === 1 ? 4 : 1) : 0,
     });
   } else {
     canvas.dispatchEvent(new MouseEvent(down ? 'mousedown' : 'mouseup', {
@@ -364,6 +376,12 @@ function releaseCtrl() {
     el.setAttribute('aria-pressed', 'false');
   });
   state.lookId = null;
+  const kbBar = $('kb-bar');
+  if (kbBar && kbBar.classList.contains('open')) {
+    kbBar.classList.remove('open');
+    $('kbBtn')?.classList.remove('toggled');
+    try { $('kb-input')?.blur(); } catch {}
+  }
 }
 
 /* ── 摇杆 ── */
@@ -491,6 +509,180 @@ function bindTapKeyButtons() {
     el.addEventListener('pointercancel', up);
     el.addEventListener('contextmenu', (e) => e.preventDefault());
   });
+}
+
+/* ── 滚轮切格按钮（快捷栏上一格 / 下一格） ── */
+function bindWheelButtons() {
+  document.querySelectorAll('[data-sr-wheel]').forEach((el) => {
+    const dir = Number(el.dataset.srWheel) || 0;
+    if (!dir) return;
+    el.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      el.classList.add('active');
+      const c = canvasCenter();
+      if (window.SRInput) window.SRInput.sendWheel(c.x, c.y, dir);
+      setTimeout(() => el.classList.remove('active'), 110);
+    });
+    el.addEventListener('contextmenu', (e) => e.preventDefault());
+  });
+}
+
+/* ── 组合键点按按钮（例如 ControlLeft+KeyQ 丢弃整组） ── */
+function bindComboButtons() {
+  document.querySelectorAll('[data-sr-combo]').forEach((el) => {
+    const parts = (el.dataset.srCombo || '').split('+').map((s) => s.trim()).filter(Boolean);
+    if (!parts.length) return;
+    el.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      el.classList.add('active');
+      for (const code of parts) keyDown(code);
+      setTimeout(() => {
+        for (let i = parts.length - 1; i >= 0; i--) keyUp(parts[i]);
+        el.classList.remove('active');
+      }, 110);
+    });
+    el.addEventListener('contextmenu', (e) => e.preventDefault());
+  });
+}
+
+/* ── 扩展按键折叠抽屉 ── */
+function bindExtraKeysToggle() {
+  const btn = $('extraKeysBtn');
+  const panel = $('extra-keys-panel');
+  if (!btn || !panel) return;
+  btn.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const open = !panel.classList.contains('open');
+    panel.classList.toggle('open', open);
+    btn.classList.toggle('toggled', open);
+    btn.setAttribute('aria-expanded', String(open));
+  });
+  btn.addEventListener('contextmenu', (e) => e.preventDefault());
+}
+
+/* ── 触屏软键盘桥接输入条（iOS Safari / Android 呼出系统键盘并实时同步） ── */
+function bindKeyboardBridge() {
+  const kbBtn = $('kbBtn');
+  const kbBar = $('kb-bar');
+  const kbInput = $('kb-input');
+  if (!kbBtn || !kbBar || !kbInput) return;
+
+  let composing = false;
+  const tapSpecial = (code, keepFocus = true) => {
+    const meta = KEY_META[code] || { key: code, keyCode: 0 };
+    if (window.SRInput) {
+      window.SRInput.sendKey(code, meta.key, true, meta.keyCode, { keepFocus });
+      window.SRInput.sendKey(code, meta.key, false, meta.keyCode, { keepFocus });
+    } else {
+      emitKey(code, true);
+      emitKey(code, false);
+    }
+  };
+
+  const openKb = () => {
+    kbBar.classList.add('open');
+    kbBtn.classList.add('toggled');
+    kbInput.value = '';
+    // iOS Safari 必须在同步点击手势内调用 focus() 才能弹出系统软键盘
+    try { kbInput.focus({ preventScroll: true }); } catch { try { kbInput.focus(); } catch {} }
+  };
+
+  const closeKb = () => {
+    kbBar.classList.remove('open');
+    kbBtn.classList.remove('toggled');
+    composing = false;
+    kbInput.value = '';
+    try { kbInput.blur(); } catch {}
+    if (window.SRInput) window.SRInput.focusCanvas();
+  };
+
+  kbBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (kbBar.classList.contains('open')) closeKb();
+    else openKb();
+  });
+
+  kbInput.addEventListener('compositionstart', () => { composing = true; });
+  kbInput.addEventListener('compositionend', (e) => {
+    composing = false;
+    const txt = (e && e.data) || kbInput.value;
+    if (txt && window.SRInput?.sendText) {
+      window.SRInput.sendText(txt, { keepFocus: true });
+    }
+    kbInput.value = '';
+  });
+
+  kbInput.addEventListener('input', () => {
+    if (composing) return;
+    const val = kbInput.value;
+    if (!val) return;
+    if (window.SRInput?.sendText) {
+      window.SRInput.sendText(val, { keepFocus: true });
+    }
+    kbInput.value = '';
+  });
+
+  kbInput.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (composing) return;
+    const special = {
+      Backspace: 'Backspace',
+      Enter: 'Enter',
+      Escape: 'Escape',
+      Tab: 'Tab',
+      Delete: 'Delete',
+      ArrowLeft: 'ArrowLeft',
+      ArrowRight: 'ArrowRight',
+      ArrowUp: 'ArrowUp',
+      ArrowDown: 'ArrowDown',
+    }[e.key];
+    if (!special) return;
+    if (special === 'Backspace' && kbInput.value.length > 0) return;
+    e.preventDefault();
+    if (special === 'Escape') {
+      tapSpecial('Escape', false);
+      closeKb();
+      return;
+    }
+    tapSpecial(special, true);
+  });
+
+  const keepFocusTap = (id, fn) => {
+    const el = $(id);
+    if (!el) return;
+    el.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      fn();
+    });
+  };
+
+  keepFocusTap('kb-bs', () => tapSpecial('Backspace', true));
+  keepFocusTap('kb-enter', () => tapSpecial('Enter', true));
+  keepFocusTap('kb-esc', () => { tapSpecial('Escape', false); closeKb(); });
+  keepFocusTap('kb-close', () => closeKb());
+
+  const pasteBtn = $('kb-paste');
+  if (pasteBtn) {
+    pasteBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      try {
+        const txt = await navigator.clipboard.readText();
+        if (txt && window.SRInput?.sendText) {
+          window.SRInput.sendText(txt, { keepFocus: true });
+          if (typeof toast === 'function') toast('已粘贴到游戏输入框');
+        } else if (typeof toast === 'function') {
+          toast('剪贴板为空');
+        }
+      } catch {
+        if (typeof toast === 'function') toast('浏览器限制自动读取剪贴板，请直接长按上方输入框粘贴');
+        try { kbInput.focus({ preventScroll: true }); } catch {}
+      }
+    });
+  }
 }
 
 /* ── 鼠标键按住型 ── */
@@ -1686,6 +1878,10 @@ function init() {
   bindHoldKeyButtons();
   bindTapKeyButtons();
   bindMouseButtons();
+  bindWheelButtons();
+  bindComboButtons();
+  bindExtraKeysToggle();
+  bindKeyboardBridge();
   bindLookLayer();
   bindShellSettings();
   bindUpload();

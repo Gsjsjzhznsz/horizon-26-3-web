@@ -141,7 +141,7 @@
     }
 
     /**
-     * 合成滚轮(deltaMode=LINE)给游戏菜单列表(背包/设置/创造物品栏)。
+     * 合成滚轮(deltaMode=LINE)给游戏菜单列表(背包/设置/创造物品栏)或快捷栏切格。
      * winit 的 wheel 监听按 deltaMode 折算 LineDelta,与桌面滚轮同路径。
      */
     function sendWheel(x, y, lines) {
@@ -156,19 +156,105 @@
         c.dispatchEvent(ev);
     }
 
-    /** 合成键盘事件(code/key 与桌面一致,keyCode/which 老引擎读)。 */
-    function sendKey(code, key, down, keyCode) {
+    /**
+     * 合成键盘事件(code/key 与桌面一致,keyCode/which 老引擎读)。
+     * opts: { keepFocus?: boolean, shiftKey?: boolean, ctrlKey?: boolean, altKey?: boolean, metaKey?: boolean }
+     * 软键盘输入时传 keepFocus=true 避免把焦点抢回 canvas 导致 iOS/Android 软键盘收起。
+     */
+    function sendKey(code, key, down, keyCode, opts) {
+        opts = opts || {};
         var c = lastCanvas();
         if (!c) return;
         var ev = new KeyboardEvent(down ? "keydown" : "keyup", {
-            code: code, key: key || "", bubbles: true, cancelable: true, composed: true,
+            code: code || "",
+            key: key || "",
+            shiftKey: !!opts.shiftKey,
+            ctrlKey: !!opts.ctrlKey,
+            altKey: !!opts.altKey,
+            metaKey: !!opts.metaKey,
+            bubbles: true, cancelable: true, composed: true,
         });
         try {
             Object.defineProperty(ev, "keyCode", { get: function () { return keyCode || 0; } });
             Object.defineProperty(ev, "which", { get: function () { return keyCode || 0; } });
         } catch (e) {}
-        focusCanvas();
+        if (!opts.keepFocus) focusCanvas();
         c.dispatchEvent(ev);
+    }
+
+    var CHAR_MAP = {
+        " ": { code: "Space", keyCode: 32 },
+        ".": { code: "Period", keyCode: 190 },
+        ">": { code: "Period", keyCode: 190, shiftKey: true },
+        ",": { code: "Comma", keyCode: 188 },
+        "<": { code: "Comma", keyCode: 188, shiftKey: true },
+        "/": { code: "Slash", keyCode: 191 },
+        "?": { code: "Slash", keyCode: 191, shiftKey: true },
+        ";": { code: "Semicolon", keyCode: 186 },
+        ":": { code: "Semicolon", keyCode: 186, shiftKey: true },
+        "'": { code: "Quote", keyCode: 222 },
+        "\"": { code: "Quote", keyCode: 222, shiftKey: true },
+        "-": { code: "Minus", keyCode: 189 },
+        "_": { code: "Minus", keyCode: 189, shiftKey: true },
+        "=": { code: "Equal", keyCode: 187 },
+        "+": { code: "Equal", keyCode: 187, shiftKey: true },
+        "[": { code: "BracketLeft", keyCode: 219 },
+        "{": { code: "BracketLeft", keyCode: 219, shiftKey: true },
+        "]": { code: "BracketRight", keyCode: 221 },
+        "}": { code: "BracketRight", keyCode: 221, shiftKey: true },
+        "\\": { code: "Backslash", keyCode: 220 },
+        "|": { code: "Backslash", keyCode: 220, shiftKey: true },
+        "`": { code: "Backquote", keyCode: 192 },
+        "~": { code: "Backquote", keyCode: 192, shiftKey: true },
+        "!": { code: "Digit1", keyCode: 49, shiftKey: true },
+        "@": { code: "Digit2", keyCode: 50, shiftKey: true },
+        "#": { code: "Digit3", keyCode: 51, shiftKey: true },
+        "$": { code: "Digit4", keyCode: 52, shiftKey: true },
+        "%": { code: "Digit5", keyCode: 53, shiftKey: true },
+        "^": { code: "Digit6", keyCode: 54, shiftKey: true },
+        "&": { code: "Digit7", keyCode: 55, shiftKey: true },
+        "*": { code: "Digit8", keyCode: 56, shiftKey: true },
+        "(": { code: "Digit9", keyCode: 57, shiftKey: true },
+        ")": { code: "Digit0", keyCode: 48, shiftKey: true },
+    };
+
+    function charToKeyInfo(ch) {
+        if (ch >= "a" && ch <= "z") {
+            var up = ch.toUpperCase();
+            return { code: "Key" + up, key: ch, keyCode: up.charCodeAt(0), shiftKey: false };
+        }
+        if (ch >= "A" && ch <= "Z") {
+            return { code: "Key" + ch, key: ch, keyCode: ch.charCodeAt(0), shiftKey: true };
+        }
+        if (ch >= "0" && ch <= "9") {
+            return { code: "Digit" + ch, key: ch, keyCode: ch.charCodeAt(0), shiftKey: false };
+        }
+        if (CHAR_MAP[ch]) {
+            var m = CHAR_MAP[ch];
+            return { code: m.code, key: ch, keyCode: m.keyCode, shiftKey: !!m.shiftKey };
+        }
+        return { code: "Unidentified", key: ch, keyCode: 229, shiftKey: false };
+    }
+
+    /** 将字符串(英文/数字/符号/中文/粘贴文本)逐字派发为键盘输入事件 */
+    function sendText(text, opts) {
+        if (!text) return;
+        opts = opts || {};
+        var keepFocus = !!opts.keepFocus;
+        var chars = Array.from(String(text));
+        for (var i = 0; i < chars.length; i++) {
+            var ch = chars[i];
+            if (ch === "\r") continue;
+            if (ch === "\n") {
+                sendKey("Enter", "Enter", true, 13, { keepFocus: keepFocus });
+                sendKey("Enter", "Enter", false, 13, { keepFocus: keepFocus });
+                continue;
+            }
+            var info = charToKeyInfo(ch);
+            var evOpts = { keepFocus: keepFocus, shiftKey: info.shiftKey };
+            sendKey(info.code, info.key, true, info.keyCode, evOpts);
+            sendKey(info.code, info.key, false, info.keyCode, evOpts);
+        }
     }
 
     window.SRInput = {
@@ -178,6 +264,7 @@
         sendPointer: sendPointer,
         sendWheel: sendWheel,
         sendKey: sendKey,
+        sendText: sendText,
         focusCanvas: focusCanvas,
     };
 })();

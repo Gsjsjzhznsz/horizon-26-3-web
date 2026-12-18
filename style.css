@@ -855,3 +855,121 @@ body[data-ctrl="off"] .ctrl { display: none !important; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ── 顶部 ESC / 软键盘按钮 + 浮层输入条 + 常用扩展触屏键 ────────────────── */
+.top-ico-txt {
+  width: auto; min-width: 34px; padding: 0 7px;
+  font-size: 11px; font-weight: 700; letter-spacing: .02em;
+  font-family: inherit;
+}
+#kb-bar {
+  position: absolute; z-index: 12;
+  top: calc(48px + env(safe-area-inset-top));
+  left: 50%; transform: translateX(-50%);
+  width: min(560px, calc(100vw - 16px));
+  display: none; align-items: center; gap: 6px;
+  padding: 6px 8px;
+  background: rgba(14, 18, 28, .92);
+  border: 1.5px solid rgba(155, 166, 255, .45);
+  border-radius: 10px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, .48);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  touch-action: manipulation;
+}
+#kb-bar.open { display: flex; }
+#kb-bar * { touch-action: manipulation; }
+#kb-input {
+  flex: 1 1 auto; min-width: 0;
+  height: 34px; padding: 0 10px;
+  background: rgba(255, 255, 255, .1);
+  border: 1px solid rgba(255, 255, 255, .24);
+  border-radius: 7px;
+  color: #fff; font-size: 16px; outline: none;
+  -webkit-user-select: text; user-select: text;
+}
+#kb-input::placeholder { color: rgba(255, 255, 255, .52); font-size: 13px; }
+#kb-input:focus { border-color: rgba(155, 166, 255, .85); background: rgba(255, 255, 255, .14); }
+.kb-btn {
+  flex: 0 0 auto; height: 34px; padding: 0 9px;
+  background: rgba(255, 255, 255, .12);
+  border: 1px solid rgba(255, 255, 255, .24);
+  border-radius: 7px; color: #f2f4ff;
+  font-size: 12px; font-weight: 600; cursor: pointer;
+  white-space: nowrap;
+}
+.kb-btn.primary {
+  background: rgba(114, 126, 255, .82);
+  border-color: rgba(180, 188, 255, .65);
+  color: #fff;
+}
+.kb-btn:active { filter: brightness(1.22); transform: scale(.96); }
+
+/* 右上快捷功能键区 */
+#quick-keys {
+  position: absolute; z-index: 4;
+  top: calc(50px + env(safe-area-inset-top));
+  right: calc(10px + env(safe-area-inset-right));
+  display: grid;
+  grid-template-columns: repeat(2, 46px);
+  gap: 6px;
+  pointer-events: none;
+}
+.qk-btn {
+  pointer-events: auto;
+  height: 40px; padding: 2px 4px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 1px;
+  background: rgba(24, 28, 38, .66);
+  border: 1.5px solid rgba(255, 255, 255, .28);
+  border-radius: 7px;
+  box-shadow: inset 1px 1px 0 rgba(255,255,255,.16), 0 2px 6px rgba(0,0,0,.35);
+  color: #f3f6ff; font-size: 12px; font-weight: 700; line-height: 1.05;
+  cursor: pointer; opacity: .82; outline: none;
+}
+.qk-btn span {
+  font-size: 9px; font-weight: 500; color: rgba(226, 232, 255, .78); line-height: 1;
+}
+.qk-btn:active, .qk-btn.active, .qk-btn.toggled {
+  opacity: 1;
+  background: rgba(124, 138, 255, .78);
+  border-color: #fff;
+  color: #fff;
+}
+.qk-btn:active span, .qk-btn.active span, .qk-btn.toggled span { color: #fff; }
+.qk-half { height: 34px; font-size: 13px; }
+.qk-more { grid-column: span 2; height: 32px; flex-direction: row; gap: 4px; }
+
+/* 可折叠扩展按键抽屉 */
+#extra-keys-panel {
+  position: absolute; z-index: 4;
+  top: calc(50px + env(safe-area-inset-top));
+  right: calc(114px + env(safe-area-inset-right));
+  display: none; flex-direction: column; gap: 6px;
+  padding: 7px;
+  background: rgba(14, 18, 28, .82);
+  border: 1.5px solid rgba(255, 255, 255, .24);
+  border-radius: 10px;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+#extra-keys-panel.open { display: flex; }
+.ek-row { display: grid; grid-template-columns: repeat(4, 46px); gap: 5px; }
+.ek-grid-num { display: grid; grid-template-columns: repeat(9, 26px); gap: 4px; }
+.qk-num { height: 30px; padding: 0; font-size: 12px; border-radius: 5px; }
+
+@media (max-width: 680px), (max-height: 480px) {
+  .top-ico-txt { min-width: 28px; padding: 0 5px; font-size: 10px; }
+  #kb-bar { top: calc(40px + env(safe-area-inset-top)); padding: 5px 6px; gap: 4px; }
+  .kb-btn { height: 30px; padding: 0 7px; font-size: 11px; }
+  #kb-input { height: 30px; padding: 0 8px; }
+  #quick-keys { top: calc(42px + env(safe-area-inset-top)); grid-template-columns: repeat(2, 40px); gap: 4px; }
+  .qk-btn { height: 34px; font-size: 11px; }
+  .qk-btn span { font-size: 8px; }
+  .qk-half { height: 28px; }
+  .qk-more { height: 26px; }
+  #extra-keys-panel { top: calc(42px + env(safe-area-inset-top)); right: calc(96px + env(safe-area-inset-right)); padding: 5px; }
+  .ek-row { grid-template-columns: repeat(4, 40px); gap: 4px; }
+  .ek-grid-num { grid-template-columns: repeat(9, 22px); gap: 3px; }
+  .qk-num { height: 26px; font-size: 11px; }
+}
