@@ -7,11 +7,11 @@
 //! runs over TCP, or over an in-memory pipe between two threads of one process
 //! (vanilla's `LocalChannel`, which an integrated server's player uses).
 use crate::{Error, Result, buf::Reader, crypto::Cfb8, frame};
+#[cfg(not(target_arch = "wasm32"))]
+use std::net::ToSocketAddrs;
 use std::{
     io::{ErrorKind, Read, Write},
     net::{Shutdown, SocketAddr, TcpStream},
-    #[cfg(not(target_arch = "wasm32"))]
-    net::ToSocketAddrs,
     sync::{
         Arc,
         atomic::{AtomicI64, Ordering},
