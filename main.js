@@ -10,7 +10,7 @@
 // 完整的 wasm 调用栈（默认 10 帧不够定位引擎 panic）。
 Error.stackTraceLimit = 100;
 
-import { setSrContext, sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn, sr_wasm_mods_count, sr_wasm_mods_notify_hook, sr_wasm_mods_compute_fov } from './sr-host.js';
+import { setSrContext, sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn, sr_wasm_mods_count, sr_wasm_mods_notify_hook, sr_wasm_mods_compute_fov, sr_wasm_mods_has_hook, sr_wasm_mods_call_hook, sr_wasm_mods_hook_reply } from './sr-host.js?v=0455eceff6ca0f29';
 import { wasmModManager } from './sr-wasm-mods.js?v=b4a9ff5860679ce2';
 import { CrashGuardian } from './crash-guardian.js?v=d0fed1dafed29588';
 import * as glue from './out/sunrise_client.js?v=475d1633422cc623';
@@ -1373,7 +1373,7 @@ async function boot() {
 
     // 注入 glue 的 imports 合并钩子（保留兼容旧胶水；新胶水由下方手动合并）
     globalThis.__sunriseImports = () => ({
-      sr: { sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn: (tid) => spawnFn(tid), sr_wasm_mods_count, sr_wasm_mods_notify_hook, sr_wasm_mods_compute_fov },
+      sr: { sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn: (tid) => spawnFn(tid), sr_wasm_mods_count, sr_wasm_mods_notify_hook, sr_wasm_mods_compute_fov, sr_wasm_mods_has_hook, sr_wasm_mods_call_hook, sr_wasm_mods_hook_reply },
     });
 
     // 实例化（手动路径，不走 initSync——start 链必须等播种完成后再由我们调用）。
@@ -1386,7 +1386,7 @@ async function boot() {
       if (typeof getImports !== 'function') throw new Error('glue 无 getImports/__wbg_get_imports 导出（胶水形状不符）');
       const imports = getImports(memory);
       imports['./sunrise_client_bg.js'].memory = memory; // bindgen 从自身模块导入共享内存
-      imports.sr = { sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn: (tid) => spawnFn(tid), sr_wasm_mods_count, sr_wasm_mods_notify_hook, sr_wasm_mods_compute_fov };
+      imports.sr = { sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn: (tid) => spawnFn(tid), sr_wasm_mods_count, sr_wasm_mods_notify_hook, sr_wasm_mods_compute_fov, sr_wasm_mods_has_hook, sr_wasm_mods_call_hook, sr_wasm_mods_hook_reply };
       try {
         // 主线程对 >8MB 共享内存禁止同步实例化，必须用异步 instantiate。
         // （传入 Module 时 Promise 直接解析为 Instance。）
