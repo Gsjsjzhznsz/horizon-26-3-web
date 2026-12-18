@@ -11,7 +11,7 @@
 Error.stackTraceLimit = 100;
 
 import { setSrContext, sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn, sr_wasm_mods_count, sr_wasm_mods_notify_hook, sr_wasm_mods_compute_fov, sr_wasm_mods_has_hook, sr_wasm_mods_call_hook, sr_wasm_mods_hook_reply, sr_tcp_connect, sr_tcp_read, sr_tcp_write, sr_tcp_close } from './sr-host.js?v=8cde4f977b7afaaa';
-import { wasmModManager } from './sr-wasm-mods.js?v=b4a9ff5860679ce2';
+import { wasmModManager } from './sr-wasm-mods.js?v=35b0b4dcac6ea802';
 import { createNetSab } from './sr-net-ipc.js?v=b221eba01619c07c';
 import { CrashGuardian } from './crash-guardian.js?v=47612aef0f202eb7';
 import * as glue from './out/sunrise_client.js?v=7ea34d6bc470d361';
@@ -662,7 +662,7 @@ function makeSpawn(module) {
         transfers.push(nch.port1);
         try { netWorker.postMessage({ type: 'add-port', port: nch.port2 }, [nch.port2]); } catch {}
       }
-      w.postMessage({ tid, module, memory, ctrl: spawnCtrl, spawnPort: ch.port1, netSab, netPort }, transfers);
+      w.postMessage({ tid, module, memory, ctrl: spawnCtrl, spawnPort: ch.port1, netSab, netPort, modBundle: wasmModManager.getWorkerBundle() }, transfers);
       if (spawnCoordinator) {
         try { spawnCoordinator.postMessage({ type: 'wire', port: ch.port2 }, [ch.port2]); }
         catch { try { ch.port2.close(); } catch { /* 已关 */ } }
@@ -1544,7 +1544,7 @@ async function boot() {
         coordTransfers.push(cnch.port1);
         try { netWorker.postMessage({ type: 'add-port', port: cnch.port2 }, [cnch.port2]); } catch {}
       }
-      spawnCoordinator.postMessage({ type: 'init', module, memory, ctrl: spawnCtrl, workerUrl, telAddr, telSlots: 33, telStride: 4, opAddr, canaryAddr, lockLogAddr, netSab, netCtrlPort: coordNetPort }, coordTransfers);
+      spawnCoordinator.postMessage({ type: 'init', module, memory, ctrl: spawnCtrl, workerUrl, telAddr, telSlots: 33, telStride: 4, opAddr, canaryAddr, lockLogAddr, netSab, netCtrlPort: coordNetPort, modBundle: wasmModManager.getWorkerBundle() }, coordTransfers);
       window.SRCoordinator = spawnCoordinator;
     } catch (err) {
       console.warn('[壳] spawn 协调器创建失败，退回页面仲裁（嵌套 spawn 在主线程 join 期间会饿死）', err);

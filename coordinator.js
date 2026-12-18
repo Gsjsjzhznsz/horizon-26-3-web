@@ -15,7 +15,42 @@
 // （1=已受理，-1=受理失败），协调器原子写入并 notify 唤醒等待的请求方。
 'use strict';
 
-let mod = null, mem = null, ctrl = null, workerUrl = '', netSab = null, netCtrlPort = null;
+let mod = null, mem = null, ctrl = null, workerUrl = '', netSab = null, netCtrlPort = null, modBundle = null;
+const PREWARM_TARGET = 2;
+const prewarmPool = [];
+let prewarmInFlight = 0;
+
+function replenishPrewarm() {
+  if (!mod || !mem || !ctrl || !workerUrl) return;
+  while (prewarmPool.length + prewarmInFlight < PREWARM_TARGET) {
+    prewarmInFlight++;
+    try {
+      const w = new Worker(workerUrl, { type: 'module', name: 'sunrise-prewarm' });
+      let settled = false;
+      const onFail = () => {
+        if (settled) return;
+        settled = true;
+        prewarmInFlight = Math.max(0, prewarmInFlight - 1);
+        try { w.terminate(); } catch {}
+      };
+      w.onmessage = (e) => {
+        const d = e.data;
+        if (!settled && d && d.type === 'prewarm-ready') {
+          settled = true;
+          prewarmInFlight = Math.max(0, prewarmInFlight - 1);
+          prewarmPool.push(w);
+        } else if (!settled && d && d.type === 'prewarm-fail') {
+          onFail();
+        }
+      };
+      w.onerror = onFail;
+      w.postMessage({ type: 'prewarm', module: mod, memory: mem, ctrl, netSab, modBundle });
+    } catch {
+      prewarmInFlight = Math.max(0, prewarmInFlight - 1);
+      break;
+    }
+  }
+}
 // SR_R18C: 线程相位表（wasm sr_tel_table 数据导出的地址）。
 // SR_R20: 每 tid 四列 u32：[相位, FS锁完成数, malloc完成数, 在途分配请求字节]，
 // 表尾两个全局字：[liveKiB, 分配失败次数]。相位：
@@ -326,7 +361,8 @@ function doSpawn(tid, isMainSpawn = false) {
   relay(`[壳·协调] +worker w${tid}`);
   try {
     const ch = new MessageChannel();
-    const w = new Worker(workerUrl, { type: 'module', name: `sunrise-w${tid}` });
+    const warm = prewarmPool.shift();
+    const w = warm || new Worker(workerUrl, { type: 'module', name: `sunrise-w${tid}` });
     w.onerror = (ev) => {
       const msg = (ev && (ev.message || ev.filename)) || 'Worker 脚本加载或运行异常';
       relay(`[壳·协调] w${tid} onerror: ${msg}`);
@@ -336,9 +372,14 @@ function doSpawn(tid, isMainSpawn = false) {
       relay(`[壳·协调] w${tid} onmessageerror: 消息反序列化失败`);
       finish(tid, false, 'onmessageerror');
     };
-    w.postMessage({ tid, module: mod, memory: mem, ctrl, spawnPort: ch.port1, netSab }, [ch.port1]);
     w.onmessage = (e) => onWorkerMsg(e, tid);
     ch.port2.onmessage = (e) => onWorkerMsg(e, tid);
+    if (warm) {
+      w.postMessage({ type: 'run', tid, spawnPort: ch.port1 }, [ch.port1]);
+      setTimeout(replenishPrewarm, 120);
+    } else {
+      w.postMessage({ tid, module: mod, memory: mem, ctrl, spawnPort: ch.port1, netSab, modBundle }, [ch.port1]);
+    }
     spawnWorkers.set(tid, { w, port: ch.port2, t0: Date.now(), isMainSpawn, warned: false });
   } catch (err) {
     spawnPending.delete(tid);
@@ -400,13 +441,15 @@ self.onmessage = (e) => {
     workerUrl = d.workerUrl || '';
     netSab = d.netSab || null;
     netCtrlPort = d.netCtrlPort || null;
+    modBundle = d.modBundle || null;
     telAddr = d.telAddr || 0;
     telSlots = d.telSlots || 0;
     telStride = d.telStride || 4;
     opAddr = d.opAddr || 0;
     canaryAddr = d.canaryAddr || 0;
     lockLogAddr = d.lockLogAddr || 0;
-    relay('[壳·协调] 嵌套 spawn 协调器就绪（页面被引擎自旋阻塞时也能受理）');
+    relay('[壳·协调] 嵌套 spawn 协调器就绪（已启用预热线程池 + 模组桥接同步）');
+    setTimeout(replenishPrewarm, 50);
     return;
   }
   if (d.type === 'wire') {

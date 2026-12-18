@@ -728,6 +728,14 @@ class WasmModManager {
           inst.horizonHooks = ids;
         }
         this._mods.set(meta.id, inst);
+        if (!this._workerBundle) this._workerBundle = { stdModule, mods: [] };
+        this._workerBundle.mods.push({
+          meta,
+          wasmBytes,
+          abiKind: inst.abiKind,
+          hooks: inst.hooks.slice(),
+          horizonHooks: inst.horizonHooks ? [...inst.horizonHooks] : [],
+        });
         loaded.push(inst.getSummary());
         const hookHint = inst.hooks.length ? `，导出钩子 ${inst.hooks.join(', ')}` : '';
         this._log(
@@ -811,8 +819,59 @@ class WasmModManager {
     return new Uint8Array(0);
   }
 
+  getWorkerBundle() {
+    if (!this._workerBundle || !this._workerBundle.mods.length) return null;
+    return this._workerBundle;
+  }
+
+  installWorkerBundle(bundle, logFn) {
+    if (typeof logFn === 'function') this._log = logFn;
+    this._lazyBundle = (bundle && bundle.stdModule && Array.isArray(bundle.mods) && bundle.mods.length)
+      ? bundle : null;
+    this._lazyInstantiated = false;
+  }
+
+  _ensureWorkerInstantiated() {
+    if (this._lazyInstantiated || !this._lazyBundle) return;
+    this._lazyInstantiated = true;
+    const { stdModule, mods } = this._lazyBundle;
+    const hostBridge = {
+      onLog: (m) => this._log(m),
+      handleHorizonHost: (modId, op, req) => {
+        if (this._engineBridge?.handleHorizonHost) {
+          return this._engineBridge.handleHorizonHost(modId, op, req);
+        }
+        return new Uint8Array(0);
+      },
+      handleSunriseHost: (modId, callName, req) => {
+        if (this._engineBridge?.handleSunriseHost) {
+          return this._engineBridge.handleSunriseHost(modId, callName, req);
+        }
+        return new Uint8Array(0);
+      },
+    };
+    for (const entry of mods) {
+      try {
+        const inst = instantiateWasmMod(stdModule, entry.wasmBytes, entry.meta, hostBridge);
+        inst.abiKind = entry.abiKind || inst.abiKind;
+        if (Array.isArray(entry.hooks) && entry.hooks.length) inst.hooks = entry.hooks.slice();
+        inst.horizonHooks = new Set(Array.isArray(entry.horizonHooks) ? entry.horizonHooks : [1]);
+        this._mods.set(entry.meta.id, inst);
+      } catch (e) {
+        this._log(`[wasm-mods][worker] ✗ 延迟链接 ${entry.meta?.id || '?'} 失败：${e?.message || e}`);
+      }
+    }
+  }
+
   hasHook(hookId) {
     const id = hookId | 0;
+    if (this._mods.size === 0 && this._lazyBundle && !this._lazyInstantiated) {
+      for (const entry of this._lazyBundle.mods) {
+        if (entry.abiKind !== 'horizon-v1') continue;
+        if (Array.isArray(entry.horizonHooks) && entry.horizonHooks.includes(id)) return true;
+      }
+      return false;
+    }
     for (const inst of this._mods.values()) {
       if (inst.poisoned || inst.abiKind !== 'horizon-v1') continue;
       if (inst.horizonHooks && inst.horizonHooks.has(id)) return true;
@@ -821,6 +880,7 @@ class WasmModManager {
   }
 
   callHookWire(hookId, reqBytes) {
+    this._ensureWorkerInstantiated();
     const id = hookId | 0;
     let lastReply = null;
     for (const inst of this._mods.values()) {
@@ -833,7 +893,8 @@ class WasmModManager {
   }
 
   count() {
-    return this._mods.size;
+    if (this._mods.size > 0) return this._mods.size;
+    return this._lazyBundle?.mods?.length || 0;
   }
 
   list() {
@@ -898,6 +959,6 @@ class WasmModManager {
 
 export const wasmModManager = new WasmModManager();
 
-if (typeof window !== 'undefined') {
-  window.SunriseWasmMods = wasmModManager;
+if (typeof globalThis !== 'undefined') {
+  globalThis.SunriseWasmMods = wasmModManager;
 }
