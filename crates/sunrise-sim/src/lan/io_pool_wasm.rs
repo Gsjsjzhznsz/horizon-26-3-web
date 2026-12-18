@@ -468,7 +468,7 @@ pub(super) fn adopt(
 ) {
     let pipe = match socket {
         Socket::Memory(pipe) => pipe,
-        Socket::Tcp(_) => {
+        Socket::Tcp(_) | Socket::WasmTcp(_) => {
             outbox.closed();
             session.left("the browser build does not serve network connections yet".into());
             session.closed();

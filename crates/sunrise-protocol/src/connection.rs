@@ -19,10 +19,14 @@ use std::{
 
 mod memory;
 pub use memory::Pipe;
+#[cfg(target_arch = "wasm32")]
+mod wasm_tcp;
 
 /// What a connection runs over.
 enum Stream {
     Tcp(TcpStream),
+    #[cfg(target_arch = "wasm32")]
+    WasmTcp(wasm_tcp::WasmTcpStream),
     Memory(Pipe),
     /// Given up by [`Connection::detach`]: reads and writes fail.
     Detached,
@@ -34,6 +38,8 @@ impl Stream {
     fn try_clone(&self) -> std::io::Result<Self> {
         Ok(match self {
             Self::Tcp(s) => Self::Tcp(s.try_clone()?),
+            #[cfg(target_arch = "wasm32")]
+            Self::WasmTcp(s) => Self::WasmTcp(s.try_clone()?),
             Self::Memory(p) => Self::Memory(p.try_clone()),
             Self::Detached => Self::Detached,
         })
@@ -41,6 +47,8 @@ impl Stream {
     fn set_read_timeout(&self, timeout: Option<Duration>) -> std::io::Result<()> {
         match self {
             Self::Tcp(s) => s.set_read_timeout(timeout),
+            #[cfg(target_arch = "wasm32")]
+            Self::WasmTcp(s) => s.set_read_timeout(timeout),
             Self::Memory(p) => {
                 *p.timeout.lock().unwrap() = timeout;
                 Ok(())
@@ -53,6 +61,8 @@ impl Stream {
             Self::Tcp(s) => {
                 let _ = s.shutdown(Shutdown::Both);
             }
+            #[cfg(target_arch = "wasm32")]
+            Self::WasmTcp(s) => s.shutdown(),
             Self::Memory(p) => p.shutdown(),
             Self::Detached => {}
         }
@@ -62,6 +72,8 @@ impl Read for Stream {
     fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
         match self {
             Self::Tcp(s) => s.read(out),
+            #[cfg(target_arch = "wasm32")]
+            Self::WasmTcp(s) => s.read(out),
             Self::Memory(p) => p.read(out),
             Self::Detached => Err(detached()),
         }
@@ -71,6 +83,8 @@ impl Write for Stream {
     fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
         match self {
             Self::Tcp(s) => s.write(data),
+            #[cfg(target_arch = "wasm32")]
+            Self::WasmTcp(s) => s.write(data),
             Self::Memory(p) => p.write(data),
             Self::Detached => Err(detached()),
         }
@@ -78,6 +92,8 @@ impl Write for Stream {
     fn flush(&mut self) -> std::io::Result<()> {
         match self {
             Self::Tcp(s) => s.flush(),
+            #[cfg(target_arch = "wasm32")]
+            Self::WasmTcp(s) => s.flush(),
             Self::Memory(p) => p.flush(),
             Self::Detached => Err(detached()),
         }
@@ -87,6 +103,8 @@ impl Write for Stream {
 /// A connection's stream, given up by [`Connection::detach`].
 pub enum Socket {
     Tcp(TcpStream),
+    #[cfg(target_arch = "wasm32")]
+    WasmTcp(wasm_tcp::WasmTcpStream),
     Memory(Pipe),
 }
 
@@ -172,11 +190,19 @@ fn configure_stream(stream: &TcpStream) -> Result<()> {
 
 impl Connection {
     pub fn connect(host: &str, port: u16, timeout: Duration) -> Result<Self> {
-        let addrs: Vec<_> = (host, port)
-            .to_socket_addrs()
-            .map_err(|e| Error::new(format!("Unknown host {host}: {e}")))?
-            .collect();
-        Self::connect_addresses(host, addrs, timeout)
+        #[cfg(target_arch = "wasm32")]
+        {
+            let stream = wasm_tcp::WasmTcpStream::connect(host, port, timeout)?;
+            return Self::over(Stream::WasmTcp(stream));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let addrs: Vec<_> = (host, port)
+                .to_socket_addrs()
+                .map_err(|e| Error::new(format!("Unknown host {host}: {e}")))?
+                .collect();
+            Self::connect_addresses(host, addrs, timeout)
+        }
     }
     /// Connect through Minecraft's SRV redirect. Status requests still use the
     /// original address in their handshake (`ServerStatusPinger.pingServer`).
@@ -190,9 +216,18 @@ impl Connection {
         port: u16,
         timeout: Duration,
     ) -> Result<(Self, String, u16)> {
-        let resolved = crate::resolver::resolve(host, port)?;
-        let connection = Self::connect_addresses(host, resolved.addresses, timeout)?;
-        Ok((connection, resolved.host, resolved.port))
+        #[cfg(target_arch = "wasm32")]
+        {
+            let stream = wasm_tcp::WasmTcpStream::connect(host, port, timeout)?;
+            let connection = Self::over(Stream::WasmTcp(stream))?;
+            return Ok((connection, host.to_owned(), port));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let resolved = crate::resolver::resolve(host, port)?;
+            let connection = Self::connect_addresses(host, resolved.addresses, timeout)?;
+            Ok((connection, resolved.host, resolved.port))
+        }
     }
     /// Each address starts once the earlier ones fail or [`ATTEMPT_DELAY`] after the last
     /// start, alongside those still trying, and the first to connect wins: a dead address
@@ -327,6 +362,8 @@ impl Connection {
         self.writer.stream = Stream::Detached;
         let socket = match std::mem::replace(&mut self.reader.stream, Stream::Detached) {
             Stream::Tcp(s) => Socket::Tcp(s),
+            #[cfg(target_arch = "wasm32")]
+            Stream::WasmTcp(s) => Socket::WasmTcp(s),
             Stream::Memory(p) => Socket::Memory(p),
             Stream::Detached => unreachable!("a connection is detached once, by value"),
         };
