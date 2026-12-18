@@ -100,6 +100,10 @@ impl WasmTcpStream {
         Ok(())
     }
 
+    pub fn is_closed(&self) -> bool {
+        self.0.closed.load(Ordering::Acquire)
+    }
+
     pub fn shutdown(&self) {
         self.0.close_once();
     }

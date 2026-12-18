@@ -9,7 +9,9 @@
 use crate::{Error, Result, buf::Reader, crypto::Cfb8, frame};
 use std::{
     io::{ErrorKind, Read, Write},
-    net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs},
+    net::{Shutdown, SocketAddr, TcpStream},
+    #[cfg(not(target_arch = "wasm32"))]
+    net::ToSocketAddrs,
     sync::{
         Arc,
         atomic::{AtomicI64, Ordering},
@@ -20,6 +22,7 @@ use std::{
 mod memory;
 pub use memory::Pipe;
 #[cfg(target_arch = "wasm32")]
+#[allow(unsafe_code)]
 mod wasm_tcp;
 
 /// What a connection runs over.
@@ -558,6 +561,8 @@ impl ConnReader {
                     }
                 }
             }
+            #[cfg(target_arch = "wasm32")]
+            Stream::WasmTcp(s) => s.is_closed(),
             Stream::Memory(pipe) => pipe.is_closed(),
             Stream::Detached => true,
         }
