@@ -204,6 +204,72 @@ function extractExportedHooks(wasmModule) {
 
 // ─── 4. 单模组隔离 dylink.0 实例（带宿主桥与故障隔离）────────────────────────
 
+
+// Horizon ABI v1 钩子名称 → wire hook_id 精确映射表（来自 horizon_hook 分发表实测）
+const HORIZON_HOOK_NAME_TO_ID = {
+  register: 1,
+  world_lifecycle: 4,
+  server_tick: 10,
+  level_tick_pre: 11,
+  level_tick_post: 12,
+  register_commands: 20,
+  run_mod_command: 21,
+  menu_clicked: 22,
+  menu_closed: 23,
+  right_click_block: 25,
+  attack_entity: 31,
+  left_click_block: 39,
+  player_tick_post: 41,
+  living_incoming_damage: 43,
+  player_logged_in: 51,
+  player_logged_out: 52,
+  screen_render_post: 59,
+  screen_mouse_button_pressed_pre: 61,
+  screen_mouse_button_released_pre: 62,
+  block_highlight: 65,
+  living_entity_use_item_start: 69,
+  screen_key_pressed_pre: 72,
+  screen_char_typed_pre: 73,
+  living_entity_use_item_tick: 74,
+  compute_fov: 77,
+  mouse_button_pre: 80,
+  mouse_button_post: 81,
+  mouse_scrolling: 91,
+  living_entity_use_item_stop: 97,
+  hears_projectile_impacts: 98,
+  projectile_impact: 105,
+  living_jump: 284,
+  client_tick_post: 333,
+  client_tick_pre: 334,
+  item_attribute_modifier: 462,
+  player_break_speed: 497,
+  player_destroyed_block: 557,
+  right_click_item: 588,
+  screen_render_pre: 595,
+};
+
+function decodeHorizonSubscriptions(bytes) {
+  const names = [];
+  const ids = new Set([1]); // register (1) 始终存在
+  if (!bytes || bytes.byteLength < 4) return { names, ids };
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const dec = new TextDecoder('utf-8', { fatal: false });
+  let off = 0;
+  const count = dv.getUint32(off, true);
+  off += 4;
+  for (let i = 0; i < count && off + 4 <= bytes.byteLength; i++) {
+    const slen = dv.getUint32(off, true);
+    off += 4;
+    if (off + slen > bytes.byteLength) break;
+    const name = dec.decode(bytes.subarray(off, off + slen));
+    off += slen;
+    names.push(name);
+    const id = HORIZON_HOOK_NAME_TO_ID[name];
+    if (id !== undefined) ids.add(id);
+  }
+  return { names, ids };
+}
+
 export class WasmModInstance {
   constructor(opts) {
     this.id = opts.id;
@@ -253,8 +319,22 @@ export class WasmModInstance {
         ? hookFn(Number(op) | 0)
         : hookFn(BigInt(op));
       this.hookCallCount++;
-      const outPtr = Number(ret & 0xffffffffn) >>> 0;
-      const outLen = Number((ret >> 32n) & 0xffffffffn) >>> 0;
+      const outPtr = Number((ret >> 32n) & 0xffffffffn) >>> 0;
+      const outLen = Number(ret & 0xffffffffn) >>> 0;
+      if (outLen === 0xffffffff) {
+        let errMsg = `hook(${op}) failed`;
+        try {
+          const dv = new DataView(this.memory.buffer);
+          const mlen = dv.getUint32(outPtr, true);
+          if (mlen > 0 && mlen < 4096) {
+            errMsg = new TextDecoder('utf-8', { fatal: false }).decode(
+              new Uint8Array(this.memory.buffer, outPtr + 4, mlen).slice()
+            );
+          }
+        } catch {}
+        this._onLog(`[wasm-mods] ${this.id} hook(${op}) 返回错误：${errMsg}`);
+        return null;
+      }
       if (outLen === 0) return new Uint8Array(0);
       return new Uint8Array(this.memory.buffer, outPtr, outLen).slice();
     } catch (e) {
@@ -436,13 +516,12 @@ export function instantiateWasmMod(stdModule, modBytes, meta, hostBridge) {
           return reply.byteLength;
         };
       } else if (imp.name === 'host_reply') {
-        target.host_reply = (out, cap) => {
-          const n = cap !== undefined ? Math.min(pendingReply.byteLength, cap >>> 0) : pendingReply.byteLength;
+        target.host_reply = (out) => {
+          const n = pendingReply.byteLength;
           if (n > 0) {
-            new Uint8Array(memory.buffer, out >>> 0, n).set(pendingReply.subarray(0, n));
+            new Uint8Array(memory.buffer, out >>> 0, n).set(pendingReply);
           }
           pendingReply = new Uint8Array(0);
-          return n;
         };
       } else if (imp.name.startsWith('export:') || imp.name.startsWith('point:')) {
         // Sunrise Named ABI v2 标记导出项：空函数
@@ -642,6 +721,12 @@ class WasmModManager {
     for (const { meta, wasmBytes } of candidates) {
       try {
         const inst = instantiateWasmMod(stdModule, wasmBytes, meta, hostBridge);
+        if (inst.abiKind === 'horizon-v1') {
+          const subBytes = inst.callHook(0, new Uint8Array(0));
+          const { names, ids } = decodeHorizonSubscriptions(subBytes);
+          if (names.length > 0) inst.hooks = names;
+          inst.horizonHooks = ids;
+        }
         this._mods.set(meta.id, inst);
         loaded.push(inst.getSummary());
         const hookHint = inst.hooks.length ? `，导出钩子 ${inst.hooks.join(', ')}` : '';
@@ -666,6 +751,85 @@ class WasmModManager {
       window.dispatchEvent(new CustomEvent('sr-wasm-mods-ready', { detail: { loaded, failed } }));
     }
     return { loaded, failed };
+  }
+
+  attachEngine(exports, memory) {
+    if (!exports || !memory) return;
+    if (typeof exports.sr_wasm_horizon_host !== 'function' || typeof exports.sr_wasm_horizon_host_reply !== 'function') {
+      return;
+    }
+    this._engineExports = exports;
+    this._engineMemory = memory;
+    this._scratchPtr = 0;
+    this._scratchCap = 0;
+    this._engineBridge = {
+      handleHorizonHost: (_modId, op, reqBytes) => this._dispatchToEngine(op, reqBytes),
+      handleSunriseHost: () => new Uint8Array(0),
+    };
+    this._log('[wasm-mods] Horizon ABI v1 宿主协议已绑定到引擎 (sr_wasm_horizon_host)');
+  }
+
+  _dispatchToEngine(op, reqBytes) {
+    const exp = this._engineExports;
+    const mem = this._engineMemory;
+    if (!exp || !mem) return new Uint8Array(0);
+    const reqLen = reqBytes ? reqBytes.byteLength : 0;
+    const SCRATCH_OUT_CAP = 65536;
+    if (!this._scratchPtr && typeof exp.sr_seed_alloc === 'function') {
+      this._scratchPtr = exp.sr_seed_alloc(SCRATCH_OUT_CAP * 2) >>> 0;
+      this._scratchCap = SCRATCH_OUT_CAP;
+    }
+    let reqPtr = 0;
+    let outPtr = 0;
+    let outCap = 0;
+    if (this._scratchPtr) {
+      if (reqLen <= this._scratchCap) {
+        reqPtr = this._scratchPtr;
+      } else if (typeof exp.sr_seed_alloc === 'function') {
+        reqPtr = exp.sr_seed_alloc(reqLen) >>> 0;
+      }
+      outPtr = (this._scratchPtr + this._scratchCap) >>> 0;
+      outCap = this._scratchCap;
+    } else if (reqLen > 0 && typeof exp.sr_seed_alloc === 'function') {
+      reqPtr = exp.sr_seed_alloc(reqLen) >>> 0;
+    }
+    if (reqLen > 0 && reqPtr) {
+      new Uint8Array(mem.buffer, reqPtr >>> 0, reqLen).set(reqBytes);
+    }
+    const retLen = exp.sr_wasm_horizon_host(op | 0, reqPtr >>> 0, reqLen >>> 0, outPtr >>> 0, outCap >>> 0) | 0;
+    if (retLen <= 0) return new Uint8Array(0);
+    if (retLen <= outCap && outPtr) {
+      return new Uint8Array(mem.buffer, outPtr >>> 0, retLen).slice();
+    }
+    if (typeof exp.sr_seed_alloc === 'function') {
+      const bigPtr = exp.sr_seed_alloc(retLen) >>> 0;
+      const got = exp.sr_wasm_horizon_host_reply(bigPtr >>> 0, retLen >>> 0) | 0;
+      if (got > 0) {
+        return new Uint8Array(mem.buffer, bigPtr >>> 0, Math.min(got, retLen)).slice();
+      }
+    }
+    return new Uint8Array(0);
+  }
+
+  hasHook(hookId) {
+    const id = hookId | 0;
+    for (const inst of this._mods.values()) {
+      if (inst.poisoned || inst.abiKind !== 'horizon-v1') continue;
+      if (inst.horizonHooks && inst.horizonHooks.has(id)) return true;
+    }
+    return false;
+  }
+
+  callHookWire(hookId, reqBytes) {
+    const id = hookId | 0;
+    let lastReply = null;
+    for (const inst of this._mods.values()) {
+      if (inst.poisoned || inst.abiKind !== 'horizon-v1') continue;
+      if (inst.horizonHooks && !inst.horizonHooks.has(id)) continue;
+      const reply = inst.callHook(id, reqBytes);
+      if (reply !== null) lastReply = reply;
+    }
+    return lastReply;
   }
 
   count() {

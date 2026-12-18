@@ -11,9 +11,9 @@
 Error.stackTraceLimit = 100;
 
 import { setSrContext, sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn, sr_wasm_mods_count, sr_wasm_mods_notify_hook, sr_wasm_mods_compute_fov } from './sr-host.js';
-import { wasmModManager } from './sr-wasm-mods.js?v=68a7f04026ea89db';
+import { wasmModManager } from './sr-wasm-mods.js?v=b4a9ff5860679ce2';
 import { CrashGuardian } from './crash-guardian.js?v=d0fed1dafed29588';
-import * as glue from './out/sunrise_client.js?v=bb3788924a26b3a9';
+import * as glue from './out/sunrise_client.js?v=475d1633422cc623';
 
 const IS_TOUCH = matchMedia('(pointer: coarse)').matches;
 
@@ -475,7 +475,7 @@ const dec = new TextDecoder('utf-8', { fatal: false });
 
 const workers = [];
 // SR_R21C: worker/coordinator 的 URL 戳从 main.js 自身 ?v=6eee34e7134a1ef0 派生（index.html
-// 引用 main.js?v=6eee34e7134a1ef0<全局戳>）——部署换全局戳即同步刷新，杜绝硬编码旧戳被
+// 引用 main.js?v=37f04a71ab8892d1<全局戳>）——部署换全局戳即同步刷新，杜绝硬编码旧戳被
 // Fastly 600s 缓存钉死（r20c/r21 探针曾因此跑旧 worker.js）。
 const SELF_STAMP = (import.meta.url.match(/[?&]v=([0-9a-f]{16})/) || ['', ''])[1];
 const workerUrl = new URL('./worker.js' + (SELF_STAMP ? `?v=${SELF_STAMP}` : ''), import.meta.url).href;
@@ -614,7 +614,7 @@ function makeSpawn(module) {
 function hostWrite(fd, ptr, len) {
   // SAB 视图不能直接 decode —— 拷贝一份（panic 输出路径也会走到这里）。
   // 个别引擎路径会向 stdout 写大二进制（如资源转储）：截断，保日志可用。
-  const raw = new Uint8Array(memory.buffer, ptr, len).slice();
+  const raw = new Uint8Array(memory.buffer, ptr >>> 0, len >>> 0).slice();
   let s = dec.decode(raw);
   if (len > 4096) s = `${s.slice(0, 200)}…（二进制/超长写入已截断：${len} 字节 fd=${fd}）`;
   if (fd === 1) console.log(s.trimEnd()); else console.warn(s.trimEnd());
@@ -634,7 +634,7 @@ setSrContext({
 // ---------------------------------------------------------------- 播种工具
 function writeScratch(g, bytes) {
   const ptr = g.sr_seed_alloc(bytes.length);
-  new Uint8Array(memory.buffer).set(bytes, ptr);
+  new Uint8Array(memory.buffer).set(bytes, ptr >>> 0);
   return ptr;
 }
 
@@ -1351,11 +1351,11 @@ async function boot() {
       }
       return await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
     }
-    const gzUrl = new URL(`./out/sunrise_client_bg.wasm.gz?v=806f395354ab13cc`, import.meta.url).href;
+    const gzUrl = new URL(`./out/sunrise_client_bg.wasm.gz?v=b3c6fb89f2cf274a`, import.meta.url).href;
     let wasmResp = await fetch(gzUrl);
     if (!wasmResp.ok) {
       console.log('[壳] 无 .wasm.gz（HTTP ' + wasmResp.status + '），回退未压缩 .wasm（本地开发模式）');
-      wasmResp = await fetch(new URL(`./out/sunrise_client_bg.wasm?v=ae9054081b0c3e64`, import.meta.url).href);
+      wasmResp = await fetch(new URL(`./out/sunrise_client_bg.wasm?v=1607c5b918b74236`, import.meta.url).href);
     }
     if (!wasmResp.ok) throw new Error(`WASM 获取失败：HTTP ${wasmResp.status}`);
     let raw = new Uint8Array(await wasmResp.arrayBuffer());
@@ -1401,6 +1401,7 @@ async function boot() {
       }
     }
     const g = glue.adoptInstance(instance, module);
+    wasmModManager.attachEngine(g, memory);
     setSrContext({ memory, spawn: (tid) => spawnFn(tid) });
     spawnCtrl = new SharedArrayBuffer(4096); // 供 worker 内嵌套 spawn 的 RPC 应答
     spawnFn = makeSpawn(module);
@@ -2463,7 +2464,7 @@ default_enabled = false
         try {
           const n = g.sr_alloc_snapshot(hbPtr, 1024);
           if (n > 0) {
-            const hbU8 = new Uint8Array(memory.buffer, hbPtr, n);
+            const hbU8 = new Uint8Array(memory.buffer, hbPtr >>> 0, n >>> 0);
             hbCopy.set(hbU8);
             logLine(hbDec.decode(hbCopy.subarray(0, n)));
           }
@@ -2517,8 +2518,9 @@ async function persistSave(g, opts = {}) {
     if (!opts.silent) setProgress(97, '写入存档…');
     const ptr = g.sr_vfs_dump();
     if (!ptr) return;
-    const total = new DataView(memory.buffer, ptr, 4).getUint32(0, true);
-    const bytes = new Uint8Array(memory.buffer.slice(ptr, ptr + total));
+    const uptr = ptr >>> 0;
+    const total = new DataView(memory.buffer, uptr, 4).getUint32(0, true);
+    const bytes = new Uint8Array(memory.buffer.slice(uptr, uptr + total));
     g.sr_seed_free(ptr, total);
     await saveToIdb(bytes);
     if (bytes.byteLength !== _lastSavedSize) {

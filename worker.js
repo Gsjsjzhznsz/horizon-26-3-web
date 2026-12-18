@@ -2,7 +2,7 @@
 // wbg 导入以 Proxy 兜底（Worker 上不应触发 JS 互操作）；"env.memory" 与主实例共享。
 'use strict';
 
-import { sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn, sr_wasm_mods_count, sr_wasm_mods_notify_hook, sr_wasm_mods_compute_fov } from './sr-host.js';
+import { sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn, sr_wasm_mods_count, sr_wasm_mods_notify_hook, sr_wasm_mods_compute_fov, sr_wasm_mods_has_hook, sr_wasm_mods_call_hook, sr_wasm_mods_hook_reply } from './sr-host.js';
 
 // 线程生成控制块（main.js 随启动消息传入的 SharedArrayBuffer）：
 //   tid*2   = 请求位（请求方置 1，仲裁方应答后清 0）
@@ -68,7 +68,7 @@ self.onmessage = async (e) => {
     write: (fd, ptr, len) => {
       // SAB 视图不能直接交给 TextDecoder.decode —— 先拷贝一份。
       // 超长/二进制写入截断，避免日志被淹没。
-      const bytes = new Uint8Array(memory.buffer, ptr, len).slice();
+      const bytes = new Uint8Array(memory.buffer, ptr >>> 0, len >>> 0).slice();
       let s = new TextDecoder().decode(bytes);
       if (len > 4096) s = `${s.slice(0, 200)}…（二进制/超长写入已截断：${len} 字节 fd=${fd}）`;
       // SR_R18C: 遥测行（t] 相位表 / b] 分配心跳 / [slow-alloc]）额外 console——
@@ -105,7 +105,7 @@ self.onmessage = async (e) => {
   let initDone = false;
   try {
     const instance = new WebAssembly.Instance(module, {
-      sr: { sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn, sr_wasm_mods_count, sr_wasm_mods_notify_hook, sr_wasm_mods_compute_fov },
+      sr: { sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn, sr_wasm_mods_count, sr_wasm_mods_notify_hook, sr_wasm_mods_compute_fov, sr_wasm_mods_has_hook, sr_wasm_mods_call_hook, sr_wasm_mods_hook_reply },
       './sunrise_client_bg.js': wbgStub,
     });
     const g = instance.exports;

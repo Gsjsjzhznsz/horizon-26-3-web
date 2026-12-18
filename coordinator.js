@@ -120,7 +120,7 @@ function canaryScan() {
   if (!canaryAddr || !mem) return { bad: 0, total: 0, detail: '' };
   try {
     const dv = new DataView(mem.buffer);
-    const ring = new Uint32Array(mem.buffer, canaryAddr, CANARY_RING_LEN * 4);
+    const ring = new Uint32Array(mem.buffer, canaryAddr >>> 0, CANARY_RING_LEN * 4);
     let total = 0, bad = 0, detail = '';
     for (let i = 0; i < CANARY_RING_LEN; i++) {
       const b = i * 4;
@@ -158,10 +158,10 @@ function telSnapshot() {
     // SR_R21D: 表尾 2→4 字（liveKiB, fail, allocLockOwner, 预留）——旧 wasm
     // 只有 2 字时读越界会抛异常，用 byteLength 护住。
     const words = telSlots * telStride + 4;
-    const u = new Uint32Array(mem.buffer, telAddr, words);
+    const u = new Uint32Array(mem.buffer, telAddr >>> 0, words);
     let ops = null;
     if (opAddr) {
-      try { ops = new Uint32Array(mem.buffer, opAddr, telSlots * 2); } catch { ops = null; }
+      try { ops = new Uint32Array(mem.buffer, opAddr >>> 0, telSlots * 2); } catch { ops = null; }
     }
     const opTxt = (code, hash) => {
       if (!code) return '';
@@ -249,7 +249,7 @@ const LOCK_EV_NAMES = { 1: 'acquire', 2: 'release', 3: 'wait', 4: 'FREED' };
 function dumpLockLog() {
   if (!lockLogAddr || !mem) return;
   try {
-    const ring = new Uint32Array(mem.buffer, lockLogAddr, 128);
+    const ring = new Uint32Array(mem.buffer, lockLogAddr >>> 0, 128);
     const items = [];
     for (let i = 0; i < 64; i++) {
       const idx = i * 2;

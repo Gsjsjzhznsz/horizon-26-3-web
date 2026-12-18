@@ -23,7 +23,7 @@ export function sr_epoch() {
 }
 
 export function sr_write(fd, ptr, len) {
-  return ctx.write(fd, ptr, len);
+  return ctx.write(fd, ptr >>> 0, len >>> 0);
 }
 
 export function sr_exit(code) {
@@ -60,4 +60,52 @@ export function sr_wasm_mods_compute_fov(partial, currentDegrees) {
   } catch {
     return currentDegrees;
   }
+}
+
+let _pendingHookReply = new Uint8Array(0);
+
+export function sr_wasm_mods_has_hook(hookId) {
+  const mgr = globalThis.SunriseWasmMods;
+  if (!mgr || typeof mgr.hasHook !== 'function') return 0;
+  try {
+    return mgr.hasHook(hookId | 0) ? 1 : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function sr_wasm_mods_call_hook(hookId, reqPtr, reqLen, outPtr, outCap) {
+  const mgr = globalThis.SunriseWasmMods;
+  if (!mgr || typeof mgr.callHookWire !== 'function' || !ctx.memory) return -1;
+  try {
+    const rPtr = reqPtr >>> 0;
+    const rLen = reqLen >>> 0;
+    const oPtr = outPtr >>> 0;
+    const oCap = outCap >>> 0;
+    const req = rLen > 0 ? new Uint8Array(ctx.memory.buffer, rPtr, rLen).slice() : new Uint8Array(0);
+    const reply = mgr.callHookWire(hookId | 0, req);
+    if (reply === null || reply === undefined) return -1;
+    if (reply.byteLength === 0) return 0;
+    if (reply.byteLength <= oCap) {
+      new Uint8Array(ctx.memory.buffer, oPtr, reply.byteLength).set(reply);
+      return reply.byteLength;
+    }
+    _pendingHookReply = reply;
+    return reply.byteLength;
+  } catch {
+    return -1;
+  }
+}
+
+export function sr_wasm_mods_hook_reply(outPtr, outCap) {
+  if (!ctx.memory || _pendingHookReply.byteLength === 0) {
+    _pendingHookReply = new Uint8Array(0);
+    return 0;
+  }
+  const n = Math.min(_pendingHookReply.byteLength, outCap >>> 0);
+  if (n > 0) {
+    new Uint8Array(ctx.memory.buffer, outPtr >>> 0, n).set(_pendingHookReply.subarray(0, n));
+  }
+  _pendingHookReply = new Uint8Array(0);
+  return n;
 }
