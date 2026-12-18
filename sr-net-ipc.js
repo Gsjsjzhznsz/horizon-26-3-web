@@ -57,8 +57,18 @@ function handleToSlot(handle) {
   return slot;
 }
 
+let sharedNetBc = null;
+function getNetChannel(netPort) {
+  if (netPort && typeof netPort.postMessage === 'function') return netPort;
+  if (!sharedNetBc && typeof BroadcastChannel !== 'undefined') {
+    try { sharedNetBc = new BroadcastChannel('sr-net-ipc-v1'); } catch {}
+  }
+  return sharedNetBc;
+}
+
 export function srTcpConnect(memory, netSab, netPort, hostPtr, hostLen, port, timeoutMs) {
-  if (!memory || !netSab || !netPort) return -4;
+  const ch = getNetChannel(netPort);
+  if (!memory || !netSab || !ch) return -4;
   const hPtr = hostPtr >>> 0;
   const hLen = hostLen >>> 0;
   if (hLen === 0 || hLen > 512) return -3;
@@ -95,7 +105,7 @@ export function srTcpConnect(memory, netSab, netPort, hostPtr, hostLen, port, ti
 
   Atomics.store(hdr, IDX_REQ_OP, 1);
   try {
-    netPort.postMessage({ type: 'connect', slot });
+    ch.postMessage({ type: 'connect', slot });
   } catch {
     Atomics.store(hdr, IDX_STATE, ST_FREE);
     return -4;
@@ -106,7 +116,7 @@ export function srTcpConnect(memory, netSab, netPort, hostPtr, hostLen, port, ti
     const rem = deadline - Date.now();
     if (rem <= 0) {
       Atomics.store(hdr, IDX_REQ_OP, 2);
-      try { netPort.postMessage({ type: 'close', slot }); } catch {}
+      try { ch.postMessage({ type: 'close', slot }); } catch {}
       Atomics.store(hdr, IDX_STATE, ST_FREE);
       return -2;
     }
@@ -114,7 +124,7 @@ export function srTcpConnect(memory, netSab, netPort, hostPtr, hostLen, port, ti
       Atomics.wait(hdr, IDX_REQ_ACK, 0, Math.min(rem, 500));
     } catch {
       Atomics.store(hdr, IDX_REQ_OP, 2);
-      try { netPort.postMessage({ type: 'close', slot }); } catch {}
+      try { ch.postMessage({ type: 'close', slot }); } catch {}
       Atomics.store(hdr, IDX_STATE, ST_FREE);
       return -1;
     }
@@ -180,7 +190,8 @@ export function srTcpRead(memory, netSab, handle, bufPtr, bufLen, timeoutMs) {
 }
 
 export function srTcpWrite(memory, netSab, netPort, handle, dataPtr, dataLen) {
-  if (!memory || !netSab || !netPort) return -5;
+  const ch = getNetChannel(netPort);
+  if (!memory || !netSab || !ch) return -5;
   const slot = handleToSlot(handle);
   if (slot < 0) return -5;
   const dPtr = dataPtr >>> 0;
@@ -215,7 +226,7 @@ export function srTcpWrite(memory, netSab, netPort, handle, dataPtr, dataLen) {
       Atomics.add(hdr, IDX_TX_NOTIFY, 1);
       written += chunk;
       try {
-        netPort.postMessage({ type: 'tx', slot });
+        ch.postMessage({ type: 'tx', slot });
       } catch {
         return written;
       }
@@ -242,6 +253,6 @@ export function srTcpClose(netSab, netPort, handle) {
   Atomics.add(hdr, IDX_RX_NOTIFY, 1);
   Atomics.notify(hdr, IDX_RX_NOTIFY);
   if (netPort) {
-    try { netPort.postMessage({ type: 'close', slot }); } catch {}
+    try { ch.postMessage({ type: 'close', slot }); } catch {}
   }
 }

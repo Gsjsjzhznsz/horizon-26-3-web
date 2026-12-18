@@ -141,7 +141,7 @@ export class CrashGuardian {
       }
       .sr-cg-toast-btn.primary { background: #38bdf8; color: #04131f; border-color: #7dd3fc; }
       #sr-safe-pill {
-        position: fixed; top: 8px; left: 50%; transform: translateX(-50%); z-index: 99980;
+        position: fixed; top: calc(46px + env(safe-area-inset-top)); left: 8px; z-index: 99980;
         background: rgba(5, 150, 105, 0.92); color: #ecfdf5;
         border: 1px solid rgba(110, 231, 183, 0.6); border-radius: 999px;
         padding: 5px 12px; font-size: 12px; font-weight: 600;

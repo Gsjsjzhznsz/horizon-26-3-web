@@ -527,6 +527,19 @@ function bindPort(port) {
   };
 }
 
+if (typeof BroadcastChannel !== 'undefined') {
+  try {
+    const bc = new BroadcastChannel('sr-net-ipc-v1');
+    bc.onmessage = (e) => {
+      const m = e.data;
+      if (!m) return;
+      if (m.type === 'connect') handleSlotConnect(m.slot);
+      else if (m.type === 'tx') drainSlotTx(m.slot);
+      else if (m.type === 'close') handleSlotClose(m.slot);
+    };
+  } catch {}
+}
+
 self.onmessage = (e) => {
   const m = e.data;
   if (!m) return;

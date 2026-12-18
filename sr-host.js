@@ -1,7 +1,7 @@
 // sr 导入模块实现（由 main.js 注入运行时上下文；glue 通过 import map 引用本模块）。
 'use strict';
 
-import { srTcpConnect, srTcpRead, srTcpWrite, srTcpClose } from './sr-net-ipc.js?v=cc0e015dda3762ac';
+import { srTcpConnect, srTcpRead, srTcpWrite, srTcpClose } from './sr-net-ipc.js?v=b221eba01619c07c';
 
 const ctx = {
   memory: null,

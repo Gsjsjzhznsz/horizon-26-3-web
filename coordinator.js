@@ -264,12 +264,20 @@ function dumpLockLog() {
   } catch { /* 尽力而为 */ }
 }
 
-// 受理看门狗：受理超 10s 无初始化应答 → 终止迟到 Worker + ack(-1)。
+// 受理看门狗：嵌套 spawn 超 25s 无应答则终止并拒绝；主线程 main-spawn 不强杀（w0 已按成功返回，强杀必致启动屏永久死锁）。
 setInterval(() => {
   const now = Date.now();
   for (const [tid, rec] of spawnWorkers) {
-    if (now - rec.t0 > 10000) {
-      relay(`[壳·协调] 看门狗：w${tid} 受理 ${(now - rec.t0) / 1000 | 0}s 无初始化应答，终止并拒绝`);
+    const age = now - rec.t0;
+    if (rec.isMainSpawn) {
+      if (age > 15000 && !rec.warned) {
+        rec.warned = true;
+        relay(`[壳·协调] 提示：w${tid} 初始化较慢（${age / 1000 | 0}s），继续等待就绪…`);
+      }
+      continue;
+    }
+    if (age > 25000) {
+      relay(`[壳·协调] 看门狗：w${tid} 受理 ${age / 1000 | 0}s 无初始化应答，终止并拒绝`);
       try { rec.w.terminate(); } catch { /* 已退出 */ }
       spawnWorkers.delete(tid);
       spawnPending.delete(tid);
@@ -301,7 +309,7 @@ function ack(tid, value) {
   Atomics.notify(c, tid * 2 + 1); // 唤醒 Atomics.wait 里的请求方
 }
 
-function doSpawn(tid) {
+function doSpawn(tid, isMainSpawn = false) {
   if (!mod || !workerUrl) {
     ack(tid, -1);
     relay(`[壳·协调] w${tid} 拒绝：协调器未就绪`);
@@ -319,18 +327,19 @@ function doSpawn(tid) {
   try {
     const ch = new MessageChannel();
     const w = new Worker(workerUrl, { type: 'module', name: `sunrise-w${tid}` });
-    const transfers = [ch.port1];
-    let netPort = null;
-    if (netSab && netCtrlPort) {
-      const nch = new MessageChannel();
-      netPort = nch.port1;
-      transfers.push(nch.port1);
-      try { netCtrlPort.postMessage({ type: 'add-port', port: nch.port2 }, [nch.port2]); } catch {}
-    }
-    w.postMessage({ tid, module: mod, memory: mem, ctrl, spawnPort: ch.port1, netSab, netPort }, transfers);
+    w.onerror = (ev) => {
+      const msg = (ev && (ev.message || ev.filename)) || 'Worker 脚本加载或运行异常';
+      relay(`[壳·协调] w${tid} onerror: ${msg}`);
+      finish(tid, false, msg);
+    };
+    w.onmessageerror = () => {
+      relay(`[壳·协调] w${tid} onmessageerror: 消息反序列化失败`);
+      finish(tid, false, 'onmessageerror');
+    };
+    w.postMessage({ tid, module: mod, memory: mem, ctrl, spawnPort: ch.port1, netSab }, [ch.port1]);
     w.onmessage = (e) => onWorkerMsg(e, tid);
     ch.port2.onmessage = (e) => onWorkerMsg(e, tid);
-    spawnWorkers.set(tid, { w, port: ch.port2, t0: Date.now() });
+    spawnWorkers.set(tid, { w, port: ch.port2, t0: Date.now(), isMainSpawn, warned: false });
   } catch (err) {
     spawnPending.delete(tid);
     spawnWorkers.delete(tid);
@@ -409,7 +418,7 @@ self.onmessage = (e) => {
     // Safari/WebKit：页面主线程 w0 直接 new Worker() 后若立刻阻塞在 join()，
     // 新 Worker 在主线程交回事件循环前无法启动，必触发 10s [w0-JOIN] 死锁。
     // 转由常驻协调器线程代建，w0 阻塞期间子 Worker 也能 15ms 内正常启动。
-    doSpawn(d.tid);
+    doSpawn(d.tid, true);
     return;
   }
 };

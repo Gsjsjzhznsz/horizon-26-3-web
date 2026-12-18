@@ -2,7 +2,7 @@
 // wbg 导入以 Proxy 兜底（Worker 上不应触发 JS 互操作）；"env.memory" 与主实例共享。
 'use strict';
 
-import { sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn, sr_wasm_mods_count, sr_wasm_mods_notify_hook, sr_wasm_mods_compute_fov, sr_wasm_mods_has_hook, sr_wasm_mods_call_hook, sr_wasm_mods_hook_reply, sr_tcp_connect, sr_tcp_read, sr_tcp_write, sr_tcp_close } from './sr-host.js?v=42168ecd58eec627';
+import { sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn, sr_wasm_mods_count, sr_wasm_mods_notify_hook, sr_wasm_mods_compute_fov, sr_wasm_mods_has_hook, sr_wasm_mods_call_hook, sr_wasm_mods_hook_reply, sr_tcp_connect, sr_tcp_read, sr_tcp_write, sr_tcp_close } from './sr-host.js?v=8cde4f977b7afaaa';
 
 // 线程生成控制块（main.js 随启动消息传入的 SharedArrayBuffer）：
 //   tid*2   = 请求位（请求方置 1，仲裁方应答后清 0）
@@ -62,7 +62,7 @@ self.onmessage = async (e) => {
 
   // sr-host 的 ctx 由 main.js 已注入 write/exit——但那是主线程实例；
   // Worker 里的 sr-host 是独立副本，需要重新注入。
-  const { setSrContext } = await import('./sr-host.js?v=42168ecd58eec627');
+  const { setSrContext } = await import('./sr-host.js?v=8cde4f977b7afaaa');
   setSrContext({
     memory,
     netSab: netSab || null,
