@@ -71,6 +71,10 @@ pub fn compile_stage(
     let mut text = String::with_capacity(source.header.len() + source.code.len());
     text.push_str(source.header);
     text.push_str(source.code);
+    #[cfg(target_arch = "wasm32")]
+    if text.contains("isinf") {
+        text = rewrite_wgsl_isinf(&text);
+    }
     let mut parses = 0;
     let mut module = loop {
         parses += 1;
@@ -94,6 +98,8 @@ pub fn compile_stage(
     };
     end_returns_give_zero(&mut module);
     lengths_of_loaded_arrays(&mut module);
+    #[cfg(target_arch = "wasm32")]
+    lower_wgsl_unsupported_relational(&mut module);
     rebind(&mut module, source.header.len(), bindings);
     Validator::new(ValidationFlags::all(), Capabilities::all())
         .subgroup_operations(naga::valid::SubgroupOperationSet::all())
@@ -334,6 +340,82 @@ fn expression_start(text: &str, end: usize) -> Option<usize> {
             return Some(0);
         }
     }
+}
+
+
+/// Lowers `RelationalFunction::IsNan` in-place to `argument != argument` before WebGPU WGSL
+/// emission (`naga::back::wgsl` returns `Err(UnsupportedRelationalFunction(IsNan))`, which
+/// `wgpu`'s webgpu backend unwraps). Mutating in-place preserves all handle indices and
+/// `Statement::Emit` ranges and works for both `f32` and `vecN<f32>`.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) fn lower_wgsl_unsupported_relational(module: &mut naga::Module) {
+    use naga::{BinaryOperator as BinOp, Expression as E, RelationalFunction as Rel};
+
+    let functions = module.functions.iter_mut().map(|(_, f)| f);
+    for f in functions.chain(module.entry_points.iter_mut().map(|e| &mut e.function)) {
+        let targets: Vec<_> = f
+            .expressions
+            .iter()
+            .filter_map(|(h, expr)| match *expr {
+                E::Relational {
+                    fun: Rel::IsNan,
+                    argument,
+                } => Some((h, argument)),
+                _ => None,
+            })
+            .collect();
+
+        for (handle, argument) in targets {
+            f.expressions[handle] = E::Binary {
+                op: BinOp::NotEqual,
+                left: argument,
+                right: argument,
+            };
+        }
+    }
+}
+
+/// Replaces whole-word `isinf(` calls with `_sr_wgsl_isinf(` and injects scalar/vector overloads
+/// right after `#version ...` so `naga::front::glsl` never emits `RelationalFunction::IsInf`
+/// (which `naga::back::wgsl` rejects on WebGPU).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) fn rewrite_wgsl_isinf(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len() + 384);
+    let mut replaced = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i..].starts_with(b"isinf") {
+            let prev_ok = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+            let mut j = i + 5;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if prev_ok && j < bytes.len() && bytes[j] == b'(' {
+                out.push_str("_sr_wgsl_isinf");
+                i += 5;
+                replaced = true;
+                continue;
+            }
+        }
+        let ch = text[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    if !replaced {
+        return out;
+    }
+    const HELPERS: &str = "bool _sr_wgsl_isinf(float x){return (x==x)&&((x-x)!=(x-x));} bvec2 _sr_wgsl_isinf(vec2 x){vec2 d=x-x;return bvec2((x.x==x.x)&&(d.x!=d.x),(x.y==x.y)&&(d.y!=d.y));} bvec3 _sr_wgsl_isinf(vec3 x){vec3 d=x-x;return bvec3((x.x==x.x)&&(d.x!=d.x),(x.y==x.y)&&(d.y!=d.y),(x.z==x.z)&&(d.z!=d.z));} bvec4 _sr_wgsl_isinf(vec4 x){vec4 d=x-x;return bvec4((x.x==x.x)&&(d.x!=d.x),(x.y==x.y)&&(d.y!=d.y),(x.z==x.z)&&(d.z!=d.z),(x.w==x.w)&&(d.w!=d.w));}\n";
+    // Insert right after the #version line (or at the start if absent)
+    if let Some(vpos) = out.find("#version")
+        && let Some(nl) = out[vpos..].find('\n')
+    {
+        let insert_at = vpos + nl + 1;
+        out.insert_str(insert_at, HELPERS);
+    } else {
+        out.insert_str(0, HELPERS);
+    }
+    out
 }
 
 #[cfg(test)]

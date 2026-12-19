@@ -97,3 +97,38 @@ fn validation_errors_name_where_the_caller_says_their_line_came_from() {
         [("pack.csh", 103)]
     );
 }
+
+#[test]
+fn lower_wgsl_relational_replaces_isnan_and_isinf_for_scalars_and_vectors() {
+    let raw = "#version 450\n               layout(location = 0) in vec3 v;\n               layout(location = 0) out vec4 fragColor;\n               void main() {\n                   bool a = isnan(v.x);\n                   bvec3 b = isnan(v);\n                   bool c = isinf(v.y);\n                   bvec3 d = isinf(v);\n                   fragColor = vec4(float(a), float(any(b)), float(c), float(any(d)));\n               }\n";
+    let rewritten = rewrite_wgsl_isinf(raw);
+    let source = Source {
+        stage: naga::ShaderStage::Fragment,
+        header: "",
+        code: &rewritten,
+        locate: &|line| crate::Location {
+            file: "test.fsh".into(),
+            line: line as u32 + 1,
+        },
+    };
+    let mut module = compile_stage(&source, &BindingMap::new(), InterfaceLimits::WGPU_DEFAULT)
+        .expect("GLSL with isnan/isinf should compile");
+    lower_wgsl_unsupported_relational(&mut module);
+    for ep in &module.entry_points {
+        for (_, expr) in ep.function.expressions.iter() {
+            assert!(
+                !matches!(
+                    expr,
+                    naga::Expression::Relational {
+                        fun: naga::RelationalFunction::IsNan | naga::RelationalFunction::IsInf,
+                        ..
+                    }
+                ),
+                "unexpected IsNan/IsInf remaining after lowering: {expr:?}"
+            );
+        }
+    }
+    Validator::new(ValidationFlags::all(), Capabilities::all())
+        .validate(&module)
+        .expect("lowered module must pass naga validation");
+}
