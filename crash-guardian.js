@@ -371,7 +371,7 @@ export class CrashGuardian {
       cause = panicLine || '主线程 futex_wait 超过 10 秒死锁保护。';
       advice = '建议点击「安全模式重启」（临时关闭光影与第三方模组），或尝试「单核模式重启」。';
       actions.singleCore = true;
-    } else if (/mod load refused|Duplicate mod id|wasm-mods.*(?:失败|异常|✗)|dylink.*(?:fail|error)|poisoned|horizon-mod\.toml|sunrise-mod\.toml|uses\.json/i.test(combined)) {
+    } else if (/mod load refused|Duplicate mod id|unregistered recipe serializer|recipes? failed to load|block entity type .* is not a block|wasm-mods.*(?:失败|异常|✗)|dylink.*(?:fail|error)|poisoned|horizon-mod\.toml|sunrise-mod\.toml|uses\.json/i.test(combined)) {
       code = 'MOD_FAULT';
       const isDup = /Duplicate mod id/i.test(combined);
       title = isDup
