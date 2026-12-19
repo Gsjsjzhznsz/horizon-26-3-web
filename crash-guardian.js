@@ -6,7 +6,7 @@
 //   4. 用通俗中文解释故障根因，点名疑似问题模组，并提供「安全模式重启」「禁用问题模组」「调高内存」「切 WebGL2」「单核模式」等一键恢复按钮。
 'use strict';
 
-const FATAL_LOG_RE = /thread '[^']+' panicked at|panicked at |futex_wait >\d+s|main thread deadlocked|std::alloc::rust_oom|__rust_alloc_error_handler|进程退出 code=134|Unreachable code should not be executed|GPUDevice.*lost|Surface.*lost/i;
+const FATAL_LOG_RE = /thread '[^']+' panicked at|panicked at |\[wasm-boot\] FATAL|Sunrise: (?:startup|resource loader) failed:|futex_wait >\d+s|main thread deadlocked|std::alloc::rust_oom|__rust_alloc_error_handler|进程退出 code=134|Unreachable code should not be executed|GPUDevice.*lost|Surface.*lost/i;
 
 export class CrashGuardian {
   constructor(opts = {}) {
@@ -303,7 +303,7 @@ export class CrashGuardian {
     let panicLine = '';
     for (let i = recentLines.length - 1; i >= 0; i--) {
       const l = recentLines[i];
-      if (/panicked at|thread '.*' panicked|futex_wait >\d+s|rust_oom|__rust_alloc_error_handler/i.test(l)) {
+      if (/panicked at|thread '.*' panicked|\[wasm-boot\] FATAL|Sunrise: (?:startup|resource loader) failed:|futex_wait >\d+s|rust_oom|__rust_alloc_error_handler/i.test(l)) {
         panicLine = l.trim();
         if (recentLines[i + 1] && !recentLines[i + 1].startsWith('[')) {
           panicLine += ' — ' + recentLines[i + 1].trim();

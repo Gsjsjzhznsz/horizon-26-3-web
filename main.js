@@ -13,7 +13,7 @@ Error.stackTraceLimit = 100;
 import { setSrContext, sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn, sr_wasm_mods_count, sr_wasm_mods_notify_hook, sr_wasm_mods_compute_fov, sr_wasm_mods_has_hook, sr_wasm_mods_call_hook, sr_wasm_mods_hook_reply, sr_tcp_connect, sr_tcp_read, sr_tcp_write, sr_tcp_close } from './sr-host.js?v=8cde4f977b7afaaa';
 import { wasmModManager } from './sr-wasm-mods.js?v=35b0b4dcac6ea802';
 import { createNetSab } from './sr-net-ipc.js?v=b221eba01619c07c';
-import { CrashGuardian } from './crash-guardian.js?v=c9cb05334fcb24e6';
+import { CrashGuardian } from './crash-guardian.js?v=edf2d7b232ef31d4';
 import * as glue from './out/sunrise_client.js?v=7ea34d6bc470d361';
 
 const IS_TOUCH = matchMedia('(pointer: coarse)').matches;
@@ -1614,7 +1614,7 @@ async function boot() {
       }
       return await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
     }
-    const gzUrl = new URL(`./out/sunrise_client_bg.wasm.gz?v=9c261cc303cdbdb0`, import.meta.url).href;
+    const gzUrl = new URL(`./out/sunrise_client_bg.wasm.gz?v=7d10614742736b80`, import.meta.url).href;
     let wasmResp = await fetch(gzUrl);
     if (!wasmResp.ok) {
       console.log('[壳] 无 .wasm.gz（HTTP ' + wasmResp.status + '），回退未压缩 .wasm（本地开发模式）');
