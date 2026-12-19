@@ -1067,7 +1067,13 @@ async function seedStoredFiles(g, savedModsBytes = null) {
   try {
     const db = await filesDb();
     const keys = await reqAsPromise(filesTx(db, 'readonly').getAllKeys());
+    let seeded = 0, safeSkipped = 0;
     for (const k of keys) {
+      const ks = String(k);
+      if (SR_SAFE_MODE && (ks.includes('/sunrise-mods/') || ks.includes('/shaderpacks/') || ks === MODS_LIST || /\.(?:hmod|smod)$/i.test(ks))) {
+        safeSkipped++;
+        continue;
+      }
       const rec = await reqAsPromise(filesTx(db, 'readonly').get(k));
       if (!rec || !rec.bytes) continue;
       let bytes = rec.bytes;
@@ -1092,8 +1098,10 @@ async function seedStoredFiles(g, savedModsBytes = null) {
       g.sr_vfs_seed_file(p.p, p.n, d, bytes.length);
       g.sr_seed_free(d, bytes.length);
       g.sr_seed_free(p.p, p.n);
+      seeded++;
     }
-    if (keys.length) logLine(`[壳] 已装内容回种 ${keys.length} 个文件（资源包/模组）`);
+    if (seeded) logLine(`[壳] 已装内容回种 ${seeded} 个文件（资源包/模组）`);
+    if (safeSkipped) logLine(`[壳] 🛡️ 安全模式已跳过 ${safeSkipped} 个第三方模组/光影回种文件`);
   } catch (e) { console.warn('[壳] 已装内容回种失败', e); }
 }
 
@@ -1711,7 +1719,7 @@ async function boot() {
         // 先种目录、再种文件，且跳过与文件同路径的旧假目录，并释放临时 scratch 缓冲
         for (const f of files) {
           if (f.data !== null) continue;
-          if (SR_SAFE_MODE && f.path && (f.path.includes('/sunrise-mods/') || f.path.includes('/shaderpacks/'))) { skipped++; continue; }
+          if (SR_SAFE_MODE && f.path && (f.path.includes('/sunrise-mods/') || f.path.includes('/shaderpacks/') || f.path.includes('/.sunrise-cache/mod-content/') || f.path === MODS_LIST)) { skipped++; continue; }
           const p = seedStr(g, f.path);
           g.sr_vfs_seed_dir(p.p, p.n);
           g.sr_seed_free(p.p, p.n);
@@ -1719,7 +1727,7 @@ async function boot() {
         for (const f of files) {
           if (f.data === null) continue;
           if (BOOT_CHANGED && f.path && f.path.endsWith('/sunrise-data.bin')) { skipped++; continue; }
-          if (SR_SAFE_MODE && f.path && (f.path.includes('/sunrise-mods/') || f.path.includes('/shaderpacks/'))) { skipped++; continue; }
+          if (SR_SAFE_MODE && f.path && (f.path.includes('/sunrise-mods/') || f.path.includes('/shaderpacks/') || f.path.includes('/.sunrise-cache/mod-content/') || f.path === MODS_LIST)) { skipped++; continue; }
           const p = seedStr(g, f.path);
           const d = writeScratch(g, f.data);
           g.sr_vfs_seed_file(p.p, p.n, d, f.data.length);

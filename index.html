@@ -265,7 +265,7 @@
           </div>
           <div id="drop-zone" class="qz-dropzone" tabindex="0" role="button" aria-label="选择或拖入模组或资源包">
             <span><span data-i18n="home.drop_cta">拖入模组或资源包文件到此处，或点击</span> <b class="qz-link" data-i18n="home.drop_pick">选择文件</b></span>
-            <input type="file" id="file-input" multiple accept=".smod,.hmod,.zip,.tar,.tar.gz,.tgz,.gz,application/gzip,application/x-tar,application/zip">
+            <input type="file" id="file-input" multiple>
           </div>
           <div id="upload-info" class="qz-muted" data-i18n="home.upload_none">尚未导入本地文件</div>
         </div>
@@ -288,7 +288,7 @@
             <div class="qz-bar-actions">
               <button class="qz-btn" id="res-import-btn" type="button" data-i18n="res.import_btn">导入本地文件</button>
               <button class="qz-btn primary" id="res-go-dl-btn" type="button" data-i18n="res.go_dl_btn">前往下载中心</button>
-              <input type="file" id="res-file-input" hidden multiple accept=".smod,.hmod,.zip,.tar,.tar.gz,.tgz">
+              <input type="file" id="res-file-input" hidden multiple>
             </div>
           </div>
           <div class="qz-muted" id="res-hint" style="margin:8px 0 12px">已装模组写入 /tmp/sunrise/sunrise-mods/ 与 sunrise-mods.txt，支持 .smod 与 .hmod 同时加载；修改后下次启动生效。</div>
@@ -553,7 +553,7 @@
 <script type="importmap">
 { "imports": { "sr": "./sr-host.js?v=8cde4f977b7afaaa" } }
 </script>
-<script type="module" src="./main.js?v=3364bb39cda6020a"></script>
+<script type="module" src="./main.js?v=58dd39e219a0d0bd"></script>
 <script type="module" src="./ui.js?v=b9c553962abfffad"></script>
 <script type="module" src="./market.js?v=4ca794eb6a3b9690"></script>
 </body>
