@@ -3863,12 +3863,12 @@ fn create_naga_shader_module(
         .map(|body| format!("diagnostic(off, derivative_uniformity);\n{body}"));
 
         if let Some(wgsl) = wgsl {
-            device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
             let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(label),
                 source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(&wgsl)),
             });
-            let fut = device.pop_error_scope();
+            let fut = validation.pop();
             let label_owned = label.to_owned();
             wasm_bindgen_futures::spawn_local(async move {
                 if let Some(err) = fut.await {
