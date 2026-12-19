@@ -152,6 +152,17 @@ pub(super) async fn open_adapter(
     }
     describe_adapter(adapter);
     let info = adapter.get_info();
+    #[cfg(target_arch = "wasm32")]
+    let fallback_limits = if info.backend == wgpu::Backend::BrowserWebGpu {
+        let adapter_limits = adapter.limits();
+        let mut base = wgpu::Limits::default()
+            .using_resolution(adapter_limits.clone())
+            .using_alignment(adapter_limits.clone());
+        base.max_texture_array_layers = adapter_limits.max_texture_array_layers;
+        Some(base)
+    } else {
+        None
+    };
     let limits = {
         #[cfg(target_arch = "wasm32")]
         {
@@ -160,7 +171,52 @@ pub(super) async fn open_adapter(
                 let mut limits = wgpu::Limits::default()
                     .using_resolution(adapter_limits.clone())
                     .using_alignment(adapter_limits.clone());
+                // Request all standard WebGPU limits supported by the browser adapter so
+                // shader packs (which bind 16+ sampled textures, MRT attachments, extra bind
+                // groups, and larger UBO/SSBO buffers) are not artificially capped at the
+                // WebGPU minimum defaults (e.g. 16 sampled textures per stage).
                 limits.max_texture_array_layers = adapter_limits.max_texture_array_layers;
+                limits.max_bind_groups = adapter_limits.max_bind_groups;
+                limits.max_bind_groups_plus_vertex_buffers =
+                    adapter_limits.max_bind_groups_plus_vertex_buffers;
+                limits.max_bindings_per_bind_group = adapter_limits.max_bindings_per_bind_group;
+                limits.max_dynamic_uniform_buffers_per_pipeline_layout =
+                    adapter_limits.max_dynamic_uniform_buffers_per_pipeline_layout;
+                limits.max_dynamic_storage_buffers_per_pipeline_layout =
+                    adapter_limits.max_dynamic_storage_buffers_per_pipeline_layout;
+                limits.max_sampled_textures_per_shader_stage =
+                    adapter_limits.max_sampled_textures_per_shader_stage;
+                limits.max_samplers_per_shader_stage =
+                    adapter_limits.max_samplers_per_shader_stage;
+                limits.max_storage_buffers_per_shader_stage =
+                    adapter_limits.max_storage_buffers_per_shader_stage;
+                limits.max_storage_textures_per_shader_stage =
+                    adapter_limits.max_storage_textures_per_shader_stage;
+                limits.max_uniform_buffers_per_shader_stage =
+                    adapter_limits.max_uniform_buffers_per_shader_stage;
+                limits.max_uniform_buffer_binding_size =
+                    adapter_limits.max_uniform_buffer_binding_size;
+                limits.max_storage_buffer_binding_size =
+                    adapter_limits.max_storage_buffer_binding_size;
+                limits.max_buffer_size = adapter_limits.max_buffer_size;
+                limits.max_vertex_buffers = adapter_limits.max_vertex_buffers;
+                limits.max_vertex_attributes = adapter_limits.max_vertex_attributes;
+                limits.max_vertex_buffer_array_stride =
+                    adapter_limits.max_vertex_buffer_array_stride;
+                limits.max_inter_stage_shader_variables =
+                    adapter_limits.max_inter_stage_shader_variables;
+                limits.max_color_attachments = adapter_limits.max_color_attachments;
+                limits.max_color_attachment_bytes_per_sample =
+                    adapter_limits.max_color_attachment_bytes_per_sample;
+                limits.max_compute_workgroup_storage_size =
+                    adapter_limits.max_compute_workgroup_storage_size;
+                limits.max_compute_invocations_per_workgroup =
+                    adapter_limits.max_compute_invocations_per_workgroup;
+                limits.max_compute_workgroup_size_x = adapter_limits.max_compute_workgroup_size_x;
+                limits.max_compute_workgroup_size_y = adapter_limits.max_compute_workgroup_size_y;
+                limits.max_compute_workgroup_size_z = adapter_limits.max_compute_workgroup_size_z;
+                limits.max_compute_workgroups_per_dimension =
+                    adapter_limits.max_compute_workgroups_per_dimension;
                 limits
             } else {
                 adapter.limits()
@@ -241,12 +297,40 @@ pub(super) async fn open_adapter(
     let opened = None;
     let opened = match opened {
         Some(opened) => opened,
-        None => adapter.request_device(&desc).await,
+        None => {
+            let res = adapter.request_device(&desc).await;
+            #[cfg(target_arch = "wasm32")]
+            let res = match (res, fallback_limits) {
+                (Err(e), Some(safe_limits)) => {
+                    eprintln!(
+                        "[wasm-gpu] request_device with expanded WebGPU limits failed ({e}); retrying with minimal limits"
+                    );
+                    let mut fallback_desc = desc.clone();
+                    fallback_desc.required_limits = safe_limits;
+                    adapter.request_device(&fallback_desc).await
+                }
+                (res, _) => res,
+            };
+            res
+        }
     };
     let (device, queue) = match opened {
         Ok(opened) => opened,
         Err(e) => return Err(AdapterFailure::Failed(format!("{name} device: {e}"))),
     };
+    #[cfg(target_arch = "wasm32")]
+    {
+        let dl = device.limits();
+        eprintln!(
+            "[wasm-gpu] device limits: sampled_tex={} samplers={} color_att={} bind_groups={} bindings/bg={} tex_layers={}",
+            dl.max_sampled_textures_per_shader_stage,
+            dl.max_samplers_per_shader_stage,
+            dl.max_color_attachments,
+            dl.max_bind_groups,
+            dl.max_bindings_per_bind_group,
+            dl.max_texture_array_layers,
+        );
+    }
     let device_lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let lost = device_lost.clone();
     device.set_device_lost_callback(move |reason, message| {

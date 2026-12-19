@@ -1484,6 +1484,9 @@ pub fn build_pass(
             })
             .fold(0u16, |m, &(_, b)| m | 1 << b)
     };
+    if exceeds_device_binding_limits(device, &entries, &p.name, notes) {
+        return None;
+    }
     let created = checked(device, || {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some(&p.name),
@@ -1815,6 +1818,9 @@ pub fn build_compute(
     )?;
     let local = c.module.entry_points[0].workgroup_size;
     let indirect = c.indirect;
+    if exceeds_device_binding_limits(device, &entries, &name, notes) {
+        return None;
+    }
     let created = checked(device, || {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some(&name),
@@ -3742,6 +3748,69 @@ impl PackPost {
         queue.write_buffer(buffer, 0, bytes);
         true
     }
+}
+
+/// Pre-flight check of per-stage binding counts against `device.limits()`.
+/// On WebGPU (`wasm32`), `popErrorScope` resolves asynchronously, so creating an invalid
+/// `BindGroupLayout` would otherwise appear to succeed and poison every subsequent frame's
+/// `CommandEncoder`. Checking synchronously lets the pass be skipped cleanly instead.
+fn exceeds_device_binding_limits(
+    device: &wgpu::Device,
+    entries: &[wgpu::BindGroupLayoutEntry],
+    name: &str,
+    notes: &mut Vec<String>,
+) -> bool {
+    let limits = device.limits();
+    if entries.len() as u32 > limits.max_bindings_per_bind_group {
+        notes.push(format!(
+            "{name}: needs {} bindings in bind group 0, exceeding GPU limit {}",
+            entries.len(),
+            limits.max_bindings_per_bind_group
+        ));
+        return true;
+    }
+    for stage in [
+        wgpu::ShaderStages::VERTEX,
+        wgpu::ShaderStages::FRAGMENT,
+        wgpu::ShaderStages::COMPUTE,
+    ] {
+        let mut sampled = 0u32;
+        let mut samplers = 0u32;
+        let mut storage_tex = 0u32;
+        for e in entries {
+            if !e.visibility.contains(stage) {
+                continue;
+            }
+            match e.ty {
+                wgpu::BindingType::Texture { .. } => sampled += 1,
+                wgpu::BindingType::Sampler(_) => samplers += 1,
+                wgpu::BindingType::StorageTexture { .. } => storage_tex += 1,
+                _ => {}
+            }
+        }
+        if sampled > limits.max_sampled_textures_per_shader_stage {
+            notes.push(format!(
+                "{name}: uses {sampled} sampled textures in a shader stage, exceeding GPU limit {}",
+                limits.max_sampled_textures_per_shader_stage
+            ));
+            return true;
+        }
+        if samplers > limits.max_samplers_per_shader_stage {
+            notes.push(format!(
+                "{name}: uses {samplers} samplers in a shader stage, exceeding GPU limit {}",
+                limits.max_samplers_per_shader_stage
+            ));
+            return true;
+        }
+        if storage_tex > limits.max_storage_textures_per_shader_stage {
+            notes.push(format!(
+                "{name}: uses {storage_tex} storage textures in a shader stage, exceeding GPU limit {}",
+                limits.max_storage_textures_per_shader_stage
+            ));
+            return true;
+        }
+    }
+    false
 }
 
 fn pop_error_future<F>(fut: F) -> Option<wgpu::Error>
