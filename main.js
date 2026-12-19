@@ -397,26 +397,134 @@ function gpuDiagSummary() {
   return `[gpu-diag] gpu=${!!navigator.gpu} ctx=[${gpuDiag.ctx.join(',')}] cvs=${cvs} acq=${gpuDiag.acq} sub=${gpuDiag.sub} tex=${gpuDiag.tex} cfg=(${gpuDiag.cfg}) err=${errStr}`;
 }
 
-function logLine(s) {
-  try { if (crashGuardian) crashGuardian.inspectLogLine(s); } catch {}
-  if (typeof s === 'string' && /\[wasm-gpu\]|Sunrise renderer|WebGPU|device lost|FAILED|panic/i.test(s)) {
-    if (gpuDiag.lines.length < 20) gpuDiag.lines.push(s.trim());
-  }
-  const atBottom = (logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight) < 48;
-  logEl.textContent += s + '\n';
-  while (logEl.textContent.length > 60000) logEl.textContent = logEl.textContent.slice(-40000);
-  if (atBottom) logEl.scrollTop = logEl.scrollHeight;
+const LOG_MAX_LINES = 1500;
+const logBuffer = [];
+let logPaused = false;
+let logPendingFlush = [];
+const logBarEl = document.getElementById('log-bar');
+const logPauseBtn = document.getElementById('logPauseBtn');
+
+function hasLogSelection() {
+  try {
+    const sel = window.getSelection && window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.toString()) return false;
+    return logEl.contains(sel.anchorNode) || logEl.contains(sel.focusNode);
+  } catch { return false; }
 }
-document.getElementById('logBtn').addEventListener('click', () => {
-  const opening = logEl.style.display !== 'block';
-  logEl.style.display = opening ? 'block' : 'none';
-  if (opening) {
-    logEl.textContent += '\n' + gpuDiagSummary() + '\n';
-    if (gpuDiag.lines.length) {
-      logEl.textContent += '[gpu-boot-lines]\n' + gpuDiag.lines.join('\n') + '\n';
+
+function appendLogDom(lines) {
+  if (!lines.length) return;
+  const atBottom = (logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight) < 48;
+  const frag = document.createDocumentFragment();
+  for (const line of lines) frag.appendChild(document.createTextNode(line + '\n'));
+  logEl.appendChild(frag);
+  while (logEl.childNodes.length > 800) logEl.removeChild(logEl.firstChild);
+  if (atBottom && !logPaused) logEl.scrollTop = logEl.scrollHeight;
+}
+
+function flushLogPending() {
+  if (!logPendingFlush.length) return;
+  const batch = logPendingFlush;
+  logPendingFlush = [];
+  appendLogDom(batch);
+}
+
+function logLine(s) {
+  const line = String(s ?? '');
+  try { if (crashGuardian) crashGuardian.inspectLogLine(line); } catch {}
+  if (/\[wasm-gpu\]|Sunrise renderer|WebGPU|device lost|FAILED|panic/i.test(line)) {
+    if (gpuDiag.lines.length < 20) gpuDiag.lines.push(line.trim());
+  }
+  logBuffer.push(line);
+  if (logBuffer.length > LOG_MAX_LINES) logBuffer.splice(0, logBuffer.length - LOG_MAX_LINES);
+  if (logPaused || hasLogSelection()) {
+    logPendingFlush.push(line);
+    if (logPendingFlush.length > 600) logPendingFlush.splice(0, logPendingFlush.length - 600);
+    return;
+  }
+  if (logPendingFlush.length) flushLogPending();
+  appendLogDom([line]);
+}
+
+function setLogOpen(open) {
+  logEl.style.display = open ? 'block' : 'none';
+  if (logBarEl) logBarEl.style.display = open ? 'flex' : 'none';
+  if (open) {
+    flushLogPending();
+    appendLogDom([gpuDiagSummary()]);
+    if (gpuDiag.lines.length) appendLogDom(['[gpu-boot-lines]', ...gpuDiag.lines]);
+    if (!logPaused) logEl.scrollTop = logEl.scrollHeight;
+  }
+}
+
+async function copyTextReliable(text, btn) {
+  let ok = false;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      ok = true;
     }
+  } catch {}
+  if (!ok) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.cssText = 'position:fixed;top:-9999px;left:-9999px;opacity:0;';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      ok = document.execCommand('copy');
+      ta.remove();
+    } catch {}
+  }
+  if (btn) {
+    const old = btn.textContent;
+    btn.textContent = ok ? '✓ 已复制' : '复制失败';
+    setTimeout(() => { btn.textContent = old; }, 1600);
+  }
+}
+
+function buildLogDump(maxLines) {
+  const slice = maxLines ? logBuffer.slice(-maxLines) : logBuffer;
+  const memTxt = document.getElementById('memTag')?.textContent || '--';
+  const fpsTxt = document.getElementById('fpsTag')?.textContent || '--';
+  return [
+    `=== Quartz Sunrise 26.3 Web 运行日志 (${new Date().toISOString()}) ===`,
+    `状态: ${fpsTxt} | 内存: ${memTxt}`,
+    gpuDiagSummary(),
+    `--- 日志 (${slice.length}/${logBuffer.length} 行) ---`,
+    ...slice,
+  ].join('\n');
+}
+
+document.getElementById('logBtn')?.addEventListener('click', () => {
+  setLogOpen(logEl.style.display !== 'block');
+});
+document.getElementById('logCloseBtn')?.addEventListener('click', () => setLogOpen(false));
+document.getElementById('logCopyTailBtn')?.addEventListener('click', (e) => {
+  copyTextReliable(buildLogDump(80), e.currentTarget);
+});
+document.getElementById('logCopyAllBtn')?.addEventListener('click', (e) => {
+  copyTextReliable(buildLogDump(0), e.currentTarget);
+});
+logPauseBtn?.addEventListener('click', () => {
+  logPaused = !logPaused;
+  logPauseBtn.setAttribute('aria-pressed', String(logPaused));
+  logPauseBtn.classList.toggle('toggled', logPaused);
+  logPauseBtn.textContent = logPaused ? '▶ 继续滚动' : '⏸ 暂停滚动';
+  if (!logPaused) {
+    flushLogPending();
     logEl.scrollTop = logEl.scrollHeight;
   }
+});
+document.getElementById('logExportBtn')?.addEventListener('click', () => {
+  const blob = new Blob([buildLogDump(0)], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `sunrise-log-${new Date().toISOString().replace(/[:.]/g, '-')}.txt`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
 });
 
 class ExitSignal extends Error {

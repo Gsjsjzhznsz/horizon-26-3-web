@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#0e1026">
 <title>Quartz Sunrise 26.3 Web</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%230e1026'/%3E%3Crect x='3' y='3' width='10' height='10' rx='2' fill='%238b8cff'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="./style.css?v=dca37dab5d550f3d">
+<link rel="stylesheet" href="./style.css?v=b773b654b55a48c5">
 </head>
 <body data-ctrl="auto">
 
@@ -104,6 +104,16 @@
 </div>
 
 <!-- ══ 全局日志控制台（游戏内浮层；#log 必须保留供 main.js logLine 写入）══ -->
+<div id="log-bar" aria-label="日志工具栏">
+  <span class="log-bar-title">运行日志</span>
+  <div class="log-bar-acts">
+    <button class="log-bar-btn primary" id="logCopyTailBtn" type="button">复制末80行</button>
+    <button class="log-bar-btn" id="logCopyAllBtn" type="button">复制全部</button>
+    <button class="log-bar-btn" id="logPauseBtn" type="button" aria-pressed="false">⏸ 暂停滚动</button>
+    <button class="log-bar-btn" id="logExportBtn" type="button">导出</button>
+    <button class="log-bar-btn" id="logCloseBtn" type="button">✕</button>
+  </div>
+</div>
 <div id="log"></div>
 
 <!-- ══ 第 2 层：Quartz 风格启动器 Home 壳层（打开网页默认显示，不自动启动引擎）══ -->
@@ -543,7 +553,7 @@
 <script type="importmap">
 { "imports": { "sr": "./sr-host.js?v=8cde4f977b7afaaa" } }
 </script>
-<script type="module" src="./main.js?v=8766c8a62d06a3d9"></script>
+<script type="module" src="./main.js?v=e4a3cee7f46d242f"></script>
 <script type="module" src="./ui.js?v=b9c553962abfffad"></script>
 <script type="module" src="./market.js?v=7b930f189a96fd5f"></script>
 </body>

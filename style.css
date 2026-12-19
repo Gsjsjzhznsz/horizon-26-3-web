@@ -973,3 +973,29 @@ body[data-ctrl="off"] .ctrl { display: none !important; }
   .ek-grid-num { grid-template-columns: repeat(9, 22px); gap: 3px; }
   .qk-num { height: 26px; font-size: 11px; }
 }
+
+/* ── 日志控制台顶部工具条（一键复制 / 暂停滚动 / 导出） ──────────────────── */
+#log-bar {
+  position: absolute; left: 0; right: 0; bottom: 34vh; z-index: 27;
+  display: none; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 5px 10px;
+  background: rgba(12, 16, 24, .96);
+  border-top: 1.5px solid rgba(155, 166, 255, .42);
+  border-bottom: 1px solid rgba(255, 255, 255, .12);
+  pointer-events: auto;
+}
+.log-bar-title { font-size: 11px; font-weight: 700; color: #cbd5f5; white-space: nowrap; }
+.log-bar-acts { display: flex; align-items: center; gap: 5px; flex-wrap: nowrap; overflow-x: auto; }
+.log-bar-btn {
+  padding: 3px 8px; border-radius: 5px;
+  background: rgba(255, 255, 255, .1); border: 1px solid rgba(255, 255, 255, .22);
+  color: #eef2ff; font-size: 11px; font-weight: 600; cursor: pointer; white-space: nowrap;
+}
+.log-bar-btn.primary { background: rgba(105, 118, 255, .82); border-color: rgba(176, 184, 255, .7); color: #fff; }
+.log-bar-btn.toggled { background: rgba(245, 158, 11, .85); border-color: #fde68a; color: #111; }
+.log-bar-btn:active { filter: brightness(1.18); }
+#log { height: 34vh; }
+@media (max-height: 480px) {
+  #log-bar { bottom: 26vh; }
+  #log { height: 26vh; }
+}
