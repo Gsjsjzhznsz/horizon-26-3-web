@@ -13,7 +13,7 @@ Error.stackTraceLimit = 100;
 import { setSrContext, sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn, sr_wasm_mods_count, sr_wasm_mods_notify_hook, sr_wasm_mods_compute_fov, sr_wasm_mods_has_hook, sr_wasm_mods_call_hook, sr_wasm_mods_hook_reply, sr_tcp_connect, sr_tcp_read, sr_tcp_write, sr_tcp_close } from './sr-host.js?v=8cde4f977b7afaaa';
 import { wasmModManager } from './sr-wasm-mods.js?v=35b0b4dcac6ea802';
 import { createNetSab } from './sr-net-ipc.js?v=b221eba01619c07c';
-import { CrashGuardian } from './crash-guardian.js?v=47612aef0f202eb7';
+import { CrashGuardian } from './crash-guardian.js?v=c9cb05334fcb24e6';
 import * as glue from './out/sunrise_client.js?v=7ea34d6bc470d361';
 
 const IS_TOUCH = matchMedia('(pointer: coarse)').matches;
@@ -956,6 +956,19 @@ const PACKS_DIR = '/tmp/sunrise/resourcepacks/';
 const SHADERS_DIR = '/tmp/sunrise/shaderpacks/';
 const MODS_DIR = '/tmp/sunrise/sunrise-mods/';
 const MODS_LIST = '/tmp/sunrise/sunrise-mods.txt';
+const BUILTIN_MOD_IDS = new Set(['advplus', 'appleskin', 'armorhud', 'auto_fishing', 'autologin', 'badwithernocookie', 'bebpm', 'better_inventory', 'betterdays', 'betterpingdisplay', 'betterthanmending', 'botania', 'bridgingmod', 'chatty', 'chunksmith_bridge', 'cloudglass', 'clumps', 'clutter', 'convenientnametags', 'cropsloverain', 'cutthrough', 'deepbore_quarry', 'disenchanting_table', 'enchantmentdescriptions', 'factory_blocks', 'fallingleaves', 'invisibleframes', 'ironchest', 'jei', 'letmeafk', 'locator_heads', 'mcaccel', 'mcwdoors', 'mcwfences', 'mcwpaths', 'morechathistory', 'motion_blur', 'overflowingbars', 'owo', 'pickupnotifier', 'playeranimator', 'preferredgamerules', 'respectmytrims', 'rightclickharvest', 'safespawn', 'securecrops', 'shulker_tooltip', 'smwyg', 'sootychimneys', 'statsplus', 'sunny_ultimine', 'sunnyf3', 'sunnymods', 'sunrise_inventory', 'sunrise_tweaks', 'sunrise_video_plus', 'supercam']);
+async function detectArchiveModId(bytes, path = '') {
+  try {
+    const entries = await readZipEntries(bytes);
+    const mf = entries.find((e) => e.name === 'sunrise-mod.toml' || e.name === 'horizon-mod.toml');
+    if (mf) {
+      const parsed = readTomlId(dec.decode(mf.data));
+      if (parsed) return parsed.trim().toLowerCase();
+    }
+  } catch {}
+  const base = String(path).split('/').pop().replace(/\.(?:hmod|smod)$/i, '');
+  return base.replace(/[-_](?:v?\d+(?:\.\d+)*.*)$/i, '').trim().toLowerCase();
+}
 const OPTIONS_FILE = '/tmp/sunrise/options.txt';
 const GRAPHICS_FILE = '/tmp/sunrise/sunrise-graphics.txt';
 const EXTRAS_FILE = '/tmp/sunrise/sunrise-extras.txt';
@@ -1063,12 +1076,17 @@ async function dumpRemovePaths(prefixes) {
   const rest = files.filter((f) => !hit(f.path));
   if (rest.length !== files.length) await saveDump(buildDump(rest));
 }
-async function seedStoredFiles(g, savedModsBytes = null) {
+async function seedStoredFiles(g, savedModsBytes = null, dedupState = null) {
   try {
     const db = await filesDb();
     const keys = await reqAsPromise(filesTx(db, 'readonly').getAllKeys());
-    let seeded = 0, safeSkipped = 0;
-    for (const k of keys) {
+    const seenIds = dedupState ? dedupState.seenIds : new Set();
+    const autoEnableIds = dedupState ? dedupState.autoEnableIds : new Set();
+    let seeded = 0, safeSkipped = 0, dupSkipped = 0;
+    let modsListSeeded = false;
+    // 先处理模组包，最后处理 MODS_LIST，以便 autoEnableIds 能合并进 sunrise-mods.txt
+    const orderedKeys = [...keys].sort((a, b) => (String(a) === MODS_LIST ? 1 : String(b) === MODS_LIST ? -1 : 0));
+    for (const k of orderedKeys) {
       const ks = String(k);
       if (SR_SAFE_MODE && (ks.includes('/sunrise-mods/') || ks.includes('/shaderpacks/') || ks === MODS_LIST || /\.(?:hmod|smod)$/i.test(ks))) {
         safeSkipped++;
@@ -1077,23 +1095,64 @@ async function seedStoredFiles(g, savedModsBytes = null) {
       const rec = await reqAsPromise(filesTx(db, 'readonly').get(k));
       if (!rec || !rec.bytes) continue;
       let bytes = rec.bytes;
-      if (String(k) === MODS_LIST && savedModsBytes && savedModsBytes.byteLength) {
-        const dec = new TextDecoder();
-        const map = new Map();
-        for (const line of dec.decode(bytes).split('\n')) {
-          const l = line.trim();
-          const i = l.indexOf(':');
-          if (i > 0) map.set(l.slice(0, i), l.slice(i + 1));
+      if (ks.includes('/sunrise-mods/') && /\.(?:hmod|smod)$/i.test(ks)) {
+        const modId = await detectArchiveModId(bytes, ks);
+        if (modId && BUILTIN_MOD_IDS.has(modId)) {
+          autoEnableIds.add(modId);
+          dupSkipped++;
+          logLine(`[壳] 外置模组 "${modId}" 与内置 AOT 模组重名，已跳过重复包并自动启用内置版`);
+          continue;
         }
-        for (const line of dec.decode(savedModsBytes).split('\n')) {
-          const l = line.trim();
-          const i = l.indexOf(':');
-          if (i > 0) map.set(l.slice(0, i), l.slice(i + 1));
+        if (modId && seenIds.has(modId)) {
+          dupSkipped++;
+          logLine(`[壳] 检测到重复外置模组 "${modId}"（${ks.split('/').pop()}），已跳过`);
+          continue;
         }
-        const merged = Array.from(map.entries()).map(([kk, vv]) => `${kk}:${vv}`).join('\n') + '\n';
-        bytes = new TextEncoder().encode(merged);
+        if (modId) seenIds.add(modId);
       }
-      const p = seedStr(g, String(k));
+      if (ks === MODS_LIST) {
+        modsListSeeded = true;
+        if ((savedModsBytes && savedModsBytes.byteLength) || autoEnableIds.size > 0) {
+          const td = new TextDecoder();
+          const map = new Map();
+          for (const line of td.decode(bytes).split('\n')) {
+            const l = line.trim();
+            const i = l.indexOf(':');
+            if (i > 0) map.set(l.slice(0, i), l.slice(i + 1));
+          }
+          if (savedModsBytes && savedModsBytes.byteLength) {
+            for (const line of td.decode(savedModsBytes).split('\n')) {
+              const l = line.trim();
+              const i = l.indexOf(':');
+              if (i > 0) map.set(l.slice(0, i), l.slice(i + 1));
+            }
+          }
+          for (const id of autoEnableIds) map.set('mod.' + id, 'true');
+          const merged = Array.from(map.entries()).map(([kk, vv]) => `${kk}:${vv}`).join('\n') + '\n';
+          bytes = new TextEncoder().encode(merged);
+        }
+      }
+      const p = seedStr(g, ks);
+      const d = writeScratch(g, bytes);
+      g.sr_vfs_seed_file(p.p, p.n, d, bytes.length);
+      g.sr_seed_free(d, bytes.length);
+      g.sr_seed_free(p.p, p.n);
+      seeded++;
+    }
+    if (!SR_SAFE_MODE && !modsListSeeded && autoEnableIds.size > 0) {
+      const td = new TextDecoder();
+      const map = new Map();
+      if (savedModsBytes && savedModsBytes.byteLength) {
+        for (const line of td.decode(savedModsBytes).split('\n')) {
+          const l = line.trim();
+          const i = l.indexOf(':');
+          if (i > 0) map.set(l.slice(0, i), l.slice(i + 1));
+        }
+      }
+      for (const id of autoEnableIds) map.set('mod.' + id, 'true');
+      const merged = Array.from(map.entries()).map(([kk, vv]) => `${kk}:${vv}`).join('\n') + '\n';
+      const bytes = new TextEncoder().encode(merged);
+      const p = seedStr(g, MODS_LIST);
       const d = writeScratch(g, bytes);
       g.sr_vfs_seed_file(p.p, p.n, d, bytes.length);
       g.sr_seed_free(d, bytes.length);
@@ -1102,6 +1161,7 @@ async function seedStoredFiles(g, savedModsBytes = null) {
     }
     if (seeded) logLine(`[壳] 已装内容回种 ${seeded} 个文件（资源包/模组）`);
     if (safeSkipped) logLine(`[壳] 🛡️ 安全模式已跳过 ${safeSkipped} 个第三方模组/光影回种文件`);
+    if (dupSkipped) logLine(`[壳] 已自动去重 ${dupSkipped} 个与内置/已装模组冲突的包`);
   } catch (e) { console.warn('[壳] 已装内容回种失败', e); }
 }
 
@@ -1226,19 +1286,17 @@ async function loadDynamicWasmMods() {
     }
     const names = await srFilesList(MODS_DIR).catch(() => []);
     const archives = [];
+    const seenIds = new Set();
     for (const name of names) {
       if (!name || name.includes('/') || !/\.(hmod|smod)$/i.test(name)) continue;
       const bytes = await srFilesRead(MODS_DIR + name).catch(() => null);
       if (!bytes) continue;
-      let id = name.replace(/\.(hmod|smod)$/i, '');
-      try {
-        const entries = readZipEntries(bytes);
-        const manifest = entries.find((e) => e.name === 'horizon-mod.toml' || e.name === 'sunrise-mod.toml');
-        if (manifest) {
-          const parsed = readTomlId(new TextDecoder().decode(manifest.data));
-          if (parsed) id = parsed;
-        }
-      } catch {}
+      const id = (await detectArchiveModId(bytes, name)) || name.replace(/\.(hmod|smod)$/i, '').toLowerCase();
+      if (BUILTIN_MOD_IDS.has(id) || seenIds.has(id)) {
+        logLine(`[wasm-mods] 跳过重复/内置模组动态链接：${id}（${name}）`);
+        continue;
+      }
+      seenIds.add(id);
       const enabled = enabledMap.has(id) ? enabledMap.get(id) : true;
       archives.push({ name, bytes, enabled });
     }
@@ -1434,26 +1492,24 @@ async function importLocalFile(file, targetKind) {
     return `资源包 ${name}`;
   }
   if (/\.smod$/.test(lower)) {
-    let modid = '';
-    try {
-      const entries = await readZipEntries(buf);
-      const mf = entries.find((e) => e.name === 'sunrise-mod.toml');
-      if (mf) modid = readTomlId(dec.decode(mf.data));
-    } catch { /* 无清单：按文件名装 */ }
+    const modid = await detectArchiveModId(buf, name);
     const stem = name.replace(/\.smod$/i, '');
+    if (modid && BUILTIN_MOD_IDS.has(modid)) {
+      await writeModEnable(modid);
+      return `模组 ${modid}（引擎已内置 AOT 版，已自动启用，无需重复安装）`;
+    }
     await srFilesInstall(MODS_DIR + stem + '.smod', buf);
     if (modid) await writeModEnable(modid);
     return `模组 ${stem}.smod${modid ? `（${modid}，已启用）` : ''}`;
   }
   if (/\.hmod$/.test(lower)) {
+    const modid = await detectArchiveModId(buf, name);
     const stem = name.replace(/\.hmod$/i, '');
+    if (modid && BUILTIN_MOD_IDS.has(modid)) {
+      await writeModEnable(modid);
+      return `模组 ${modid}（引擎已内置 AOT 版，已自动启用，无需重复安装）`;
+    }
     await srFilesInstall(MODS_DIR + stem + '.hmod', buf);
-    let modid = '';
-    try {
-      const entries = await readZipEntries(buf);
-      const mf = entries.find((e) => e.name === 'sunrise-mod.toml' || e.name === 'horizon-mod.toml');
-      if (mf) modid = readTomlId(dec.decode(mf.data));
-    } catch { /* 同上 */ }
     if (modid) await writeModEnable(modid);
     return `模组 ${stem}.hmod${modid ? `（${modid}，已启用）` : ''}`;
   }
@@ -1711,6 +1767,7 @@ async function boot() {
     let prevBoot = null;
     try { prevBoot = localStorage.getItem('SR_BOOT_V'); } catch { /* 隐私模式按变更处理 */ }
     const BOOT_CHANGED = prevBoot !== BOOT_STAMP;
+    const modDedupState = { seenIds: new Set(), autoEnableIds: new Set() };
     if (save && save.byteLength > 16) {
       try {
         const files = parseDump(save);
@@ -1728,6 +1785,20 @@ async function boot() {
           if (f.data === null) continue;
           if (BOOT_CHANGED && f.path && f.path.endsWith('/sunrise-data.bin')) { skipped++; continue; }
           if (SR_SAFE_MODE && f.path && (f.path.includes('/sunrise-mods/') || f.path.includes('/shaderpacks/') || f.path.includes('/.sunrise-cache/mod-content/') || f.path === MODS_LIST)) { skipped++; continue; }
+          if (f.path && f.path.includes('/sunrise-mods/') && /\.(?:hmod|smod)$/i.test(f.path)) {
+            const modId = await detectArchiveModId(f.data, f.path);
+            if (modId && BUILTIN_MOD_IDS.has(modId)) {
+              modDedupState.autoEnableIds.add(modId);
+              logLine(`[壳] 存档内旧外置模组 "${modId}" 与内置 AOT 模组重名，已自动跳过并启用内置版`);
+              skipped++;
+              continue;
+            }
+            if (modId && modDedupState.seenIds.has(modId)) {
+              skipped++;
+              continue;
+            }
+            if (modId) modDedupState.seenIds.add(modId);
+          }
           const p = seedStr(g, f.path);
           const d = writeScratch(g, f.data);
           g.sr_vfs_seed_file(p.p, p.n, d, f.data.length);
@@ -2580,7 +2651,7 @@ default_enabled = false
         if (hit) savedModsBytes = hit.data;
       } catch { /* 忽略 */ }
     }
-    await seedStoredFiles(g, savedModsBytes);
+    await seedStoredFiles(g, savedModsBytes, modDedupState);
 
     // env / args / cwd
     setProgress(62, '播种环境与参数…');

@@ -317,11 +317,16 @@ export class CrashGuardian {
     if (this._recentModFaults.length > 0) {
       suspectMod = this._recentModFaults[this._recentModFaults.length - 1].id;
     } else {
-      const modMatch = combined.match(/mod "([a-zA-Z0-9_-]{2,48})"|\[wasm-mods\]\s*[✗!]\s*(?:链接|模组)\s+([a-zA-Z0-9_-]{2,48})|([a-zA-Z0-9_-]{2,48})\.(?:hmod|smod)/i);
-      if (modMatch) {
-        const candidate = modMatch[1] || modMatch[2] || modMatch[3];
-        if (candidate && !/^(sunrise_inventory|sunrise_video_plus|jei|minecraft)$/i.test(candidate)) {
-          suspectMod = candidate;
+      const dupMatch = combined.match(/Duplicate mod id "([a-zA-Z0-9_-]{2,48})"/i);
+      if (dupMatch) {
+        suspectMod = dupMatch[1];
+      } else {
+        const modMatch = combined.match(/mod "([a-zA-Z0-9_-]{2,48})"|\[wasm-mods\]\s*[✗!]\s*(?:链接|模组)\s+([a-zA-Z0-9_-]{2,48})|([a-zA-Z0-9_-]{2,48})\.(?:hmod|smod)/i);
+        if (modMatch) {
+          const candidate = modMatch[1] || modMatch[2] || modMatch[3];
+          if (candidate && !/^(sunrise_inventory|sunrise_video_plus|jei|minecraft)$/i.test(candidate)) {
+            suspectMod = candidate;
+          }
         }
       }
     }
@@ -366,7 +371,22 @@ export class CrashGuardian {
       cause = panicLine || '主线程 futex_wait 超过 10 秒死锁保护。';
       advice = '建议点击「安全模式重启」（临时关闭光影与第三方模组），或尝试「单核模式重启」。';
       actions.singleCore = true;
-    } else if (/WebGPU|GPUDevice|device lost|BrowserWebGpu|requestDevice|requestAdapter|wgpu.*error|surface.*lost|max_texture_array_layers/i.test(combined)) {
+    } else if (/mod load refused|Duplicate mod id|wasm-mods.*(?:失败|异常|✗)|dylink.*(?:fail|error)|poisoned|horizon-mod\.toml|sunrise-mod\.toml|uses\.json/i.test(combined)) {
+      code = 'MOD_FAULT';
+      const isDup = /Duplicate mod id/i.test(combined);
+      title = isDup
+        ? (suspectMod ? `模组「${suspectMod}」与内置模组重复` : '检测到重复模组 ID 冲突')
+        : (suspectMod ? `模组「${suspectMod}」引发异常` : '模组加载或运行冲突');
+      plainExplain = isDup
+        ? '您导入的外置模组与引擎内置 AOT 模组 ID 重复，Sunrise 引擎出于安全策略拒绝启动。'
+        : '某个 .hmod 或 .smod 模组与当前网页版引擎不兼容，或内部运行出错。';
+      cause = isDup
+        ? (suspectMod ? `Duplicate mod id "${suspectMod}"（外置模组与内置 AOT 模组重名）` : 'Duplicate mod id（重复模组冲突）')
+        : (panicLine || rawMsg.split('\n')[0].slice(0, 200));
+      advice = suspectMod
+        ? `建议点击「禁用模组「${suspectMod}」并重启」，或使用「安全模式重启」。`
+        : '建议点击「安全模式重启（临时关闭全部第三方模组）」。';
+    } else if (/WebGPU.{0,24}(?:设备丢失|异常|错误|失败|不支持|device|error|lost|fault|panic|unsupported)|GPUDevice|device lost|BrowserWebGpu|requestDevice|requestAdapter|wgpu.*(?:error|panic|Unsupported)|surface.*lost|max_texture_array_layers/i.test(combined)) {
       code = 'WEBGPU_FAULT';
       title = '图形渲染异常（WebGPU 设备丢失）';
       plainExplain = '当前设备的 WebGPU 显卡驱动出现异常或被系统回收，导致画面中断。';
@@ -380,14 +400,6 @@ export class CrashGuardian {
       cause = rawMsg.split('\n')[0].slice(0, 220);
       advice = '您可以直接点击「安全模式重启」（临时关闭全部第三方模组与光影），或点「忽略继续等待」。';
       actions.singleCore = true;
-    } else if (/wasm-mods|mod load refused|dylink|poisoned|horizon-mod\.toml|sunrise-mod\.toml|uses\.json/i.test(combined)) {
-      code = 'MOD_FAULT';
-      title = suspectMod ? `模组「${suspectMod}」引发异常` : '模组加载或运行冲突';
-      plainExplain = '某个 .hmod 或 .smod 模组与当前网页版引擎不兼容，或内部运行出错。';
-      cause = panicLine || rawMsg.split('\n')[0].slice(0, 200);
-      advice = suspectMod
-        ? `建议点击「禁用模组「${suspectMod}」并重启」，或使用「安全模式重启」。`
-        : '建议点击「安全模式重启（临时关闭全部第三方模组）」。';
     } else if (/worker-exit|worker-crash|进程异常退出|生成请求已发|应答超时/i.test(combined)) {
       code = 'WORKER_ABORT';
       title = '后台引擎线程异常退出';
