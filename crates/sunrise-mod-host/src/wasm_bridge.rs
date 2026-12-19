@@ -546,7 +546,24 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
             ok_unit()
         }
         1181 => {
-            // RecipeSerializersRegistrar::add_recipe_serializer(name, recipe_type, ...)
+            // RecipeSerializersRegistrar::add_recipe_serializer(name: String, recipe_type: String, ...)
+            match (r.take::<String>(), r.take::<String>()) {
+                (Ok(name), Ok(recipe_type)) => {
+                    with_scope(|s| {
+                        if let Some(p) = s.registrar {
+                            unsafe {
+                                (&mut *p).register_raw_recipe_serializer(&name, &recipe_type);
+                            }
+                        }
+                    });
+                }
+                _ => {
+                    log::warn!(
+                        "wasm-bridge: op=1181 add_recipe_serializer failed to decode (req_len={})",
+                        req.len()
+                    );
+                }
+            }
             ok_unit()
         }
         1182 => {
@@ -1532,10 +1549,17 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
         _ => {
             WARNED_OPS.with(|set| {
                 if set.borrow_mut().insert(op) {
-                    log::debug!(
-                        "wasm-bridge: unhandled horizon host op={op} (req_len={})",
-                        req.len()
-                    );
+                    if (1163..=1225).contains(&op) {
+                        log::warn!(
+                            "wasm-bridge: unhandled registrar op={op} (req_len={})",
+                            req.len()
+                        );
+                    } else {
+                        log::debug!(
+                            "wasm-bridge: unhandled horizon host op={op} (req_len={})",
+                            req.len()
+                        );
+                    }
                 }
             });
             Vec::new()
