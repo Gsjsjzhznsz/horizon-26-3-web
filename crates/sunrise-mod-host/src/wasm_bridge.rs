@@ -1545,19 +1545,66 @@ fn dispatch_horizon_host(op: i32, req: &[u8]) -> Vec<u8> {
 
 // ─── Synthetic `Hooks` Implementation Forwarding to Browser WASM Guests ──────
 
-struct WasmBridgeMod;
+struct ModScopeGuard(bool);
+
+impl ModScopeGuard {
+    fn enter(mod_id: Option<&'static str>) -> Self {
+        if let Some(id) = mod_id {
+            let prefix = b"__set_mod:";
+            let mut buf = [0u8; 128];
+            let n = (prefix.len() + id.len()).min(buf.len());
+            buf[..prefix.len()].copy_from_slice(prefix);
+            buf[prefix.len()..n].copy_from_slice(&id.as_bytes()[..n - prefix.len()]);
+            unsafe { sr_wasm_mods_notify_hook(buf.as_ptr(), n as u32, 0, 0) };
+            Self(true)
+        } else {
+            Self(false)
+        }
+    }
+}
+
+impl Drop for ModScopeGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            let clear = b"__set_mod:";
+            unsafe { sr_wasm_mods_notify_hook(clear.as_ptr(), clear.len() as u32, 0, 0) };
+        }
+    }
+}
+
+struct WasmBridgeMod {
+    mod_id: Option<&'static str>,
+}
+
+impl WasmBridgeMod {
+    #[inline]
+    fn notify_hook(&self, name: &str, arg0: i32, arg1: i32) -> i32 {
+        let _m = ModScopeGuard::enter(self.mod_id);
+        notify_hook(name, arg0, arg1)
+    }
+    #[inline]
+    fn has_hook(&self, hook_id: i32) -> bool {
+        let _m = ModScopeGuard::enter(self.mod_id);
+        has_hook(hook_id)
+    }
+    #[inline]
+    fn call_hook_wire(&self, hook_id: i32, req: &[u8]) -> Option<Vec<u8>> {
+        let _m = ModScopeGuard::enter(self.mod_id);
+        call_hook_wire(hook_id, req)
+    }
+}
 
 #[mod_api::__subscriptions]
 impl mod_api::Hooks for WasmBridgeMod {
     fn register(&self, registrar: &mut dyn Registrar, ctx: &RegistrationContext) {
-        let _ = notify_hook("register", 0, 0);
-        if !has_hook(hook_id::REGISTER) {
+        let _ = self.notify_hook("register", 0, 0);
+        if !self.has_hook(hook_id::REGISTER) {
             return;
         }
         let mut w = Writer::new();
         put_registration_context(&mut w, ctx);
         let _guard = ScopeGuard::push(ActiveScope::from_registrar(registrar));
-        let _ = call_hook_wire(hook_id::REGISTER, &w.into_bytes());
+        let _ = self.call_hook_wire(hook_id::REGISTER, &w.into_bytes());
     }
 
     fn register_commands(
@@ -1565,45 +1612,45 @@ impl mod_api::Hooks for WasmBridgeMod {
         host: &mut dyn ServerHost,
         _event: &mut RegisterCommandsEvent<'_>,
     ) {
-        if !has_hook(hook_id::REGISTER_COMMANDS) {
+        if !self.has_hook(hook_id::REGISTER_COMMANDS) {
             return;
         }
         let _guard = ScopeGuard::push(ActiveScope::from_server_mut(host));
-        let _ = call_hook_wire(hook_id::REGISTER_COMMANDS, &[]);
+        let _ = self.call_hook_wire(hook_id::REGISTER_COMMANDS, &[]);
     }
 
     fn server_tick(&self, host: &mut dyn ServerHost, event: &mut ServerTickEvent<'_>) {
-        if !has_hook(hook_id::SERVER_TICK) {
+        if !self.has_hook(hook_id::SERVER_TICK) {
             return;
         }
         let mut w = Writer::new();
         put_lifecycle_context(&mut w, event.context);
         w.put(&event.phase);
         let _guard = ScopeGuard::push(ActiveScope::from_server_mut(host));
-        let _ = call_hook_wire(hook_id::SERVER_TICK, &w.into_bytes());
+        let _ = self.call_hook_wire(hook_id::SERVER_TICK, &w.into_bytes());
     }
 
     fn client_tick_pre(&self, host: &mut dyn ClientHost, _event: &mut ClientTickPreEvent) {
-        if !has_hook(hook_id::CLIENT_TICK_PRE) {
+        if !self.has_hook(hook_id::CLIENT_TICK_PRE) {
             return;
         }
         let _guard = ScopeGuard::push(ActiveScope::from_client_mut(host));
-        let _ = call_hook_wire(hook_id::CLIENT_TICK_PRE, &[]);
+        let _ = self.call_hook_wire(hook_id::CLIENT_TICK_PRE, &[]);
     }
 
     fn client_tick_post(&self, host: &mut dyn ClientHost, _event: &mut ClientTickPostEvent) {
-        let _ = notify_hook("client_tick_post", 0, 0);
-        if !has_hook(hook_id::CLIENT_TICK_POST) {
+        let _ = self.notify_hook("client_tick_post", 0, 0);
+        if !self.has_hook(hook_id::CLIENT_TICK_POST) {
             return;
         }
         let _guard = ScopeGuard::push(ActiveScope::from_client_mut(host));
-        let _ = call_hook_wire(hook_id::CLIENT_TICK_POST, &[]);
+        let _ = self.call_hook_wire(hook_id::CLIENT_TICK_POST, &[]);
     }
 
     fn level_tick_post(&self, host: HostSide<'_>, _event: &mut LevelTickPostEvent) {
         let is_server = i32::from(matches!(host, HostSide::Server(_)));
-        let _ = notify_hook("level_tick_post", is_server, 0);
-        if !has_hook(hook_id::LEVEL_TICK_POST) {
+        let _ = self.notify_hook("level_tick_post", is_server, 0);
+        if !self.has_hook(hook_id::LEVEL_TICK_POST) {
             return;
         }
         let scope = match host {
@@ -1611,7 +1658,7 @@ impl mod_api::Hooks for WasmBridgeMod {
             HostSide::Client(c) => ActiveScope::from_client_mut(c),
         };
         let _guard = ScopeGuard::push(scope);
-        let _ = call_hook_wire(hook_id::LEVEL_TICK_POST, &[]);
+        let _ = self.call_hook_wire(hook_id::LEVEL_TICK_POST, &[]);
     }
 
     fn right_click_block(
@@ -1619,7 +1666,7 @@ impl mod_api::Hooks for WasmBridgeMod {
         host: HostSide<'_>,
         event: &mut RightClickBlockEvent<'_>,
     ) -> Flow {
-        if !has_hook(hook_id::RIGHT_CLICK_BLOCK) {
+        if !self.has_hook(hook_id::RIGHT_CLICK_BLOCK) {
             return Flow::Continue;
         }
         let mut w = Writer::new();
@@ -1633,7 +1680,7 @@ impl mod_api::Hooks for WasmBridgeMod {
             HostSide::Client(c) => ActiveScope::from_client_mut(c),
         };
         let _guard = ScopeGuard::push(scope);
-        if let Some(reply) = call_hook_wire(hook_id::RIGHT_CLICK_BLOCK, &w.into_bytes()) {
+        if let Some(reply) = self.call_hook_wire(hook_id::RIGHT_CLICK_BLOCK, &w.into_bytes()) {
             let mut r = Reader::new(&reply);
             if let Ok(ub) = r.take::<TriState>() {
                 *event.use_block = ub;
@@ -1657,7 +1704,7 @@ impl mod_api::Hooks for WasmBridgeMod {
         host: HostSide<'_>,
         event: &mut RightClickItemEvent<'_>,
     ) -> Flow {
-        if !has_hook(hook_id::RIGHT_CLICK_ITEM) {
+        if !self.has_hook(hook_id::RIGHT_CLICK_ITEM) {
             return Flow::Continue;
         }
         let mut w = Writer::new();
@@ -1669,7 +1716,7 @@ impl mod_api::Hooks for WasmBridgeMod {
             HostSide::Client(c) => ActiveScope::from_client_mut(c),
         };
         let _guard = ScopeGuard::push(scope);
-        if let Some(reply) = call_hook_wire(hook_id::RIGHT_CLICK_ITEM, &w.into_bytes()) {
+        if let Some(reply) = self.call_hook_wire(hook_id::RIGHT_CLICK_ITEM, &w.into_bytes()) {
             let mut r = Reader::new(&reply);
             if let Ok(cr) = r.take::<InteractionResult>() {
                 *event.cancellation_result = cr;
@@ -1687,14 +1734,14 @@ impl mod_api::Hooks for WasmBridgeMod {
         host: &dyn ClientHost,
         event: &mut ScreenRenderPreEvent<'_>,
     ) -> Flow {
-        if !has_hook(hook_id::SCREEN_RENDER_PRE) {
+        if !self.has_hook(hook_id::SCREEN_RENDER_PRE) {
             return Flow::Continue;
         }
         let mut w = Writer::new();
         put_screen_view(&mut w, event.screen);
         w.put(&event.cancelled);
         let _guard = ScopeGuard::push(ActiveScope::from_client_draw(host, event.draw));
-        if let Some(reply) = call_hook_wire(hook_id::SCREEN_RENDER_PRE, &w.into_bytes()) {
+        if let Some(reply) = self.call_hook_wire(hook_id::SCREEN_RENDER_PRE, &w.into_bytes()) {
             let mut r = Reader::new(&reply);
             if matches!(r.take::<bool>(), Ok(true)) {
                 event.cancelled = true;
@@ -1705,13 +1752,13 @@ impl mod_api::Hooks for WasmBridgeMod {
     }
 
     fn screen_render_post(&self, host: &dyn ClientHost, event: &mut ScreenRenderPostEvent<'_>) {
-        if !has_hook(hook_id::SCREEN_RENDER_POST) {
+        if !self.has_hook(hook_id::SCREEN_RENDER_POST) {
             return;
         }
         let mut w = Writer::new();
         put_screen_view(&mut w, event.screen);
         let _guard = ScopeGuard::push(ActiveScope::from_client_draw(host, event.draw));
-        let _ = call_hook_wire(hook_id::SCREEN_RENDER_POST, &w.into_bytes());
+        let _ = self.call_hook_wire(hook_id::SCREEN_RENDER_POST, &w.into_bytes());
     }
 
     fn screen_mouse_button_pressed_pre(
@@ -1719,7 +1766,7 @@ impl mod_api::Hooks for WasmBridgeMod {
         host: &mut dyn ClientHost,
         event: &mut ScreenMouseButtonPressedPreEvent<'_>,
     ) -> Flow {
-        if !has_hook(hook_id::SCREEN_MOUSE_BUTTON_PRESSED_PRE) {
+        if !self.has_hook(hook_id::SCREEN_MOUSE_BUTTON_PRESSED_PRE) {
             return Flow::Continue;
         }
         let mut w = Writer::new();
@@ -1730,7 +1777,7 @@ impl mod_api::Hooks for WasmBridgeMod {
         w.put(&event.cancelled);
         let _guard = ScopeGuard::push(ActiveScope::from_client_mut(host));
         if let Some(reply) =
-            call_hook_wire(hook_id::SCREEN_MOUSE_BUTTON_PRESSED_PRE, &w.into_bytes())
+            self.call_hook_wire(hook_id::SCREEN_MOUSE_BUTTON_PRESSED_PRE, &w.into_bytes())
         {
             let mut r = Reader::new(&reply);
             if matches!(r.take::<bool>(), Ok(true)) {
@@ -1746,7 +1793,7 @@ impl mod_api::Hooks for WasmBridgeMod {
         host: &mut dyn ClientHost,
         event: &mut ScreenMouseButtonReleasedPreEvent<'_>,
     ) -> Flow {
-        if !has_hook(hook_id::SCREEN_MOUSE_BUTTON_RELEASED_PRE) {
+        if !self.has_hook(hook_id::SCREEN_MOUSE_BUTTON_RELEASED_PRE) {
             return Flow::Continue;
         }
         let mut w = Writer::new();
@@ -1756,7 +1803,7 @@ impl mod_api::Hooks for WasmBridgeMod {
         w.put(&event.cancelled);
         let _guard = ScopeGuard::push(ActiveScope::from_client_mut(host));
         if let Some(reply) =
-            call_hook_wire(hook_id::SCREEN_MOUSE_BUTTON_RELEASED_PRE, &w.into_bytes())
+            self.call_hook_wire(hook_id::SCREEN_MOUSE_BUTTON_RELEASED_PRE, &w.into_bytes())
         {
             let mut r = Reader::new(&reply);
             if matches!(r.take::<bool>(), Ok(true)) {
@@ -1772,7 +1819,7 @@ impl mod_api::Hooks for WasmBridgeMod {
         host: &mut dyn ClientHost,
         event: &mut ScreenKeyPressedPreEvent<'_>,
     ) -> Flow {
-        if !has_hook(hook_id::SCREEN_KEY_PRESSED_PRE) {
+        if !self.has_hook(hook_id::SCREEN_KEY_PRESSED_PRE) {
             return Flow::Continue;
         }
         let mut w = Writer::new();
@@ -1782,7 +1829,7 @@ impl mod_api::Hooks for WasmBridgeMod {
         w.put(&event.modifiers);
         w.put(&event.cancelled);
         let _guard = ScopeGuard::push(ActiveScope::from_client_mut(host));
-        if let Some(reply) = call_hook_wire(hook_id::SCREEN_KEY_PRESSED_PRE, &w.into_bytes()) {
+        if let Some(reply) = self.call_hook_wire(hook_id::SCREEN_KEY_PRESSED_PRE, &w.into_bytes()) {
             let mut r = Reader::new(&reply);
             if matches!(r.take::<bool>(), Ok(true)) {
                 event.cancelled = true;
@@ -1797,7 +1844,7 @@ impl mod_api::Hooks for WasmBridgeMod {
         host: &mut dyn ClientHost,
         event: &mut ScreenCharTypedPreEvent<'_>,
     ) -> Flow {
-        if !has_hook(hook_id::SCREEN_CHAR_TYPED_PRE) {
+        if !self.has_hook(hook_id::SCREEN_CHAR_TYPED_PRE) {
             return Flow::Continue;
         }
         let mut w = Writer::new();
@@ -1806,7 +1853,7 @@ impl mod_api::Hooks for WasmBridgeMod {
         w.put(&event.modifiers);
         w.put(&event.cancelled);
         let _guard = ScopeGuard::push(ActiveScope::from_client_mut(host));
-        if let Some(reply) = call_hook_wire(hook_id::SCREEN_CHAR_TYPED_PRE, &w.into_bytes()) {
+        if let Some(reply) = self.call_hook_wire(hook_id::SCREEN_CHAR_TYPED_PRE, &w.into_bytes()) {
             let mut r = Reader::new(&reply);
             if matches!(r.take::<bool>(), Ok(true)) {
                 event.cancelled = true;
@@ -1822,11 +1869,11 @@ impl mod_api::Hooks for WasmBridgeMod {
 
     fn render_gui_post(&self, host: &dyn ClientHost, event: &mut RenderGuiPostEvent<'_>) {
         let _guard = ScopeGuard::push(ActiveScope::from_client_draw(host, event.draw));
-        let _ = notify_hook("render_gui_post", 0, 0);
+        let _ = self.notify_hook("render_gui_post", 0, 0);
     }
 
     fn player_tick_post(&self, host: HostSide<'_>, _event: &mut PlayerTickPostEvent) {
-        if !has_hook(hook_id::PLAYER_TICK_POST) {
+        if !self.has_hook(hook_id::PLAYER_TICK_POST) {
             return;
         }
         let scope = match host {
@@ -1834,30 +1881,30 @@ impl mod_api::Hooks for WasmBridgeMod {
             HostSide::Client(c) => ActiveScope::from_client_mut(c),
         };
         let _guard = ScopeGuard::push(scope);
-        let _ = call_hook_wire(hook_id::PLAYER_TICK_POST, &[]);
+        let _ = self.call_hook_wire(hook_id::PLAYER_TICK_POST, &[]);
     }
 
     fn player_logged_in(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedInEvent<'_>) {
-        let _ = notify_hook("player_logged_in", 0, 0);
-        if !has_hook(hook_id::PLAYER_LOGGED_IN) {
+        let _ = self.notify_hook("player_logged_in", 0, 0);
+        if !self.has_hook(hook_id::PLAYER_LOGGED_IN) {
             return;
         }
         let mut w = Writer::new();
         w.put(&event.player);
         w.put_str(event.name);
         let _guard = ScopeGuard::push(ActiveScope::from_server_mut(host));
-        let _ = call_hook_wire(hook_id::PLAYER_LOGGED_IN, &w.into_bytes());
+        let _ = self.call_hook_wire(hook_id::PLAYER_LOGGED_IN, &w.into_bytes());
     }
 
     fn player_logged_out(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedOutEvent<'_>) {
-        if !has_hook(hook_id::PLAYER_LOGGED_OUT) {
+        if !self.has_hook(hook_id::PLAYER_LOGGED_OUT) {
             return;
         }
         let mut w = Writer::new();
         w.put(&event.player);
         w.put_str(event.name);
         let _guard = ScopeGuard::push(ActiveScope::from_server_mut(host));
-        let _ = call_hook_wire(hook_id::PLAYER_LOGGED_OUT, &w.into_bytes());
+        let _ = self.call_hook_wire(hook_id::PLAYER_LOGGED_OUT, &w.into_bytes());
     }
 
     fn player_break_speed(
@@ -1865,7 +1912,7 @@ impl mod_api::Hooks for WasmBridgeMod {
         host: HostSide<'_>,
         event: &mut PlayerBreakSpeedEvent,
     ) -> Flow {
-        if !has_hook(hook_id::PLAYER_BREAK_SPEED) {
+        if !self.has_hook(hook_id::PLAYER_BREAK_SPEED) {
             return Flow::Continue;
         }
         let scope = match host {
@@ -1882,7 +1929,7 @@ impl mod_api::Hooks for WasmBridgeMod {
         host: HostSide<'_>,
         event: &mut PlayerDestroyedBlockEvent,
     ) {
-        if !has_hook(hook_id::PLAYER_DESTROYED_BLOCK) {
+        if !self.has_hook(hook_id::PLAYER_DESTROYED_BLOCK) {
             return;
         }
         let mut w = Writer::new();
@@ -1890,11 +1937,11 @@ impl mod_api::Hooks for WasmBridgeMod {
         w.put(&event.state);
         w.put(&event.block_entity);
         let _guard = ScopeGuard::push(ActiveScope::from_host_side(host));
-        let _ = call_hook_wire(hook_id::PLAYER_DESTROYED_BLOCK, &w.into_bytes());
+        let _ = self.call_hook_wire(hook_id::PLAYER_DESTROYED_BLOCK, &w.into_bytes());
     }
 
     fn attack_entity(&self, host: &mut dyn ServerHost, event: &mut AttackEntityEvent<'_>) -> Flow {
-        if !has_hook(hook_id::ATTACK_ENTITY) {
+        if !self.has_hook(hook_id::ATTACK_ENTITY) {
             return Flow::Continue;
         }
         let mut w = Writer::new();
@@ -1903,7 +1950,7 @@ impl mod_api::Hooks for WasmBridgeMod {
         w.put(&event.pos);
         w.put(&event.cancelled);
         let _guard = ScopeGuard::push(ActiveScope::from_server_mut(host));
-        if let Some(reply) = call_hook_wire(hook_id::ATTACK_ENTITY, &w.into_bytes()) {
+        if let Some(reply) = self.call_hook_wire(hook_id::ATTACK_ENTITY, &w.into_bytes()) {
             let mut r = Reader::new(&reply);
             if matches!(r.take::<bool>(), Ok(true)) {
                 event.cancelled = true;
@@ -1914,18 +1961,18 @@ impl mod_api::Hooks for WasmBridgeMod {
     }
 
     fn item_attribute_modifier(&self, _event: &mut ItemAttributeModifierEvent<'_>) {
-        if !has_hook(hook_id::ITEM_ATTRIBUTE_MODIFIER) {
+        if !self.has_hook(hook_id::ITEM_ATTRIBUTE_MODIFIER) {
             return;
         }
     }
 
     fn compute_fov(&self, host: &dyn ClientHost, event: &mut ComputeFovEvent) {
-        if has_hook(hook_id::COMPUTE_FOV) {
+        if self.has_hook(hook_id::COMPUTE_FOV) {
             let mut w = Writer::new();
             w.put(&event.partial);
             w.put(&event.degrees);
             let _guard = ScopeGuard::push(ActiveScope::from_client(host));
-            if let Some(reply) = call_hook_wire(hook_id::COMPUTE_FOV, &w.into_bytes()) {
+            if let Some(reply) = self.call_hook_wire(hook_id::COMPUTE_FOV, &w.into_bytes()) {
                 let mut r = Reader::new(&reply);
                 if let Ok(deg) = r.take::<f32>() {
                     if deg.is_finite() && (1.0..=179.0).contains(&deg) {
@@ -1946,12 +1993,12 @@ impl mod_api::Hooks for WasmBridgeMod {
         host: &mut dyn ClientHost,
         event: &mut MouseScrollingEvent,
     ) -> Flow {
-        if has_hook(hook_id::MOUSE_SCROLLING) {
+        if self.has_hook(hook_id::MOUSE_SCROLLING) {
             let mut w = Writer::new();
             w.put(&event.scroll);
             w.put(&event.accumulated);
             let _guard = ScopeGuard::push(ActiveScope::from_client_mut(host));
-            if let Some(reply) = call_hook_wire(hook_id::MOUSE_SCROLLING, &w.into_bytes()) {
+            if let Some(reply) = self.call_hook_wire(hook_id::MOUSE_SCROLLING, &w.into_bytes()) {
                 let mut r = Reader::new(&reply);
                 if matches!(r.take::<bool>(), Ok(true)) {
                     return Flow::Cancel;
@@ -1960,7 +2007,7 @@ impl mod_api::Hooks for WasmBridgeMod {
         }
         let delta_y = (event.scroll[1] * 1000.0).clamp(i32::MIN as f64, i32::MAX as f64) as i32;
         let acc_y = event.accumulated[1];
-        if notify_hook("mouse_scrolling", delta_y, acc_y) == 1 {
+        if self.notify_hook("mouse_scrolling", delta_y, acc_y) == 1 {
             Flow::Cancel
         } else {
             Flow::Continue
@@ -1968,7 +2015,7 @@ impl mod_api::Hooks for WasmBridgeMod {
     }
 
     fn pickup_xp(&self, _host: &mut dyn ServerHost, _event: &mut PickupXpEvent<'_>) -> Flow {
-        if notify_hook("pickup_xp", 0, 0) == 1 {
+        if self.notify_hook("pickup_xp", 0, 0) == 1 {
             Flow::Cancel
         } else {
             Flow::Continue
@@ -1980,7 +2027,7 @@ impl mod_api::Hooks for WasmBridgeMod {
         _host: &mut dyn ServerHost,
         event: &mut ExperienceOrbMergeEvent<'_>,
     ) -> Flow {
-        if notify_hook("experience_orb_merge", event.into_value, event.from_value) == 1 {
+        if self.notify_hook("experience_orb_merge", event.into_value, event.from_value) == 1 {
             Flow::Cancel
         } else {
             Flow::Continue
@@ -1988,15 +2035,54 @@ impl mod_api::Hooks for WasmBridgeMod {
     }
 }
 
-/// Returns a synthetic `ModEntry` if the browser shell has dynamically linked
-/// at least one `.hmod` / `.smod` `mod.wasm` guest. Zero overhead otherwise.
-pub(crate) fn try_create() -> Option<ModEntry> {
+fn js_has_linked_mod(id: &str) -> bool {
+    let prefix = b"__has_mod:";
+    let mut buf = [0u8; 128];
+    let n = (prefix.len() + id.len()).min(buf.len());
+    buf[..prefix.len()].copy_from_slice(prefix);
+    buf[prefix.len()..n].copy_from_slice(&id.as_bytes()[..n - prefix.len()]);
+    unsafe { sr_wasm_mods_notify_hook(buf.as_ptr(), n as u32, 0, 0) == 1 }
+}
+
+/// Returns one `ModEntry` per dynamically linked browser `.hmod`/`.smod` guest
+/// (using its real manifest ID and side so declarations resolve under `<mod_id>:*`
+/// rather than `__browser_wasm_mods:*`). Falls back to a single synthetic entry
+/// if no manifest IDs were matched. Zero overhead when no dynamic mods are linked.
+pub(crate) fn try_create_for(
+    candidates: &[(&str, sunrise_mod_package::manifest::Side)],
+) -> Vec<ModEntry> {
     let count = unsafe { sr_wasm_mods_count() };
     if count == 0 {
-        return None;
+        return Vec::new();
     }
+    let mut matched: Vec<(&str, sunrise_mod_package::manifest::Side)> = candidates
+        .iter()
+        .copied()
+        .filter(|(id, _)| js_has_linked_mod(id))
+        .collect();
+    if matched.is_empty() && !candidates.is_empty() {
+        matched.extend_from_slice(candidates);
+    }
+    if matched.is_empty() {
+        log::info!(
+            "Sunrise wasm-bridge: installing fallback browser dynamic WASM mod bridge ({count} linked mod(s), Horizon ABI v1)"
+        );
+        return vec![ModEntry::new(
+            "__browser_wasm_mods",
+            Box::new(WasmBridgeMod { mod_id: None }),
+        )];
+    }
+    let names: Vec<&str> = matched.iter().map(|(id, _)| *id).collect();
     log::info!(
-        "Sunrise wasm-bridge: installing browser dynamic WASM mod bridge ({count} linked mod(s), Horizon ABI v1)"
+        "Sunrise wasm-bridge: installing per-mod dynamic WASM bridges for [{}] ({count} linked, Horizon ABI v1)",
+        names.join(", ")
     );
-    Some(ModEntry::new("__browser_wasm_mods", Box::new(WasmBridgeMod)))
+    matched
+        .into_iter()
+        .map(|(id, side)| {
+            let leaked: &'static str = Box::leak(id.to_owned().into_boxed_str());
+            let entry = ModEntry::new(leaked, Box::new(WasmBridgeMod { mod_id: Some(leaked) }));
+            mod_api::__private::with_mod_side(entry, side)
+        })
+        .collect()
 }

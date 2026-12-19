@@ -334,7 +334,8 @@ pub fn main_with(
                 .collect();
             let mut mods: Vec<_> = order
                 .order
-                .into_iter()
+                .iter()
+                .copied()
                 .filter(|&i| code_ids.contains(manifests[i].id.as_str()))
                 .map(|i| {
                     let entry = entries.remove(manifests[i].id.as_str()).unwrap();
@@ -342,8 +343,18 @@ pub fn main_with(
                 })
                 .collect();
             #[cfg(target_arch = "wasm32")]
-            if let Some(bridge) = crate::wasm_bridge::try_create() {
-                mods.push(bridge);
+            {
+                let wasm_candidates: Vec<(&str, sunrise_mod_package::manifest::Side)> = order
+                    .order
+                    .iter()
+                    .copied()
+                    .filter(|&i| {
+                        let m = manifests[i];
+                        !code_ids.contains(m.id.as_str()) && m.wasm.is_some()
+                    })
+                    .map(|i| (manifests[i].id.as_str(), manifests[i].side))
+                    .collect();
+                mods.extend(crate::wasm_bridge::try_create_for(&wasm_candidates));
             }
             mod_api::__private::install_dependencies(order.effective);
             mod_api::__private::install(mods.into());
