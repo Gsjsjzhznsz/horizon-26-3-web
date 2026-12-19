@@ -16,41 +16,56 @@
 'use strict';
 
 let mod = null, mem = null, ctrl = null, workerUrl = '', netSab = null, netCtrlPort = null, modBundle = null;
-const PREWARM_TARGET = 4;
-const PREWARM_MAX = 6;
+const PREWARM_TARGET = 2;
+const PREWARM_MAX = 4;
 const prewarmPool = [];
 const workerPorts = new Map(); // Worker -> MessagePort（正常退出后按 Worker 实例直接回收，不受 tid 立即复用竞态影响）
 let prewarmInFlight = 0;
+let prewarmTimer = null;
 
+function schedulePrewarm(delayMs = 500) {
+  if (prewarmTimer) return;
+  prewarmTimer = setTimeout(() => {
+    prewarmTimer = null;
+    replenishPrewarm();
+  }, delayMs);
+}
+
+// Safari/WebKit 并发实例化多个 131MB WASM Worker 容易触发内存压力导致 onerror；
+// 每次最多串行预热 1 个空闲 Worker，避开冷启动期并发洪峰，正常退出线程会通过 worker-idle 零成本回池。
 function replenishPrewarm() {
   if (!mod || !mem || !ctrl || !workerUrl) return;
-  while (prewarmPool.length + prewarmInFlight < PREWARM_TARGET) {
-    prewarmInFlight++;
-    try {
-      const w = new Worker(workerUrl, { type: 'module', name: 'sunrise-prewarm' });
-      let settled = false;
-      const onFail = () => {
-        if (settled) return;
+  if (prewarmInFlight >= 1) return;
+  if (spawnPending.size > 0) {
+    schedulePrewarm(800);
+    return;
+  }
+  if (prewarmPool.length >= PREWARM_TARGET) return;
+  prewarmInFlight++;
+  try {
+    const w = new Worker(workerUrl, { type: 'module', name: 'sunrise-prewarm' });
+    let settled = false;
+    const onFail = () => {
+      if (settled) return;
+      settled = true;
+      prewarmInFlight = Math.max(0, prewarmInFlight - 1);
+      try { w.terminate(); } catch {}
+    };
+    w.onmessage = (e) => {
+      const d = e.data;
+      if (!settled && d && d.type === 'prewarm-ready') {
         settled = true;
         prewarmInFlight = Math.max(0, prewarmInFlight - 1);
-        try { w.terminate(); } catch {}
-      };
-      w.onmessage = (e) => {
-        const d = e.data;
-        if (!settled && d && d.type === 'prewarm-ready') {
-          settled = true;
-          prewarmInFlight = Math.max(0, prewarmInFlight - 1);
-          prewarmPool.push(w);
-        } else if (!settled && d && d.type === 'prewarm-fail') {
-          onFail();
-        }
-      };
-      w.onerror = onFail;
-      w.postMessage({ type: 'prewarm', module: mod, memory: mem, ctrl, netSab, modBundle });
-    } catch {
-      prewarmInFlight = Math.max(0, prewarmInFlight - 1);
-      break;
-    }
+        prewarmPool.push(w);
+        if (prewarmPool.length < PREWARM_TARGET) schedulePrewarm(600);
+      } else if (!settled && d && d.type === 'prewarm-fail') {
+        onFail();
+      }
+    };
+    w.onerror = onFail;
+    w.postMessage({ type: 'prewarm', module: mod, memory: mem, ctrl, netSab, modBundle });
+  } catch {
+    prewarmInFlight = Math.max(0, prewarmInFlight - 1);
   }
 }
 // SR_R18C: 线程相位表（wasm sr_tel_table 数据导出的地址）。
@@ -346,7 +361,7 @@ function ack(tid, value) {
   Atomics.notify(c, tid * 2 + 1); // 唤醒 Atomics.wait 里的请求方
 }
 
-function doSpawn(tid, isMainSpawn = false) {
+function doSpawn(tid, isMainSpawn = false, attempt = 0) {
   if (!mod || !workerUrl) {
     ack(tid, -1);
     relay(`[壳·协调] w${tid} 拒绝：协调器未就绪`);
@@ -366,7 +381,18 @@ function doSpawn(tid, isMainSpawn = false) {
     const warm = prewarmPool.shift();
     const w = warm || new Worker(workerUrl, { type: 'module', name: `sunrise-w${tid}` });
     w.onerror = (ev) => {
-      const msg = (ev && (ev.message || ev.filename)) || 'Worker 脚本加载或运行异常';
+      const detail = ev ? [ev.message, ev.filename && `${ev.filename}:${ev.lineno || 0}`].filter(Boolean).join(' @ ') : '';
+      const msg = detail || 'Worker 脚本加载或运行异常';
+      if (attempt < 2 && spawnPending.has(tid)) {
+        relay(`[壳·协调] w${tid} onerror（第 ${attempt + 1} 次，${msg}），稍后自动重试`);
+        try { w.terminate(); } catch {}
+        try { ch.port2.close(); } catch {}
+        workerPorts.delete(w);
+        spawnWorkers.delete(tid);
+        spawnPending.delete(tid);
+        setTimeout(() => doSpawn(tid, isMainSpawn, attempt + 1), 220 * (attempt + 1));
+        return;
+      }
       relay(`[壳·协调] w${tid} onerror: ${msg}`);
       finish(tid, false, msg);
     };
@@ -378,7 +404,7 @@ function doSpawn(tid, isMainSpawn = false) {
     ch.port2.onmessage = (e) => onWorkerMsg(e, tid);
     if (warm) {
       w.postMessage({ type: 'run', tid, spawnPort: ch.port1 }, [ch.port1]);
-      setTimeout(replenishPrewarm, 120);
+      schedulePrewarm(600);
     } else {
       w.postMessage({ tid, module: mod, memory: mem, ctrl, spawnPort: ch.port1, netSab, modBundle }, [ch.port1]);
     }
@@ -471,7 +497,7 @@ self.onmessage = (e) => {
     canaryAddr = d.canaryAddr || 0;
     lockLogAddr = d.lockLogAddr || 0;
     relay('[壳·协调] 嵌套 spawn 协调器就绪（已启用预热线程池 + 模组桥接同步）');
-    setTimeout(replenishPrewarm, 50);
+    schedulePrewarm(6000);
     return;
   }
   if (d.type === 'wire') {
