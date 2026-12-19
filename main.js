@@ -10,8 +10,8 @@
 // 完整的 wasm 调用栈（默认 10 帧不够定位引擎 panic）。
 Error.stackTraceLimit = 100;
 
-import { setSrContext, sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn, sr_wasm_mods_count, sr_wasm_mods_notify_hook, sr_wasm_mods_compute_fov, sr_wasm_mods_has_hook, sr_wasm_mods_call_hook, sr_wasm_mods_hook_reply, sr_tcp_connect, sr_tcp_read, sr_tcp_write, sr_tcp_close } from './sr-host.js?v=8cde4f977b7afaaa';
-import { wasmModManager } from './sr-wasm-mods.js?v=35b0b4dcac6ea802';
+import { setSrContext, sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn, sr_wasm_mods_count, sr_wasm_mods_notify_hook, sr_wasm_mods_compute_fov, sr_wasm_mods_has_hook, sr_wasm_mods_call_hook, sr_wasm_mods_hook_reply, sr_tcp_connect, sr_tcp_read, sr_tcp_write, sr_tcp_close } from './sr-host.js?v=9682b4774a5e32ea';
+import { wasmModManager } from './sr-wasm-mods.js?v=330a82ffb3aae21e';
 import { createNetSab } from './sr-net-ipc.js?v=b221eba01619c07c';
 import { CrashGuardian } from './crash-guardian.js?v=edf2d7b232ef31d4';
 import * as glue from './out/sunrise_client.js?v=7ea34d6bc470d361';

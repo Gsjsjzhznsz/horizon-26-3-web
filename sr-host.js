@@ -45,11 +45,19 @@ export function sr_wasm_mods_count() {
 
 export function sr_wasm_mods_notify_hook(hookPtr, hookLen, arg0, arg1) {
   const mgr = globalThis.SunriseWasmMods;
-  if (!mgr || mgr.count() === 0 || (typeof mgr.hasActiveBridge === 'function' && !mgr.hasActiveBridge())) return 0;
+  if (!mgr || mgr.count() === 0) return 0;
   if (!ctx.memory || !(hookLen > 0) || hookLen > 128) return 0;
   try {
     const raw = new Uint8Array(ctx.memory.buffer, hookPtr >>> 0, hookLen >>> 0).slice();
     const hookName = hookDec.decode(raw);
+    if (hookName.startsWith('__set_mod:')) {
+      if (typeof mgr.setActiveMod === 'function') mgr.setActiveMod(hookName.slice(10) || null);
+      return 1;
+    }
+    if (hookName.startsWith('__has_mod:')) {
+      return (typeof mgr.hasLinkedMod === 'function' && mgr.hasLinkedMod(hookName.slice(10))) ? 1 : 0;
+    }
+    if (typeof mgr.hasActiveBridge === 'function' && !mgr.hasActiveBridge()) return 0;
     return mgr.notifyEngineHook(hookName, arg0 | 0, arg1 | 0) | 0;
   } catch {
     return 0;

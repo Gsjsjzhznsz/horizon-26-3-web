@@ -9,8 +9,8 @@ import {
   sr_wasm_mods_count, sr_wasm_mods_notify_hook, sr_wasm_mods_compute_fov,
   sr_wasm_mods_has_hook, sr_wasm_mods_call_hook, sr_wasm_mods_hook_reply,
   sr_tcp_connect, sr_tcp_read, sr_tcp_write, sr_tcp_close,
-} from './sr-host.js?v=8cde4f977b7afaaa';
-import { wasmModManager } from './sr-wasm-mods.js?v=35b0b4dcac6ea802';
+} from './sr-host.js?v=9682b4774a5e32ea';
+import { wasmModManager } from './sr-wasm-mods.js?v=330a82ffb3aae21e';
 
 let ctrl = null;
 let spawnPort = null;

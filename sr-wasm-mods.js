@@ -863,16 +863,32 @@ class WasmModManager {
     }
   }
 
+  setActiveMod(modId) {
+    this._activeModId = modId || null;
+  }
+
+  hasLinkedMod(modId) {
+    if (!modId) return false;
+    if (this._mods.has(modId)) return true;
+    if (this._lazyBundle && Array.isArray(this._lazyBundle.mods)) {
+      return this._lazyBundle.mods.some((entry) => entry && entry.id === modId);
+    }
+    return false;
+  }
+
   hasHook(hookId) {
     const id = hookId | 0;
+    const target = this._activeModId || null;
     if (this._mods.size === 0 && this._lazyBundle && !this._lazyInstantiated) {
       for (const entry of this._lazyBundle.mods) {
+        if (target && entry.id !== target) continue;
         if (entry.abiKind !== 'horizon-v1') continue;
         if (Array.isArray(entry.horizonHooks) && entry.horizonHooks.includes(id)) return true;
       }
       return false;
     }
     for (const inst of this._mods.values()) {
+      if (target && inst.id !== target) continue;
       if (inst.poisoned || inst.abiKind !== 'horizon-v1') continue;
       if (inst.horizonHooks && inst.horizonHooks.has(id)) return true;
     }
@@ -882,8 +898,10 @@ class WasmModManager {
   callHookWire(hookId, reqBytes) {
     this._ensureWorkerInstantiated();
     const id = hookId | 0;
+    const target = this._activeModId || null;
     let lastReply = null;
     for (const inst of this._mods.values()) {
+      if (target && inst.id !== target) continue;
       if (inst.poisoned || inst.abiKind !== 'horizon-v1') continue;
       if (inst.horizonHooks && !inst.horizonHooks.has(id)) continue;
       const reply = inst.callHook(id, reqBytes);
