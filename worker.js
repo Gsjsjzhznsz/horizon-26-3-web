@@ -131,6 +131,14 @@ function runThread(tid, g) {
     self.postMessage({ type: 'spawn-init-ok', tid });
     initDone = true;
     g.sr_thread_entry(tid);
+    // 线程体正常返回：清理本次通道并通知协调器回收本 Worker（复用已有 WebAssembly.Instance，
+    // 后续短生命周期线程毫秒级复用，避免 iPad Safari 反复冷启动触发 [w0-JOIN] >10s 死锁与内存泄漏）。
+    if (spawnPort) {
+      try { spawnPort.close(); } catch {}
+      spawnPort = null;
+    }
+    activeTid = -1;
+    self.postMessage({ type: 'worker-idle', tid });
   } catch (err) {
     const msg = String((err && err.message) || err);
     const stk = String((err && err.stack) || '');
@@ -167,8 +175,8 @@ self.onmessage = (e) => {
   activeTid = d.tid;
   spawnPort = d.spawnPort || null;
   try {
-    const rt = setupRuntime(d.module, d.memory, d.ctrl, d.netSab, d.netPort, d.modBundle);
-    runThread(d.tid, rt.exports);
+    prewarmed = setupRuntime(d.module, d.memory, d.ctrl, d.netSab, d.netPort, d.modBundle);
+    runThread(d.tid, prewarmed.exports);
   } catch (err) {
     const msg = String((err && err.message) || err);
     self.postMessage({ type: 'spawn-init-fail', tid: d.tid, message: msg });

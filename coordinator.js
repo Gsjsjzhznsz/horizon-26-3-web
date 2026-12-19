@@ -16,8 +16,10 @@
 'use strict';
 
 let mod = null, mem = null, ctrl = null, workerUrl = '', netSab = null, netCtrlPort = null, modBundle = null;
-const PREWARM_TARGET = 2;
+const PREWARM_TARGET = 4;
+const PREWARM_MAX = 6;
 const prewarmPool = [];
+const workerPorts = new Map(); // Worker -> MessagePort（正常退出后按 Worker 实例直接回收，不受 tid 立即复用竞态影响）
 let prewarmInFlight = 0;
 
 function replenishPrewarm() {
@@ -380,7 +382,9 @@ function doSpawn(tid, isMainSpawn = false) {
     } else {
       w.postMessage({ tid, module: mod, memory: mem, ctrl, spawnPort: ch.port1, netSab, modBundle }, [ch.port1]);
     }
-    spawnWorkers.set(tid, { w, port: ch.port2, t0: Date.now(), isMainSpawn, warned: false });
+    const rec = { w, port: ch.port2, t0: Date.now(), isMainSpawn, warned: false };
+    spawnWorkers.set(tid, rec);
+    workerPorts.set(w, ch.port2);
   } catch (err) {
     spawnPending.delete(tid);
     spawnWorkers.delete(tid);
@@ -396,10 +400,9 @@ function finish(tid, ok, message) {
   if (ok) {
     ack(tid, 1);
   } else {
+    if (rec) workerPorts.delete(rec.w);
     relay(`[壳·协调] 嵌套 Worker w${tid} 初始化失败：${message}`);
     if (rec) { try { rec.w.terminate(); } catch { /* 已退出 */ } }
-    // 请求方拿到 refusal：槽位回收 + 引擎 inline 回退（不重试 —— 迟到的
-    // 线程体若在已回收的槽位上跑，会双线程一槽）。
     ack(tid, -1);
   }
 }
@@ -422,10 +425,29 @@ function onWorkerMsg(e, fallbackTid) {
     case 'spawn-init-ok': finish(tid, true); break;
     case 'spawn-init-fail': finish(tid, false, d.message); break;
     case 'spawn-cancel': cancel(tid); break;
+    case 'worker-idle': {
+      const w = e.currentTarget;
+      if (w && workerPorts.has(w)) {
+        const port = workerPorts.get(w);
+        workerPorts.delete(w);
+        try { port && port.close(); } catch {}
+        if (prewarmPool.length < PREWARM_MAX) {
+          w.onmessage = null;
+          w.onerror = null;
+          w.onmessageerror = null;
+          prewarmPool.push(w);
+        } else {
+          try { w.terminate(); } catch {}
+        }
+      }
+      break;
+    }
     case 'worker-exit':
+      workerPorts.delete(e.currentTarget);
       try { self.postMessage({ type: 'worker-exit', tid, code: d.code, stack: d.stack || '' }); } catch {}
       break;
     case 'worker-crash':
+      workerPorts.delete(e.currentTarget);
       try { self.postMessage({ type: 'worker-crash', tid, message: d.message || 'worker crash', stack: d.stack || '' }); } catch {}
       break;
   }
