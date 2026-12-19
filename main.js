@@ -14,7 +14,7 @@ import { setSrContext, sr_now, sr_epoch, sr_write, sr_exit, sr_thread_spawn, sr_
 import { wasmModManager } from './sr-wasm-mods.js?v=330a82ffb3aae21e';
 import { createNetSab } from './sr-net-ipc.js?v=b221eba01619c07c';
 import { CrashGuardian } from './crash-guardian.js?v=90f477077a9bf2d1';
-import * as glue from './out/sunrise_client.js?v=7ea34d6bc470d361';
+import * as glue from './out/sunrise_client.js?v=cd0e80e371247ed8';
 
 const IS_TOUCH = matchMedia('(pointer: coarse)').matches;
 
@@ -1614,7 +1614,7 @@ async function boot() {
       }
       return await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
     }
-    const gzUrl = new URL(`./out/sunrise_client_bg.wasm.gz?v=b5f7e43b957a0a4f`, import.meta.url).href;
+    const gzUrl = new URL(`./out/sunrise_client_bg.wasm.gz?v=23c5c44747e90475`, import.meta.url).href;
     let wasmResp = await fetch(gzUrl);
     if (!wasmResp.ok) {
       console.log('[壳] 无 .wasm.gz（HTTP ' + wasmResp.status + '），回退未压缩 .wasm（本地开发模式）');
