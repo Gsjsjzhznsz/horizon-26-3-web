@@ -1513,10 +1513,7 @@ pub fn build_pass(
         let module = |mut m: naga::Module| {
             share_samplers(&mut m, &slots);
             storage_formats_of(&mut m, &entries);
-            device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(&p.name),
-                source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(m)),
-            })
+            create_naga_shader_module(device, &p.name, m)
         };
         let mut fragment = program.fragment;
         packed::quantise_outputs(&mut fragment, &packed_outputs);
@@ -1840,10 +1837,7 @@ pub fn build_compute(
         let mut module = c.module;
         share_samplers(&mut module, &slots);
         storage_formats_of(&mut module, &entries);
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some(&name),
-            source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(module)),
-        });
+        let module = create_naga_shader_module(device, &name, module);
         let job = ComputeJob {
             label: name.clone(),
             layout: pipeline_layout,
@@ -3839,5 +3833,78 @@ where
                 None
             }
         }
+    }
+}
+
+fn create_naga_shader_module(
+    device: &wgpu::Device,
+    label: &str,
+    module: naga::Module,
+) -> wgpu::ShaderModule {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(label),
+            source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(module)),
+        })
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let wgsl = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::empty(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .ok()
+        .and_then(|info| {
+            naga::back::wgsl::write_string(&module, &info, naga::back::wgsl::WriterFlags::empty())
+                .ok()
+        })
+        .map(|body| format!("diagnostic(off, derivative_uniformity);\n{body}"));
+
+        if let Some(wgsl) = wgsl {
+            device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(&wgsl)),
+            });
+            let fut = device.pop_error_scope();
+            let label_owned = label.to_owned();
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Some(err) = fut.await {
+                    let msg = err.to_string();
+                    let mut snippet = String::new();
+                    for tok in msg.split_whitespace() {
+                        if let Some((l, c)) = tok.trim_end_matches(':').split_once(':') {
+                            if let (Ok(line_no), Ok(_col_no)) = (l.parse::<usize>(), c.parse::<usize>())
+                            {
+                                if line_no > 0 {
+                                    let lines: Vec<&str> = wgsl.lines().collect();
+                                    let start = line_no.saturating_sub(2);
+                                    let end = (line_no + 1).min(lines.len());
+                                    for idx in start..end {
+                                        snippet.push_str(&format!(
+                                            "\n  L{}: {}",
+                                            idx + 1,
+                                            lines[idx]
+                                        ));
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    log::warn!(
+                        "Sunrise shaderpack WGSL error [{label_owned}]: {msg}{snippet}"
+                    );
+                }
+            });
+            return shader;
+        }
+
+        device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(label),
+            source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(module)),
+        })
     }
 }
