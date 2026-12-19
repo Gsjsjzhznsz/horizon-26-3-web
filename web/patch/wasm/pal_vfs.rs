@@ -1115,42 +1115,82 @@ fn seed_tar(prefix: &OsStr, tar: &[u8]) -> io::Result<()> {
 pub extern "C" fn sr_vfs_dump() -> *mut u8 {
     let _op = op_guard(OP_DUMP, Path::new(""));
     let fs = lock();
-    let mut out: Vec<u8> = Vec::new();
-    out.extend_from_slice(&0u32.to_le_bytes()); // length placeholder
-    out.extend_from_slice(b"SRVD");
-    out.extend_from_slice(&1u32.to_le_bytes());
+
+    let is_cache_path = |pb: &[u8]| -> bool {
+        pb.windows(16).any(|w| w == b"/.sunrise-cache/")
+            || pb.ends_with(b"/.sunrise-cache")
+    };
+
+    // Pass 1: compute exact serialized byte length (skip sealed & regenerable .sunrise-cache/)
+    let mut total: usize = 12; // 4B total_len + 4B "SRVD" + 4B version
     let mut kept = 0u32;
     let mut skipped_sealed = 0u32;
+    let mut skipped_cache = 0u32;
     for (path, id) in fs.by_path.iter() {
         let n = &fs.nodes[id];
-        // sealed 文件跳过；目录保留（结构便宜，引擎自写子文件需要父目录）
         if !n.is_dir && !n.writable {
             skipped_sealed += 1;
             continue;
         }
-        kept += 1;
-        out.push(if n.is_dir { 1 } else { 0 });
         let pb = path.as_os_str().as_encoded_bytes();
-        out.extend_from_slice(&(pb.len() as u32).to_le_bytes());
-        out.extend_from_slice(pb);
-        out.extend_from_slice(&n.mtime_ms.to_le_bytes());
-        out.push(if n.writable { 1 } else { 0 });
+        if is_cache_path(pb) {
+            skipped_cache += 1;
+            continue;
+        }
+        kept += 1;
+        total += 1 + 4 + pb.len() + 8 + 1;
         if !n.is_dir {
-            let empty: Vec<u8> = Vec::new();
-            let d = n.data.as_ref().unwrap_or(&empty);
-            out.extend_from_slice(&(d.len() as u32).to_le_bytes());
-            out.extend_from_slice(d);
+            let dlen = n.data.as_ref().map_or(0, |d| d.len());
+            total += 4 + dlen;
         }
     }
-    let total = out.len() as u32;
-    out[0..4].copy_from_slice(&total.to_le_bytes());
-    abi::spawn_trace(&format!(
-        "[wasm-vfs] dump: {kept} entries, {total} bytes (sealed skipped: {skipped_sealed})\n"
-    ));
-    let layout = crate::alloc::Layout::from_size_align(total as usize, 16).unwrap();
+
+    // Allocate exact output buffer once (returns null on OOM instead of aborting w0)
+    let Ok(layout) = crate::alloc::Layout::from_size_align(total, 16) else {
+        return crate::ptr::null_mut();
+    };
     let ptr = unsafe { crate::alloc::alloc(layout) };
-    if !ptr.is_null() {
-        unsafe { crate::ptr::copy_nonoverlapping(out.as_ptr(), ptr, total as usize) };
+    if ptr.is_null() {
+        abi::spawn_trace(&format!(
+            "[wasm-vfs] dump OOM: {kept} entries, {total} bytes (sealed={skipped_sealed}, cache={skipped_cache})\n"
+        ));
+        return crate::ptr::null_mut();
     }
+
+    // Pass 2: serialize directly into `ptr` with zero intermediate Vec reallocations
+    let dst = unsafe { crate::slice::from_raw_parts_mut(ptr, total) };
+    let mut pos = 0usize;
+    let mut push = |bytes: &[u8]| {
+        dst[pos..pos + bytes.len()].copy_from_slice(bytes);
+        pos += bytes.len();
+    };
+    push(&(total as u32).to_le_bytes());
+    push(b"SRVD");
+    push(&1u32.to_le_bytes());
+
+    for (path, id) in fs.by_path.iter() {
+        let n = &fs.nodes[id];
+        if !n.is_dir && !n.writable {
+            continue;
+        }
+        let pb = path.as_os_str().as_encoded_bytes();
+        if is_cache_path(pb) {
+            continue;
+        }
+        push(&[if n.is_dir { 1 } else { 0 }]);
+        push(&(pb.len() as u32).to_le_bytes());
+        push(pb);
+        push(&n.mtime_ms.to_le_bytes());
+        push(&[if n.writable { 1 } else { 0 }]);
+        if !n.is_dir {
+            let d: &[u8] = n.data.as_deref().unwrap_or(&[]);
+            push(&(d.len() as u32).to_le_bytes());
+            push(d);
+        }
+    }
+
+    abi::spawn_trace(&format!(
+        "[wasm-vfs] dump: {kept} entries, {total} bytes (sealed skipped: {skipped_sealed}, cache skipped: {skipped_cache})\n"
+    ));
     ptr
 }
