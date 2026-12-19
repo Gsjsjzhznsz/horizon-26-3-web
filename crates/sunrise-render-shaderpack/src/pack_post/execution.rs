@@ -98,6 +98,105 @@ pub struct HandInputs<'a> {
     pub spin: glam::Mat4,
 }
 
+
+#[cfg(target_arch = "wasm32")]
+mod wasm_probe {
+    use std::cell::{Cell, RefCell};
+
+    thread_local! {
+        static ACTIVE: Cell<bool> = const { Cell::new(false) };
+        static SCOPE: RefCell<Option<wgpu::ErrorScopeGuard>> = const { RefCell::new(None) };
+    }
+
+    static PROBED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    pub struct Guard<'a> {
+        device: &'a wgpu::Device,
+        queue: &'a wgpu::Queue,
+        pub encoder: wgpu::CommandEncoder,
+    }
+
+    pub fn begin<'a>(device: &'a wgpu::Device, queue: &'a wgpu::Queue) -> Option<Guard<'a>> {
+        if PROBED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
+        log::info!("Sunrise shaderpack FRAME PROBE active on frame 1");
+        ACTIVE.with(|a| a.set(true));
+        SCOPE.with(|s| {
+            *s.borrow_mut() = Some(device.push_error_scope(wgpu::ErrorFilter::Validation));
+        });
+        let encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Shader pack probe"),
+        });
+        Some(Guard {
+            device,
+            queue,
+            encoder,
+        })
+    }
+
+    pub fn step(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        stage: &str,
+    ) {
+        if !ACTIVE.with(|a| a.get()) {
+            return;
+        }
+        let fresh = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Shader pack probe"),
+        });
+        let finished = std::mem::replace(encoder, fresh).finish();
+        queue.submit([finished]);
+        let guard = SCOPE.with(|s| s.borrow_mut().take());
+        if let Some(guard) = guard {
+            let fut = guard.pop();
+            let label = stage.to_owned();
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Some(err) = fut.await {
+                    log::warn!("Sunrise shaderpack FRAME PROBE [{label}]: {err}");
+                }
+            });
+        }
+        SCOPE.with(|s| {
+            *s.borrow_mut() = Some(device.push_error_scope(wgpu::ErrorFilter::Validation));
+        });
+    }
+
+    impl Drop for Guard<'_> {
+        fn drop(&mut self) {
+            let fresh = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Shader pack probe drop"),
+            });
+            let finished = std::mem::replace(&mut self.encoder, fresh).finish();
+            self.queue.submit([finished]);
+            let guard = SCOPE.with(|s| s.borrow_mut().take());
+            if let Some(guard) = guard {
+                let fut = guard.pop();
+                wasm_bindgen_futures::spawn_local(async move {
+                    if let Some(err) = fut.await {
+                        log::warn!("Sunrise shaderpack FRAME PROBE [tail]: {err}");
+                    }
+                });
+            }
+            ACTIVE.with(|a| a.set(false));
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod wasm_probe {
+    #[inline]
+    pub fn step(
+        _device: &wgpu::Device,
+        _queue: &wgpu::Queue,
+        _encoder: &mut wgpu::CommandEncoder,
+        _stage: &str,
+    ) {
+    }
+}
+
 impl PackPost {
     pub fn take_center_depth(&mut self) -> Result<(), String> {
         self.center_depth
@@ -459,6 +558,13 @@ impl PackPost {
         poll: PollLive,
     ) -> Result<(), String> {
         self.resize(device, size, lost, poll)?;
+        #[cfg(target_arch = "wasm32")]
+        let mut _wasm_probe = wasm_probe::begin(device, queue);
+        #[cfg(target_arch = "wasm32")]
+        let encoder = match &mut _wasm_probe {
+            Some(g) => &mut g.encoder,
+            None => encoder,
+        };
         // Last frame's water patches (or a new texture's zeros) out: depth 1 is no patch.
         if self.water_mask_dirty
             && let Some((_, view)) = self.targets.as_ref().and_then(|t| t.water_mask.as_ref())
@@ -773,6 +879,7 @@ impl PackPost {
             pass.draw(0..3, 0..1);
         }
 
+        wasm_probe::step(device, queue, encoder, "clear_and_blit");
         // The world and the clears just rewrote the buffers' first levels.
         self.mips_valid = 0;
         let mut passes = std::mem::take(&mut self.passes);
@@ -953,6 +1060,7 @@ impl PackPost {
                 }
                 rp.draw(0..super::coverage::QUAD_VERTICES, 0..1);
             }
+            wasm_probe::step(device, queue, encoder, &format!("pass:{}", pass.name));
             self.main ^= pass.flip;
             self.mips_valid &= !pass.written;
         }
@@ -1003,6 +1111,7 @@ impl PackPost {
         // depthtex0 as the frame leaves it, for next frames' `centerDepthSmooth`.
         if let Some(center) = &mut self.center_depth {
             center.copy(device, encoder, &targets.depth_texture);
+            wasm_probe::step(device, queue, encoder, "center_depth");
         }
         // Export the pack's final GL depth (`targets.depth`) back to Sunrise's screen-rows,
         // reversed-Z `world_depth` whenever the pack wrote depth, so post-pack consumers
@@ -1039,6 +1148,8 @@ impl PackPost {
             rp.set_pipeline(&self.export_depth.0);
             rp.set_bind_group(0, self.export_depth_group.as_ref().map(|g| &g.1), &[]);
             rp.draw(0..3, 0..1);
+            drop(rp);
+            wasm_probe::step(device, queue, encoder, "depth_export");
         }
         let view = |m: u16, i: usize, alt: bool| {
             targets.color[i]
@@ -1107,6 +1218,7 @@ impl PackPost {
             rp.set_bind_group(0, &group, &[]);
             rp.draw(0..3, 0..1);
         }
+        wasm_probe::step(device, queue, encoder, "final_copy");
         self.mod_draws.clear();
         Ok(())
     }
@@ -2181,27 +2293,33 @@ impl PackPost {
     ) {
         if sky.visible || sky.end_fog_sky {
             self.draw_sky(device, queue, encoder, size, view, sky);
+            wasm_probe::step(device, queue, encoder, "opaque:sky");
         }
         if boundaries.sky {
             boundary(encoder, WorldBoundary::AfterSky);
         }
         self.draw_mod_slot(device, queue, encoder, size, ModPassSlot::AfterSky);
         self.draw_terrain(device, queue, encoder, size, TerrainList::Solid, terrain);
+        wasm_probe::step(device, queue, encoder, "opaque:terrain");
         if boundaries.opaque_blocks {
             self.target_boundary(encoder, boundary, |color, depth| {
                 WorldBoundary::AfterOpaqueBlocks { color, depth }
             });
         }
         self.draw_entities(device, queue, encoder, size, false, &OPAQUE_FEATURES);
+        wasm_probe::step(device, queue, encoder, "opaque:entities_opaque");
         if boundaries.features {
             self.feature_boundary(encoder, false, boundary);
         }
         self.draw_entities(device, queue, encoder, size, false, &TRANSLUCENT_FEATURES);
+        wasm_probe::step(device, queue, encoder, "opaque:entities_translucent");
         if boundaries.features && !self.has_late_features() {
             self.feature_boundary(encoder, true, boundary);
         }
         self.draw_lines(device, queue, encoder, size);
+        wasm_probe::step(device, queue, encoder, "opaque:lines");
         self.draw_clouds(device, queue, encoder, size);
+        wasm_probe::step(device, queue, encoder, "opaque:clouds");
         // Only depth2 excludes the opaque first-person hand.
         if let Some(t) = &self.targets
             && let Some((copy, _)) = &t.depth2
@@ -2211,8 +2329,10 @@ impl PackPost {
                 copy.as_image_copy(),
                 t.depth_texture.size(),
             );
+            wasm_probe::step(device, queue, encoder, "opaque:depth2_copy");
         }
         self.draw_hand(device, queue, encoder, size, view, hand);
+        wasm_probe::step(device, queue, encoder, "opaque:hand");
         // Depth1 includes that hand, but still precedes translucent terrain.
         if let Some(t) = &self.targets
             && let Some((copy, _)) = &t.depth1
@@ -2222,6 +2342,7 @@ impl PackPost {
                 copy.as_image_copy(),
                 t.depth_texture.size(),
             );
+            wasm_probe::step(device, queue, encoder, "opaque:depth1_copy");
         }
         self.draw_mod_slot(
             device,
@@ -2406,12 +2527,14 @@ impl PackPost {
             TerrainList::Translucent,
             terrain,
         );
+        wasm_probe::step(device, queue, encoder, "translucent:water");
         if boundaries.translucent_blocks {
             self.target_boundary(encoder, boundary, |color, depth| {
                 WorldBoundary::AfterTranslucentBlocks { color, depth }
             });
         }
         self.draw_entities(device, queue, encoder, size, true, &TRANSLUCENT_FEATURES);
+        wasm_probe::step(device, queue, encoder, "translucent:entities");
         if boundaries.features && self.has_late_features() {
             self.feature_boundary(encoder, true, boundary);
         }
@@ -2423,7 +2546,9 @@ impl PackPost {
             true,
             &[PARTICLE, PARTICLE_TRANSLUCENT],
         );
+        wasm_probe::step(device, queue, encoder, "translucent:particles");
         self.draw_hand_water(device, queue, encoder, size);
+        wasm_probe::step(device, queue, encoder, "translucent:hand_water");
         self.draw_mod_slot(
             device,
             queue,
@@ -2432,6 +2557,7 @@ impl PackPost {
             ModPassSlot::AfterTranslucentGbuffers,
         );
         self.draw_weather(device, queue, encoder, size);
+        wasm_probe::step(device, queue, encoder, "translucent:weather");
         if boundaries.weather {
             self.target_boundary(encoder, boundary, |color, depth| {
                 WorldBoundary::AfterWeather { color, depth }
@@ -2949,6 +3075,7 @@ impl PackPost {
         t.begin_frame();
         t.clear_images(encoder, self.shadow_pass_images);
         let size = [t.size; 2];
+        wasm_probe::step(device, queue, encoder, "shadow:clear_images");
         self.draw_terrain(
             device,
             queue,
@@ -2957,10 +3084,14 @@ impl PackPost {
             TerrainList::ShadowSolid,
             terrain,
         );
+        wasm_probe::step(device, queue, encoder, "shadow:solid");
         self.draw_shadow_entities(device, queue, encoder, size);
+        wasm_probe::step(device, queue, encoder, "shadow:entities");
         let t = self.shadow_targets.as_mut().expect("shadow pass");
         t.clear_rest(encoder);
+        wasm_probe::step(device, queue, encoder, "shadow:clear_rest");
         t.copy_depth1(encoder);
+        wasm_probe::step(device, queue, encoder, "shadow:copy_depth1");
         self.draw_terrain(
             device,
             queue,
@@ -2969,6 +3100,7 @@ impl PackPost {
             TerrainList::ShadowTranslucent,
             terrain,
         );
+        wasm_probe::step(device, queue, encoder, "shadow:translucent");
         self.draw_mod_slot(device, queue, encoder, size, ModPassSlot::Shadow);
         let mut comp = std::mem::take(&mut self.shadow_comp);
         for pass in &mut comp {
