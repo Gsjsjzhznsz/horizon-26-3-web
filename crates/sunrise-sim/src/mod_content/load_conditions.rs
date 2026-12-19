@@ -202,8 +202,14 @@ pub fn build_with_conditions(
     // The overlay links to the base: a relative base would leave them dangling, and a
     // link through a game folder's own link to the resources would not outlive that folder.
     let base = &real_base(base)?;
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] D4a load_layers begin");
     let loaded = load_layers(jar_store, mods)?;
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] D4b Plan::new begin (loaded={})", loaded.len());
     let plan = Plan::new(base, mods)?;
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] D4c Overlay::new begin");
     // Publish the completed tables as one generation. Passive asset layers
     // retain their original sources instead of being written into this tree.
     let tables_root = out.with_file_name(format!(
@@ -213,7 +219,11 @@ pub fn build_with_conditions(
     let _staging = super::root_lifetime::StagingRoot(tables_root.clone());
     let overlay = Overlay::new(base, &tables_root)?;
     let jobs = table_jobs(base, &overlay)?;
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] D4d tables begin (jobs={})", jobs.len());
     tables(base, &plan, &overlay, &jobs)?;
+    #[cfg(target_arch = "wasm32")]
+    log::info!("[wasm-boot] D4e tables done");
     // Mod files, and every tag addition gathered per tag file.
     let mut tags: BTreeMap<String, TagMerge> = BTreeMap::new();
     let mut warnings = Vec::new();

@@ -1043,8 +1043,14 @@ fn tables(base: &Path, plan: &Plan, overlay: &Overlay<'_>, jobs: &[(&str, u64)])
         };
         overlay.write(name, &bytes)
     };
-    let next = std::sync::atomic::AtomicUsize::new(0);
     let threads = sunrise_threads::worker_count();
+    if threads <= 1 || jobs.len() <= 1 {
+        for &(name, _) in jobs {
+            table(name)?;
+        }
+        return Ok(());
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
     std::thread::scope(|scope| {
         let workers: Vec<_> = (0..threads.min(TABLE_THREADS))
             .map(|_| {

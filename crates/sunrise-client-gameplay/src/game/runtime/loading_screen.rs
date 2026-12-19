@@ -381,6 +381,9 @@ impl Loading {
             }
         }
         if let Err(error) = self.poll_menu_resources() {
+            log::error!("Sunrise: resource loader failed: {error}");
+            #[cfg(target_arch = "wasm32")]
+            eprintln!("[wasm-boot] FATAL resource loader error: {error}");
             self.error = Some(error);
             event_loop.exit();
             return;
@@ -648,6 +651,9 @@ impl ApplicationHandler for App {
             Step::Ready(game) => *self = App::Ready(game),
             Step::Done => event_loop.exit(),
             Step::Failed(e) => {
+                log::error!("Sunrise: startup failed: {e}");
+                #[cfg(target_arch = "wasm32")]
+                eprintln!("[wasm-boot] FATAL startup failed: {e}");
                 if let App::Loading(loading) = self {
                     loading.error = Some(e);
                 }
