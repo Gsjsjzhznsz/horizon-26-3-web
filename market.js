@@ -19,6 +19,10 @@
     'https://raw.githubusercontent.com/Gsjsjzhznsz/sunrise-aot-mods/main/registry/index.json',
     'market/registry/index.json',
   ];
+  const WASM_AOT_INDEX_URLS = [
+    'https://cdn.jsdelivr.net/gh/Gsjsjzhznsz/sunrise-aot-mods@main/wasm-aot-index.json',
+    'https://raw.githubusercontent.com/Gsjsjzhznsz/sunrise-aot-mods/main/wasm-aot-index.json',
+  ];
   const HORIZON_REG_URLS = [
     'https://horizon-rust.github.io/horizon-mods/index.json',
     'https://cdn.jsdelivr.net/gh/horizon-rust/horizon-mods@main/index.json',
@@ -68,7 +72,7 @@
   const NODE_PIN_KEY = 'sr_market_node_pin_v1';
   const NODE_BENCH_TTL = 15 * 60 * 1000;
   const CORS_PROBE_TARGET = 'https://horizon-rust.github.io/horizon-mods/index.json';
-  const GH_PROBE_TARGET = 'https://raw.githubusercontent.com/Gsjsjzhznsz/sunrise-aot-mods/main/registry/index.json';
+  const GH_PROBE_TARGET = 'https://raw.githubusercontent.com/Gsjsjzhznsz/sunrise-aot-mods/main/wasm-aot-index.json';
 
   const nodeState = {};
   for (const n of ALL_PROXY_NODES) nodeState[n.id] = { status: 'idle', rtt: null };
@@ -674,6 +678,85 @@
     });
   }
 
+  // ── 解析 sunrise-aot-mods 最新预编译 WASM (.hmod) 索引（wasm-aot-index.json）──
+  function parseWasmAotIndex(json) {
+    const modsObj = json && json.mods && typeof json.mods === 'object' ? json.mods : null;
+    if (!modsObj) return [];
+    const out = [];
+    for (const [slug, m] of Object.entries(modsObj)) {
+      if (!m || !m.download_url) continue;
+      const modId = m.mod_id || slug;
+      const site = (m.site || 'horizon').toLowerCase() === 'sunrise' ? 'sunrise' : 'horizon';
+      const ver = m.version || 'latest';
+      const filename = m.asset_name || `${slug}-${ver}.hmod`;
+      const wasmKb = Number(m.wasm_size) > 0 ? `${(Number(m.wasm_size) / 1024).toFixed(0)} KB WASM` : '数据包/无原生代码';
+      out.push({
+        uid: `${site}:${modId}`,
+        id: modId,
+        slug,
+        site,
+        source: site,
+        sourceLabel: site === 'sunrise' ? 'Sunrise · WASM AOT' : 'Horizon · WASM AOT',
+        format: '.hmod WASM',
+        installable: true,
+        isAot: false,
+        isWasmAot: true,
+        rawKind: 'wasm',
+        title: m.name || slug,
+        description: `已验证预编译 WASM 模组（${wasmKb} · 引擎 ${m.engine_commit || json.engine_commit || '26.3'}）`,
+        author: 'sunrise-aot-mods',
+        icon: '',
+        downloads: 0,
+        categories: ['WASM AOT'],
+        versions: [{
+          version: `${ver} (WASM AOT)`,
+          filename,
+          urls: [m.download_url],
+          size: Number(m.size) || 0,
+          sha256: m.sha256 || '',
+          date: m.built_at || json.updated_at || '',
+          gameVersions: ['26.3'],
+        }],
+        kind: 'mod',
+      });
+    }
+    return out;
+  }
+
+  function overlayWasmAotItems(baseItems, wasmItems) {
+    if (!wasmItems.length) return baseItems;
+    const byKey = new Map();
+    const norm = (v) => String(v || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const list = baseItems.map((it) => ({ ...it, versions: [...(it.versions || [])] }));
+    for (const it of list) {
+      if (it.id) byKey.set(norm(it.id), it);
+      if (it.slug) byKey.set(norm(it.slug), it);
+    }
+    for (const w of wasmItems) {
+      const hit = byKey.get(norm(w.id)) || byKey.get(norm(w.slug));
+      if (hit) {
+        const wVer = w.versions[0];
+        const exists = hit.versions.some((v) => v.urls && v.urls.includes(wVer.urls[0]));
+        if (!exists) hit.versions.unshift(wVer);
+        hit.installable = true;
+        hit.isWasmAot = true;
+        hit.rawKind = 'wasm';
+        hit.format = '.hmod WASM';
+        hit.sourceLabel = hit.source === 'sunrise' ? 'Sunrise · WASM AOT' : 'Horizon · WASM AOT';
+        hit.categories = Array.from(new Set(['WASM AOT', ...(hit.categories || [])]));
+      } else {
+        list.push(w);
+        byKey.set(norm(w.id), w);
+      }
+    }
+    return list.sort((a, b) => {
+      if (!!a.isWasmAot !== !!b.isWasmAot) return a.isWasmAot ? -1 : 1;
+      if (!!a.isAot !== !!b.isAot) return a.isAot ? -1 : 1;
+      if (!!a.installable !== !!b.installable) return a.installable ? -1 : 1;
+      return (b.downloads || 0) - (a.downloads || 0);
+    });
+  }
+
   // ── 解析 Horizon (.hmod) 注册表 ──
   function parseHorizonRegistry(json, baseUrl) {
     const list = Array.isArray(json?.mods) ? json.mods : (Array.isArray(json?.projects) ? json.projects : (Array.isArray(json) ? json : []));
@@ -817,8 +900,13 @@
       cache.horizon.loaded = false;
       cache.nclr.loaded = false;
     }
-    setStatus('正在同步 Sunrise / Horizon / NCLR 模组源…');
+    setStatus('正在同步 Sunrise / Horizon / WASM AOT / NCLR 模组源…');
+    let wasmAotItems = [];
     await Promise.all([
+      (async () => {
+        const wr = await fetchJsonTry(WASM_AOT_INDEX_URLS, 14000);
+        if (wr && wr.json) wasmAotItems = parseWasmAotIndex(wr.json);
+      })(),
       (async () => {
         if (cache.sunrise.loaded) return;
         const [upRes, aotRes] = await Promise.all([
@@ -843,8 +931,20 @@
       })(),
       loadNclrRegistry(),
     ]);
+    if (wasmAotItems.length) {
+      const sunWasm = wasmAotItems.filter((x) => x.site === 'sunrise');
+      const hznWasm = wasmAotItems.filter((x) => x.site !== 'sunrise');
+      if (sunWasm.length) {
+        cache.sunrise.items = overlayWasmAotItems(cache.sunrise.items, sunWasm);
+        cache.sunrise.loaded = true;
+      }
+      if (hznWasm.length) {
+        cache.horizon.items = overlayWasmAotItems(cache.horizon.items, hznWasm);
+        cache.horizon.loaded = true;
+      }
+    }
     const total = cache.sunrise.items.length + cache.horizon.items.length + cache.nclr.items.length;
-    setStatus(`已聚合 ${total} 个模组（Sunrise ${cache.sunrise.items.length} · Horizon ${cache.horizon.items.length} · NCLR ${cache.nclr.items.length}）`);
+    setStatus(`已聚合 ${total} 个模组（含 ${wasmAotItems.length} 个预编 WASM AOT · Sunrise ${cache.sunrise.items.length} · Horizon ${cache.horizon.items.length} · NCLR ${cache.nclr.items.length}）`);
     renderBody();
   }
 
